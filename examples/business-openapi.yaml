@@ -1,0 +1,45 @@
+openapi: 3.0.3
+info:
+  title: ForgeMind 业务接入练习
+  version: 1.0.0
+servers:
+  - url: http://127.0.0.1:18793
+paths:
+  /orders:
+    get:
+      operationId: getOrder
+      summary: 订单查询
+      description: 输入订单号如 FM1024，查物流状态和商品编号 sku。需要联查库存时先查订单。
+      parameters:
+        - { in: query, name: q, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 订单详情 }
+  /inventory/{sku}:
+    get:
+      operationId: getStock
+      summary: 库存查询
+      description: 输入商品编号 sku，如 SKU-7，查可用库存。只接受商品编号。
+      parameters:
+        - { in: path, name: sku, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 商品库存 }
+  /tickets:
+    post:
+      operationId: createTicket
+      summary: 创建客服工单
+      description: 发送一条文本创建客服工单，返回 data.id。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Ticket'
+      responses:
+        '200': { description: 工单编号 }
+components:
+  schemas:
+    Ticket:
+      type: object
+      properties:
+        text: { type: string }
+      required: [text]

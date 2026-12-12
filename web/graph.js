@@ -91,7 +91,7 @@ window.GraphCanvas = (() => {
   }
   function walked(last, list, e) {
     const events = last?.events || [];
-    const i = events.findIndex((ev) => ev.node_id === list[e.from].id);
+    const i = events.findLastIndex((ev) => ev.node_id === list[e.from].id);
     if (i < 0 || events[i + 1]?.node_id !== list[e.to].id) return false;
     const n = list[e.from];
     if (n.kind === "branch" && n.next === n.otherwise)
@@ -144,6 +144,14 @@ window.GraphCanvas = (() => {
         return state.provider.model;
       case "approval":
         return n.prompt;
+      case "agent":
+        if (!n.tool_ids.length) return "请先选择只读工具";
+        if (n.tool_ids.some((id) => !registeredTool(id)))
+          return "工具缺失，请重新选择";
+        return n.tool_ids.length + " 个只读工具 · 最多 " + n.max_calls + " 次";
+      case "map":
+      case "json":
+        return n.fields.map((pair) => pair.name).join(" · ") || "请添加字段";
       case "agent_tool":
       case "tool": {
         const t = registeredTool(n.tool_id);
@@ -168,7 +176,8 @@ window.GraphCanvas = (() => {
       list
         .map((n, i) => {
           const [title, icon, color, mi] = nodes[n.kind];
-          const ev = last?.events.find((e) => e.node_id === n.id);
+          const events = last?.events.filter((e) => e.node_id === n.id) || [];
+          const ev = events.at(-1);
           const review =
             n.kind === "approval" &&
             ev &&
@@ -177,7 +186,7 @@ window.GraphCanvas = (() => {
           const timing = review
             ? reviewLabels[last.status]
             : ev
-              ? time(ev.ms) +
+              ? time(events.reduce((sum, e) => sum + e.ms, 0)) +
                 I(err ? "x" : "circle-check", err ? "error" : "ok")
               : last
                 ? "未执行"
@@ -207,6 +216,112 @@ window.GraphCanvas = (() => {
     $("mini").innerHTML =
       `<svg viewBox="${left} ${top} ${Math.max(...xs) - left + 273} ${Math.max(...ys) - top + 130}">${lines}${pos.map(([x, y], i) => `<rect x="${x}" y="${y}" width="258" height="105" rx="16" fill="${nodes[list[i].kind][2]}" opacity=".65"/>`).join("")}</svg>`;
   }
+  function agentEditor(n) {
+    const ids = n.tool_ids;
+    const available = tools.filter((t) => t.method === "GET");
+    const missing = ids.filter((id) => !available.some((t) => t.id === id));
+    const options = [...missing, ...available.map((t) => t.id)];
+    return (
+      field(
+        "最多调用次数",
+        select(
+          "agentCalls",
+          [1, 2, 3, 4, 5].map((v) => [v, v + " 次"]),
+          n.max_calls,
+        ),
+        "模型可连续查询或提前结束。未查询时保留输入，否则返回最后一次工具结果。查询参数会发送给所选工具。",
+      ) +
+      '<div class="spread"><b>允许使用的只读工具</b><span class="sm" id="agentCount">' +
+      ids.length +
+      " / 8</span></div>" +
+      '<div id="agentTools">' +
+      (options
+        .map((id) => {
+          const t = registeredTool(id);
+          return `<label><input type="checkbox" value="${esc(id)}" ${ids.includes(id) ? "checked" : ids.length >= 8 ? "disabled" : ""}><span>${t ? esc(toolLabel(t)) : '<span class="error">工具缺失，取消勾选以移除</span>'}
+        <small>${t ? esc(t.url) + " · " + toolAuth(t) : esc(id)}</small>${t?.description ? `<small>${esc(t.description)}</small>` : ""}</span></label>`;
+        })
+        .join("") || '<p class="empty">请先在「业务工具」注册只读工具。</p>') +
+      "</div><small>请选择 1 到 8 个工具。调用结果将发给模型，供它决定下一步。</small>"
+    );
+  }
+  function fieldRows(n) {
+    const map = n.kind === "map";
+    return n.fields
+      .map(
+        (pair, i) =>
+          `<div class="g-field-row"><div class="spread"><span>${map ? "变量" : "字段"} ${i + 1}</span>${btn("移除", "", "dropField:" + i, "error")}</div>` +
+          field(
+            map ? "变量名" : "输出键",
+            `<input class="g-field-name" maxlength="64" spellcheck="false" value="${esc(pair.name)}" placeholder="${map ? "order_id" : "订单号"}">`,
+          ) +
+          (map
+            ? field(
+                "JSON Pointer",
+                `<input class="g-field-value" spellcheck="false" value="${esc(pair.pointer)}" placeholder="/data/id">`,
+              )
+            : field(
+                "值模板",
+                `<textarea class="g-field-value" rows="2" spellcheck="false" placeholder="{{vars.order_id}}">${esc(pair.value)}</textarea>`,
+              )) +
+          "</div>",
+      )
+      .join("");
+  }
+  function editFields(index) {
+    const i = +q(".graph-editor").dataset.editor;
+    read(f, i);
+    const node = f.graph.nodes[i - 1];
+    if (index == null) {
+      if (node.fields.length >= 32) throw Error("每个节点最多 32 个字段。");
+      node.fields.push(
+        node.kind === "map"
+          ? { name: "", pointer: "" }
+          : { name: "", value: "" },
+      );
+    } else {
+      if (node.fields.length === 1) throw Error("请至少保留一个字段。");
+      node.fields.splice(index, 1);
+    }
+    $("graphFields").innerHTML = fieldRows(node);
+    markEdited();
+    drawGraph();
+    if (index == null) all(".g-field-name").at(-1).focus();
+  }
+  function variableButtons(flow, n) {
+    // Only show variables reachable upstream, even during an incomplete edit.
+    const upstream = new Set([n.id]);
+    for (const id of upstream) {
+      for (const p of flow.graph.nodes)
+        if (p.next === id || p.otherwise === id) upstream.add(p.id);
+    }
+    const names = new Set(
+      flow.graph.nodes
+        .filter((p) => upstream.has(p.id) && p.kind === "map")
+        .flatMap((p) => p.fields.map((x) => x.name))
+        .filter(Boolean),
+    );
+    const pairs = [
+      ["question", "用户问题"],
+      ["text", "当前文本"],
+      ["context", "带引用的原文"],
+      ["count", "命中数"],
+      ...[...names].map((name) => ["vars." + name, "映射变量"]),
+    ];
+    return (
+      '<div class="g-vars">' +
+      pairs
+        .map(
+          ([v, t]) =>
+            `<button data-variable="${esc(v)}" title="插入 ${t}"><code>{{${esc(v)}}}</code>${t}</button>`,
+        )
+        .join("") +
+      "</div>" +
+      (names.size
+        ? "<small>选择执行路径上已提取的变量。未经过映射节点时，变量不可用。</small>"
+        : "")
+    );
+  }
   function editor(flow, i) {
     const list = allNodes(flow),
       n = list[i],
@@ -227,7 +342,21 @@ window.GraphCanvas = (() => {
         `<textarea id="graphPrompt" rows="5" maxlength="2000">${esc(n.prompt)}</textarea>`,
         "运行到这里时暂停。拒绝会结束本次运行，批准后继续执行。写入工具必须紧跟此节点。",
       );
-    if (isToolNode(n)) {
+    if (k === "map" || k === "json")
+      body =
+        (k === "map"
+          ? '<p class="story">从当前 JSON 文本提取变量，保留原文。路径留空取整个值，后续可用 <code>{{vars.order_id}}</code> 引用。变量名以字母或下划线开头，仅含英文字母、数字和下划线。</p>'
+          : '<p class="story">用 JSON 对象替换当前文本。单独使用 <code>{{vars.order_id}}</code> 或 <code>{{count}}</code> 保留原类型，拼接文本时输出字符串。</p>') +
+        '<div id="graphFields">' +
+        fieldRows(n) +
+        "</div>" +
+        btn("添加字段", "plus", "addField", "border") +
+        (k === "json"
+          ? '<p class="sm g-var-hint">点击变量插入最近编辑的值模板</p>' +
+            variableButtons(flow, n)
+          : "");
+    if (k === "agent") body = agentEditor(n);
+    else if (isToolNode(n)) {
       const tool = registeredTool(n.tool_id);
       const choices = tools
         .filter((t) => t.method === n.method)
@@ -253,18 +382,7 @@ window.GraphCanvas = (() => {
           "文本模板",
           `<textarea rows="6" id="graphText" spellcheck="false">${esc(n.text)}</textarea>`,
           "替换当前文本。最多 6000 字，展开后不超过 32 KiB。",
-        ) +
-        `<div class="g-vars">${[
-          ["question", "用户问题"],
-          ["text", "当前文本"],
-          ["context", "带引用的原文"],
-          ["count", "命中数"],
-        ]
-          .map(
-            ([v, t]) =>
-              `<button data-variable="${v}" title="插入 ${t}"><code>{{${v}}}</code>${t}</button>`,
-          )
-          .join("")}</div>`;
+        ) + variableButtons(flow, n);
     if (k === "retrieve" || k === "generate")
       body =
         (k === "retrieve"
@@ -305,7 +423,20 @@ window.GraphCanvas = (() => {
     n.next = $("graph-next").value;
     if (n.kind === "template") n.text = $("graphText").value;
     if (n.kind === "approval") n.prompt = $("graphPrompt").value;
-    if (isToolNode(n)) n.tool_id = $("graphTool").value;
+    if (n.kind === "agent") {
+      const checked = all("#agentTools input:checked").map((e) => e.value);
+      // Opening an imported graph must not reorder the model's tool list.
+      n.tool_ids = [...new Set([...n.tool_ids, ...checked])].filter((id) =>
+        checked.includes(id),
+      );
+      n.max_calls = +$("agentCalls").value;
+    } else if (isToolNode(n)) n.tool_id = $("graphTool").value;
+    if (n.kind === "map" || n.kind === "json")
+      n.fields = all("#graphFields .g-field-row").map((row) => ({
+        name: row.querySelector(".g-field-name").value,
+        [n.kind === "map" ? "pointer" : "value"]:
+          row.querySelector(".g-field-value").value,
+      }));
     if (n.kind === "branch") {
       n.otherwise = $("graph-otherwise").value;
       n.op = $("graphOp").value;
@@ -314,15 +445,30 @@ window.GraphCanvas = (() => {
     }
   }
   document.addEventListener("input", (e) => {
+    if (e.target.closest("#agentTools")) {
+      const count = all("#agentTools input:checked").length;
+      $("agentCount").textContent = count + " / 8";
+      for (const box of all("#agentTools input"))
+        box.disabled = !box.checked && count >= 8;
+    }
     if (e.target.id === "graphOp")
       $("graphCompare").hidden = !compares(e.target.value);
     if (e.target.id === "graphTool")
       $("graphToolInfo").innerHTML = toolInfo(registeredTool(e.target.value));
   });
+  document.addEventListener("focusin", (e) => {
+    if (e.target.matches("#graphFields textarea")) {
+      for (const input of all("#graphFields textarea"))
+        input.classList.toggle("var-target", input === e.target);
+    }
+  });
   document.addEventListener("click", (e) => {
     const target = e.target.closest(".g-vars [data-variable]");
     if (!target) return;
-    const input = $("graphText");
+    const input =
+      $("graphText") ||
+      q("#graphFields .var-target") ||
+      q("#graphFields textarea");
     input.setRangeText(
       "{{" + target.dataset.variable + "}}",
       input.selectionStart,
@@ -332,5 +478,5 @@ window.GraphCanvas = (() => {
     input.focus();
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  return { layout, wires, draw, editor, read };
+  return { layout, wires, draw, editor, read, editFields };
 })();

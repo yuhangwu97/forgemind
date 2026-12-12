@@ -1,0 +1,41 @@
+name: 销售线索登记
+steps: []
+retrieval: keyword
+top_k: 3
+document_ids: []
+temperature: 0.1
+prompt: 仅使用经过核实的业务数据。
+graph:
+  start: lead
+  nodes:
+    - id: lead
+      kind: map
+      fields:
+        - { name: customer, pointer: /company }
+        - { name: seats, pointer: /seats }
+      next: compose
+    - id: compose
+      kind: template
+      text: "试用申请 · {{vars.customer}} · {{vars.seats}} 个席位"
+      next: review
+    - id: review
+      kind: approval
+      prompt: 核对客户名称、席位数量和目标系统。批准后创建试用工单。
+      next: ticket
+    - id: ticket
+      kind: tool
+      method: POST
+      tool_id: "00000000000000000000000000000003"
+      next: parseTicket
+    - id: parseTicket
+      kind: map
+      fields:
+        - { name: ticket, pointer: /data/id }
+      next: receipt
+    - id: receipt
+      kind: json
+      fields:
+        - { name: ticket_id, value: "{{vars.ticket}}" }
+        - { name: company, value: "{{vars.customer}}" }
+        - { name: seats, value: "{{vars.seats}}" }
+      next: output

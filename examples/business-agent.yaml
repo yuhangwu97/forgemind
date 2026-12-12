@@ -1,0 +1,17 @@
+name: 多工具查询助手
+steps: []
+retrieval: keyword
+top_k: 3
+document_ids: []
+temperature: 0.1
+prompt: 仅使用经过核实的业务数据。
+graph:
+  start: lookup
+  nodes:
+    - id: lookup
+      kind: agent
+      tool_ids:
+        - "00000000000000000000000000000001"
+        - "00000000000000000000000000000002"
+      max_calls: 3
+      next: output

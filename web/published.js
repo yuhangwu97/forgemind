@@ -129,6 +129,10 @@ function renderAnswer(host, result) {
   if (typeof answer !== "string" || !answer.trim()) throw new Error("没有返回答案，请重新提问。");
   host.className = "answer";
   host.replaceChildren();
+  if (result.structured_output) {
+    host.append(element("code", JSON.stringify(result.structured_output,null,2)));
+    return;
+  }
   let cursor = 0;
   for (const match of answer.matchAll(/\[([1-9]\d*)\]/g)) {
     const num = Number(match[1]);

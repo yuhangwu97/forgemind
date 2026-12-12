@@ -1,12 +1,13 @@
 use crate::{
     App,
-    graph::{self, Action, Graph, Node},
+    graph::{self, Action, Graph, Node, Variables},
     model, rag,
     retrieval::{self, Mode},
     tools,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
@@ -113,6 +114,10 @@ pub struct Approval {
     pub next: String,
     pub text: String,
     pub searched: bool,
+    #[serde(default, skip_serializing_if = "Variables::is_empty")]
+    vars: Variables,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    structured: bool,
     pub prompt: String,
     pub tool: Option<tools::Tool>,
     pub preview: Option<String>,
@@ -136,6 +141,8 @@ pub struct Run {
     #[serde(default)]
     pub status: String,
     pub approval: Option<Approval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<Value>,
 }
 
 // Pre-approval records stored only an optional error. Use serde's generated
@@ -164,6 +171,14 @@ fn elapsed(start: Instant) -> u64 {
     start.elapsed().as_millis() as u64
 }
 
+fn tool_label(tool: &tools::Tool) -> String {
+    if tool.mcp_tool.is_empty() {
+        tool.name.clone()
+    } else {
+        format!("MCP · {}", tool.mcp_tool)
+    }
+}
+
 const NO_HITS: &str = "知识库中未找到匹配的资料。请检查已导入的文档，或尝试更具体的关键词。";
 
 // Track the currently executing step so errors belong to the node that failed.
@@ -178,6 +193,31 @@ impl Active {
             step,
             id: id.map(str::to_owned),
             since: Instant::now(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Frame {
+    text: String,
+    searched: bool,
+    vars: Variables,
+    structured: bool,
+}
+
+impl Frame {
+    fn replace(&mut self, text: String) {
+        self.text = text;
+        self.structured = false;
+    }
+
+    fn inputs<'a>(&'a self, run: &'a Run, context: &'a str) -> graph::Inputs<'a> {
+        graph::Inputs {
+            question: &run.question,
+            text: &self.text,
+            vars: &self.vars,
+            context,
+            count: run.hits.len(),
         }
     }
 }
@@ -223,8 +263,7 @@ impl Run {
         graph: &Graph,
         node: &Node,
         prompt: &str,
-        text: String,
-        searched: bool,
+        frame: Frame,
     ) -> Result<()> {
         ensure!(self.approval.is_none(), "每个工作流只能发起一次审批");
         let (tool, preview) = match graph
@@ -235,7 +274,7 @@ impl Run {
         {
             Some(Action::Tool { tool_id, method }) => {
                 let tool = tools::resolve(app, tool_id, method).await?;
-                let preview = tools::preview(&tool, &text)?;
+                let preview = tools::preview(&tool, &frame.text)?;
                 (Some(tool), Some(preview))
             }
             _ => (None, None),
@@ -243,8 +282,10 @@ impl Run {
         self.approval = Some(Approval {
             node_id: node.id.clone(),
             next: node.next.clone(),
-            text,
-            searched,
+            text: frame.text,
+            searched: frame.searched,
+            vars: frame.vars,
+            structured: frame.structured,
             prompt: prompt.into(),
             tool,
             preview,
@@ -263,7 +304,7 @@ impl Run {
         app: &App,
         graph: &'a Graph,
         run_id: i64,
-    ) -> Result<(&'a str, String, bool)> {
+    ) -> Result<(&'a str, Frame)> {
         ensure!(
             run_id > 0 && self.status == "processing",
             "运行状态不允许继续"
@@ -299,7 +340,15 @@ impl Run {
                 "工具与审批预览不一致，请重新运行"
             );
         }
-        Ok((&node.next, a.text.clone(), a.searched))
+        Ok((
+            &node.next,
+            Frame {
+                text: a.text.clone(),
+                searched: a.searched,
+                vars: a.vars.clone(),
+                structured: a.structured,
+            },
+        ))
     }
 
     async fn retrieve(&mut self, app: &App, query: String) -> Result<String> {
@@ -417,6 +466,52 @@ impl Run {
         anyhow::bail!("工作流没有返回内容")
     }
 
+    async fn agent(
+        &mut self,
+        app: &App,
+        key: &str,
+        frame: &mut Frame,
+        tool_ids: &[String],
+        max_calls: usize,
+        active: &mut Active,
+    ) -> Result<String> {
+        let p = self.provider.clone().context("请先配置模型")?;
+        let mut bound = Vec::with_capacity(tool_ids.len());
+        for id in tool_ids {
+            bound.push(tools::resolve(app, id, "GET").await?);
+        }
+        let descriptions = bound
+            .iter()
+            .map(|t| format!("{} · {}", t.name, t.description))
+            .collect();
+        let mut agent = model::Agent::new(&frame.text, descriptions)?;
+        for round in 1..=max_calls {
+            let Some(call) = agent.next(&p.base, key, &p.model, &mut self.tokens).await? else {
+                return Ok(format!("finish · 模型选择结束，已查询 {} 次", round - 1));
+            };
+            let tool = &bound[call.index];
+            let label = format!(
+                "第 {round} 次 · lookup_{} · {}",
+                call.index + 1,
+                tool_label(tool)
+            );
+            let result = tools::invoke(app, &tool.id, "GET", &call.query, None)
+                .await
+                .map_err(|error| anyhow::anyhow!("{label} · {error}"))?;
+            frame.replace(result);
+            let mut detail = format!("{label} · 返回 {} 字", frame.text.chars().count());
+            if round == max_calls {
+                return Ok(format!("{detail} · 已达调用上限"));
+            }
+            if agent.observe(&call, &frame.text) {
+                detail.push_str(" · 仅前 2048 字供下一轮判断");
+            }
+            self.note(active, detail);
+            active.since = Instant::now();
+        }
+        anyhow::bail!("Agent 调用次数无效")
+    }
+
     async fn graph(
         &mut self,
         app: &App,
@@ -426,16 +521,27 @@ impl Run {
         run_id: Option<i64>,
     ) -> Result<Option<String>> {
         self.flow.validate()?;
-        let (mut current, mut text, mut searched) = if let Some(id) = run_id {
+        let (mut current, mut frame) = if let Some(id) = run_id {
             self.checkpoint(app, graph, id).await?
         } else {
-            (graph.start.as_str(), self.question.clone(), false)
+            (
+                graph.start.as_str(),
+                Frame {
+                    text: self.question.clone(),
+                    ..Frame::default()
+                },
+            )
         };
-        if current == "output" {
-            return Ok(Some(text));
-        }
         // A validated acyclic graph cannot visit more nodes than it contains.
-        for _ in 0..graph.nodes.len() {
+        for _ in 0..=graph.nodes.len() {
+            if current == "output" {
+                if frame.structured {
+                    self.structured_output = Some(
+                        serde_json::from_str(&frame.text).context("结构化输出不是有效的 JSON")?,
+                    );
+                }
+                return Ok(Some(frame.text));
+            }
             let node = graph
                 .nodes
                 .iter()
@@ -449,7 +555,7 @@ impl Run {
                     value,
                     otherwise,
                 } => {
-                    let yes = op.matches(&text, !self.hits.is_empty(), value.as_deref());
+                    let yes = op.matches(&frame.text, !self.hits.is_empty(), value.as_deref());
                     if !yes {
                         current = otherwise
                     }
@@ -463,28 +569,41 @@ impl Run {
                     )
                 }
                 Action::Template { text: template } => {
-                    text = graph::render(
-                        template,
-                        &self.question,
-                        &text,
-                        &self.context(),
-                        self.hits.len(),
-                    )?;
-                    format!("已生成 {} 字", text.chars().count())
+                    let text = frame.inputs(self, &self.context()).render(template)?;
+                    frame.replace(text);
+                    format!("已生成 {} 字", frame.text.chars().count())
+                }
+                Action::Map { fields } => {
+                    graph::extract(&frame.text, fields, &mut frame.vars)?;
+                    format!("已提取 {} 个变量", fields.len())
+                }
+                Action::Json { fields } => {
+                    frame.text = frame.inputs(self, &self.context()).json(fields)?;
+                    frame.structured = true;
+                    format!("已生成 {} 个 JSON 字段", fields.len())
                 }
                 Action::Retrieve {} => {
-                    searched = true;
-                    self.retrieve(app, text.clone()).await?
+                    frame.searched = true;
+                    self.retrieve(app, frame.text.clone()).await?
                 }
                 Action::Generate {} => {
-                    let (answer, detail) = self.generate(key, text, searched).await?;
-                    text = answer;
+                    let (answer, detail) = self
+                        .generate(key, std::mem::take(&mut frame.text), frame.searched)
+                        .await?;
+                    frame.replace(answer);
                     detail
                 }
                 Action::Approval { prompt } => {
-                    self.pause(app, graph, node, prompt, text, searched).await?;
+                    self.pause(app, graph, node, prompt, frame).await?;
                     self.note(active, "等待人工审批".into());
                     return Ok(None);
+                }
+                Action::Agent {
+                    tool_ids,
+                    max_calls,
+                } => {
+                    self.agent(app, key, &mut frame, tool_ids, *max_calls, active)
+                        .await?
                 }
                 Action::Tool { tool_id, method } => {
                     if method != "GET" {
@@ -495,39 +614,43 @@ impl Run {
                                     .as_ref()
                                     .is_some_and(|a| a.decision == Some(true)
                                         && a.next == node.id
-                                        && a.text == text),
+                                        && a.text == frame.text),
                             "写入请求尚未经过人工审批"
                         );
                     }
-                    text = tools::invoke(app, tool_id, method, &text, run_id).await?;
-                    format!("{method} · 返回 {} 字", text.chars().count())
+                    let tool = tools::resolve(app, tool_id, method).await?;
+                    let label = if tool.mcp_tool.is_empty() {
+                        method.clone()
+                    } else {
+                        tool_label(&tool)
+                    };
+                    frame.replace(tools::invoke(app, tool_id, method, &frame.text, run_id).await?);
+                    format!("{label} · 返回 {} 字", frame.text.chars().count())
                 }
                 Action::AgentTool { tool_id, method } => {
                     ensure!(method == "GET", "智能体仅可选择 GET 工具");
                     let tool = tools::resolve(app, tool_id, method).await?;
                     let p = self.provider.as_ref().context("请先配置模型")?;
-                    let plan = model::choose_tool(&p.base, key, &p.model, &text, &tool.description)
-                        .await?;
+                    let plan =
+                        model::choose_tool(&p.base, key, &p.model, &frame.text, &tool.description)
+                            .await?;
                     self.tokens = self
                         .tokens
                         .zip(plan.tokens)
                         .and_then(|(a, b)| a.checked_add(b));
                     if let Some(query) = plan.query {
-                        text = tools::invoke(app, tool_id, method, &query, None).await?;
+                        frame.replace(tools::invoke(app, tool_id, method, &query, None).await?);
                         format!(
                             "模型选择调用 {} · 返回 {} 字",
-                            tool.name,
-                            text.chars().count()
+                            tool_label(&tool),
+                            frame.text.chars().count()
                         )
                     } else {
-                        format!("模型选择跳过 {}", tool.name)
+                        format!("模型选择跳过 {}", tool_label(&tool))
                     }
                 }
             };
             self.note(active, detail);
-            if current == "output" {
-                return Ok(Some(text));
-            }
         }
         anyhow::bail!("工作流未到达输出节点")
     }
@@ -547,6 +670,7 @@ pub async fn run(app: &App, flow: Flow, question: String, p: Provider, key: &str
         tokens: Some(0),
         status: "processing".into(),
         approval: None,
+        structured_output: None,
     };
     execute(app, run, key, None).await
 }
@@ -922,6 +1046,170 @@ mod tests {
         assert_eq!(resume(&app, done, "", 42).await.status, "succeeded");
         assert_eq!(reads.load(SeqCst), 1);
         assert_eq!(writes.load(SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn variables_and_typed_output_survive_approval() -> Result<()> {
+        let provider = Provider {
+            model: "".into(),
+            base: "".into(),
+        };
+        let app = test_app("variables", &provider);
+        let flow = graph_flow(json!([
+            {"id":"route","kind":"branch","op":"contains","value":"data","next":"extract","otherwise":"reply"},
+            {"id":"extract","kind":"map","fields":[
+                {"name":"id","pointer":"/data/id"},{"name":"active","pointer":"/data/active"}
+            ],"next":"describe"},
+            {"id":"describe","kind":"template","text":"确认 {{vars.id}}","next":"review"},
+            {"id":"review","kind":"approval","prompt":"核对编号","next":"reply"},
+            {"id":"reply","kind":"json","fields":[
+                {"name":"id","value":"{{vars.id}}"},
+                {"name":"active","value":"{{vars.active}}"},
+                {"name":"message","value":"{{text}}"}
+            ],"next":"output"}
+        ]));
+        let missing = run(&app, flow.clone(), "other".into(), provider.clone(), "").await;
+        assert_eq!(missing.status, "failed");
+        assert!(missing.error.unwrap().contains("vars.id"));
+        assert_eq!(
+            missing.events.last().unwrap().node_id.as_deref(),
+            Some("reply")
+        );
+        let question = json!({"data":{"id":17,"active":false}}).to_string();
+        let pending = run(&app, flow, question, provider.clone(), "").await;
+        assert_eq!(pending.status, "waiting");
+        assert!(pending.structured_output.is_none());
+        assert_eq!(pending.approval.as_ref().unwrap().text, "确认 17");
+        let mut restored: Run = serde_json::from_slice(&serde_json::to_vec(&pending)?)?;
+        restored.decide(true, String::new())?;
+        let done = resume(&app, restored, "", 9).await;
+        assert_eq!(done.status, "succeeded");
+        assert_eq!(
+            done.structured_output,
+            Some(json!({"id":17,"active":false,"message":"确认 17"}))
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&done.answer)?,
+            done.structured_output.unwrap()
+        );
+        let flow = graph_flow(json!([
+            {"id":"format","kind":"json","fields":[{"name":"answer","value":"{{text}}"}],"next":"review"},
+            {"id":"review","kind":"approval","prompt":"核对输出","next":"output"}
+        ]));
+        let mut pending = run(&app, flow, "42".into(), provider, "").await;
+        pending.decide(true, String::new())?;
+        let done = resume(&app, serde_json::from_value(json!(pending))?, "", 10).await;
+        assert_eq!(done.structured_output, Some(json!({"answer":"42"})));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn multi_tool_agent_chains_calls_and_stops_at_budget() -> Result<()> {
+        use axum::{
+            Json, Router,
+            extract::State,
+            http::Uri,
+            routing::{get, post},
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", server.local_addr()?);
+        let provider = Provider {
+            model: "test".into(),
+            base: base.clone(),
+        };
+        let app = test_app("multi-tool-agent", &provider);
+        let db = rusqlite::Connection::open(app.path.as_path())?;
+        tools::init(&db)?;
+        let mut ids = Vec::new();
+        for (path, description) in [
+            ("orders", "按订单号查运单号"),
+            ("delivery", "按运单号查配送状态"),
+        ] {
+            let reg = serde_json::from_value(json!({
+                "name":path,"method":"GET","description":description,
+                "url":format!("{base}/{path}"),"input_field":"q"
+            }))?;
+            let saved = tools::create(State(app.clone()), Json(reg))
+                .await
+                .ok()
+                .unwrap()
+                .0;
+            ids.push(saved["id"].as_str().unwrap().to_owned());
+        }
+        let count = Arc::new(AtomicUsize::new(0));
+        let reads = count.clone();
+        let router=Router::new()
+            .route("/chat/completions",post(|Json(req):Json<Value>|async move{
+                let messages=req["messages"].as_array().unwrap();
+                let question=messages[1]["content"].as_str().unwrap();
+                assert_eq!(req["tools"][0]["function"]["name"],"lookup_1");
+                assert_eq!(req["tools"][1]["function"]["name"],"lookup_2");
+                assert_eq!(req["tools"][2]["function"]["name"],"finish");
+                assert_eq!(req["tool_choice"],"required");
+                assert!(!req.to_string().contains("127.0.0.1"));
+                let (name,args)=match messages.len() {
+                    2 if question.contains("无需查询") => ("finish",json!({})),
+                    2 => ("lookup_1",json!({"query":"A1"})),
+                    5 if question.contains("重复") => ("lookup_1",json!({"query":"A1"})),
+                    5 => {
+                        assert_eq!(messages[2]["role"],"assistant");
+                        assert_eq!(messages[3]["role"],"tool");
+                        assert_eq!(messages[3]["tool_call_id"],"call-2");
+                        assert_eq!(messages[3]["content"],"B2");
+                        ("lookup_2",json!({"query":messages[3]["content"]}))
+                    },
+                    8 => {
+                        assert_eq!(messages[6]["content"],r#"{"delivered":true}"#);
+                        ("finish",json!({}))
+                    },
+                    _ => panic!("unexpected extra call"),
+                };
+                let call=json!({"id":format!("call-{}",messages.len()),"type":"function",
+                    "function":{"name":name,"arguments":args.to_string()}});
+                Json(json!({"usage":{"total_tokens":11},"choices":[{"message":{"tool_calls":[call]}}]}))
+            }))
+            .route("/{path}",get(move |uri:Uri| async move {
+                reads.fetch_add(1,SeqCst);
+                match uri.to_string().as_str() {
+                    "/orders?q=A1"=>"B2",
+                    "/delivery?q=B2"=>r#"{"delivered":true}"#,
+                    _=>panic!("unexpected tool call"),
+                }
+            }));
+        tokio::spawn(async move { axum::serve(server, router).await.unwrap() });
+        let agent = |max| json!({"id":"agent1","kind":"agent","tool_ids":ids,"max_calls":max,"next":"output"});
+        let flow = graph_flow(json!([agent(5)]));
+        let skipped = run(&app, flow.clone(), "无需查询".into(), provider.clone(), "").await;
+        assert_eq!(skipped.answer, "无需查询");
+        assert_eq!(skipped.tokens, Some(11));
+        assert_eq!(count.load(SeqCst), 0);
+        let capped = run(
+            &app,
+            graph_flow(json!([agent(1)])),
+            "A1".into(),
+            provider.clone(),
+            "",
+        )
+        .await;
+        assert_eq!(capped.answer, "B2");
+        assert_eq!(capped.tokens, Some(11));
+        let duplicate = run(&app, flow.clone(), "重复".into(), provider.clone(), "").await;
+        assert_eq!(duplicate.status, "failed");
+        assert_eq!(duplicate.tokens, Some(22));
+        assert_eq!(count.load(SeqCst), 2);
+        let done = run(&app, flow, "查询 A1".into(), provider, "").await;
+        assert_eq!(done.answer, r#"{"delivered":true}"#);
+        assert_eq!(done.tokens, Some(33));
+        assert_eq!(count.load(SeqCst), 4);
+        let steps: Vec<_> = done.events.iter().filter(|e| e.step == "agent").collect();
+        assert_eq!(steps.len(), 3);
+        assert!(
+            steps[0].detail.contains("orders")
+                && steps[1].detail.contains("delivery")
+                && steps[2].detail.contains("finish")
+        );
         Ok(())
     }
 

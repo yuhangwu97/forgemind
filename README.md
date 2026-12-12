@@ -1,14 +1,62 @@
-# ForgeMind Studio 0.4.0
+# ForgeMind Studio 0.5.0
 
 把知识库、模型、业务 API 和人工审批连成工作流。Agent 可以按需查订单，人工核对请求后再交给外部系统创建工单。Rust 程序内嵌网页，以 SQLite 保存文档、工作流和运行记录。当前版本适合可信的单用户电脑。
 
-[快速试用](#不装模型也能试的第一个工作流) · [接入业务 API](#试跑业务-api-和人工审批) · [源码构建](#从源码构建) · [验证](#验证)
+[English](README.en.md) · [业务模板](#业务模板库) · [快速试用](#不装模型也能试的第一个工作流) · [接入业务 API](#试跑业务-api-和人工审批) · [源码构建](#从源码构建) · [验证](#验证)
 
-![在写入外部系统之前核对工单请求](docs/approval.png)
+![调用库存接口、提取变量并输出有类型的 JSON](docs/inventory.png)
+
+## 从源码开始
+
+准备 Rust stable、Cargo 和 C 编译器。首次运行需要下载 Rust 依赖。前端随 Rust 编译，保持终端运行，在浏览器中访问工作台。
+
+```sh
+git clone https://github.com/yuhangwu97/forgemind.git
+cd forgemind
+cargo run --locked -- start
+```
+
+打开 [工作流模板](http://127.0.0.1:18788/#templates)，选「客户数据标准化 → 创建草稿」，发送已填好的示例。无需模型或业务接口即可把嵌套客户资料转成 JSON，保留席位数和标签数组。开发时也可运行 `pnpm dev`。
+
+## 业务模板库
+
+在「工作流 → 模板」创建独立草稿。带工具的模板只存放占位 ID，创建时需要选择本机工具。新模板会预填一条虚构输入，只有点击发送后才会运行。
+
+| 模板 | 运行要求 | 可以验证什么 |
+|---|---|---|
+| [客户数据标准化](examples/normalize-lead.yaml) | 无外部依赖 | 将嵌套对象转成扁平数据，保留数字和数组 |
+| [订单库存回执](examples/order-inventory.yaml) | 订单查询、库存查询 | 先查订单，从响应中取商品编号再查库存。未命中时停止查询 |
+| [库存报告](examples/stock-report.yaml) | HTTP 库存或只读 MCP 库存工具 | 用同一流程接入两种服务，生成库存数和摘要 |
+| [销售线索登记](examples/sales-intake.yaml) | 创建客服工单 | 提取客户与席位，审批后写入，返回工单号和原始字段 |
+| [多工具查询助手](examples/business-agent.yaml) | 支持函数调用的模型、两个只读工具 | 模型选择工具，使用上一步的结果继续查询或结束 |
+| [售后工单审批](examples/order-approval.yaml) | 支持函数调用的模型、订单与工单接口 | 模型判断是否查物流，人工确认后再写入 |
+| [工单分流](examples/ticket-router.yaml) | 无外部依赖 | 将发票与其他请求分到不同处理路径 |
+| [知识库分流助手](examples/knowledge-router.yaml) | 文档与生成模型 | 匹配到资料时生成回答，无匹配时提示补充资料 |
+| [原文查询](examples/source-lookup.yaml) | 文档 | 汇总匹配的原文、出处和段落编号 |
+
+### 用 OpenAPI 导入示例服务
+
+1. 在项目目录另开终端运行 `python3 -B examples/business-api.py`，只用虚构数据测试。打开 [业务工具](http://127.0.0.1:18788/#tools)，展开示例说明，选择「载入示例 OpenAPI」。也可选择「导入 OpenAPI」上传 [business-openapi.yaml](examples/business-openapi.yaml)。
+2. 预览并勾选三个操作，核对本机地址。保留完整 JSON 响应，不填提取位置。点「导入所选工具」。这一步只写入工具配置，不调用业务接口。
+3. 选择「订单库存回执」，第一个工具绑定订单查询，第二个绑定库存查询，点击「创建草稿」。发送 `FM1024`。预期得到 `sku` 为 `SKU-7`、`available` 为数字 `12` 的结果。输入 `FM404` 应返回 `found: false`，不会查询库存。
+4. 选择「销售线索登记」，绑定创建客服工单，点击「创建草稿」，发送预填数据。审批前检查 [练习工单](http://127.0.0.1:18793/tickets)，通过后核对新增工单。重启示例服务会清空练习工单，Studio 运行记录保留。
+5. 配好支持函数调用的模型后，选「多工具查询助手」，依次绑定订单、库存，试问“先用订单号 FM1024 查订单，再用订单返回的 sku 查询库存”。模型的选择取决于工具说明和能力，需要固定步骤时可用「订单库存回执」。
+
+支持导入 [OpenAPI 3.x](https://spec.openapis.org/oas/v3.1.0.html) 和 [Swagger 2.0](https://spec.openapis.org/oas/v2.0.html) 的 JSON 或 YAML 文件，也可粘贴文本。预览只解析本地文档，支持文档内 `$ref`，不跟随外部引用，不支持 YAML 锚点。服务器地址可以手动覆盖。文档上限 1 MiB、500 个操作，每次勾选 1 到 50 个。批量注册失败会整体回滚。
+
+可直接导入单个查询参数或单个路径段参数的 GET，例如 `/inventory/{sku}`。POST、PUT、PATCH 支持包含一个动态文本字段的 JSON 对象，其他字段可使用定义中的常量、默认值或单值枚举。多个动态必填字段、文件上传及不支持的鉴权会在预览时列出原因。导入后单独设置令牌，接口文档中不要放凭据。
+
+### 接入 MCP 服务
+
+在「业务工具 → 接入 MCP」填入 `http://127.0.0.1:18793/mcp`，发现工具，选择 `stock_lookup`，核对参数 `sku`。本机示例只读，可明确授权为只读，响应提取位置留空，点击「注册工具」。绑定到「库存报告」，创建草稿后发送 `SKU-7`。自有服务可使用固定 HTTPS 地址和可选 Bearer 令牌。
+
+客户端使用 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 调用 [工具列表与执行接口](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)，支持 2025-11-25、2025-06-18、2025-03-26 三个协议版本，接收 JSON 或 SSE。每次发现或调用建立独立会话。目录上限 100 项、10 页。优先使用 `structuredContent`，否则合并文本块，再应用可选的 JSON Pointer。
+
+第三方工具默认需要审批。`readOnlyHint` 仅供参考，确认工具实际只读后才允许自动调用。MCP 工具登记中的 GET 与 POST 分别表示只读和需审批，网络调用由 MCP 协议处理。当前客户端不启动本地 stdio 子进程，不支持 OAuth 登录流程。反向将 Studio 已发布的流程提供给其他客户端时仍使用 stdio。
 
 ## Apple 芯片 Mac 首次试用
 
-1. 解压本机试用包，保留其中的目录结构。若只需关键词查原文，直接双击「启动 ForgeMind.command」，选左上角的「原文检索」。试用包已含工作台可执行文件，未使用 Apple 开发者证书签名和公证。
+1. 如已从源码目录构建本机试用包，解压并保留其中的目录结构。若只需关键词查原文，直接双击「启动 ForgeMind.command」，选左上角的「原文检索」。试用包已含工作台可执行文件，未使用 Apple 开发者证书签名和公证。
 2. 如需本地问答和语义检索，先双击「安装本地模型.command」，确认后从 GitHub、Hugging Face 下载约 1.3 GB 的推理工具和模型。已安装时可跳过。安装完成后重新启动工作台。
 3. 也可以在项目目录用 `./scripts/setup-models-macos.sh` 安装，`./scripts/setup-models-macos.sh --check` 离线核验。脚本校验固定的 SHA-256，已有文件校验失败会保留原文件并停止。模型和运行库的来源见 [生成模型](scripts/macos/local-model/SOURCES.md) 和 [向量模型](scripts/macos/local-embedding/SOURCES.md)。
 
@@ -21,20 +69,24 @@
 
 ## 试跑业务 API 和人工审批
 
+![在写入外部系统之前核对工单请求](docs/approval.png)
+
+以下是手工注册的简化示例，使用单个字段的响应。上方 v0.5 模板需要完整响应，请分开注册或使用不同工作区。
+
 随包提供的 [示例服务](examples/business-api.py) 只监听本机，用内存保存虚构工单。需要 Python 3。在解压后的 `forgemind` 目录另开终端运行，按 Control+C 停止并清空示例工单。工作台运行记录仍然保留。
 
 ```sh
 python3 -B examples/business-api.py
 ```
 
-打开 [业务工具](http://127.0.0.1:18788/#tools)，点击「注册工具」，按表格填写。两项均不需要令牌。若使用 `--port 0` 避免端口冲突，请用终端打印的端口替换 18793。
+打开 [业务工具](http://127.0.0.1:18788/#tools)，点击「注册 HTTP 工具」，按表格填写。两项均不需要令牌。若使用 `--port 0` 避免端口冲突，请用终端打印的端口替换 18793。
 
 | 工具名称 | 请求方法 | 固定地址 | 输入字段名 | 响应提取位置 |
 |---|---|---|---|---|
 | 查询订单物流 | GET | `http://127.0.0.1:18793/orders` | `q` | `/data/status` |
 | 创建售后工单 | POST | `http://127.0.0.1:18793/tickets` | `text` | `/data/id` |
 
-- **无模型体验审批**。在创建售后工单这一行点「创建工作流」，输入“订单 FM1024 需要核实收货地址”。工作流应停在「人工审批」。点「审核请求」，核对地址与 JSON 后拒绝。[示例工单列表](http://127.0.0.1:18793/tickets) 应保持空白。另发一条申请并通过，列表中应出现 `T-001`。
+- **无模型体验审批**。在创建售后工单这一行点「创建工作流」，输入“订单 FM1024 需要核实收货地址”。工作流应停在「人工审批」。点「审核请求」，核对地址与 JSON 后拒绝。[示例工单列表](http://127.0.0.1:18793/tickets) 中的工单数量应保持不变。另发一条申请并通过，列表应新增一条工单。每次重启练习服务后，第一张工单的编号为 `T-001`。
 - **用 Agent 查物流再提交**。给 GET 工具填写用途说明“仅当用户明确查询订单物流时使用，query 只填订单号，例如 FM1024”。选择 [工作流模板](http://127.0.0.1:18788/#templates) 中的「售后工单审批」，按方法绑定上述两个工具，创建草稿。发送“查询订单 FM1024 的物流状态”。模型选择查询时，审批预览应含物流结果，选择跳过时保留原始输入。无论模型如何选择都需要核对内容，信息不足请拒绝。需要支持工具调用的模型。
 - **从另一个应用提交**。发布流程并在独立页面提问，在工作台 [人工审批](http://127.0.0.1:18788/#approvals) 处理，回到应用点「查看进度」获取结果。试运行和已发布申请均会显示来源、工作流号、版本和运行号。刷新进度不会新建申请。
 
@@ -81,7 +133,7 @@ python3 -B examples/business-api.py
 
 ## 可编辑的节点图
 
-「模板」提供 [工单分流](examples/ticket-router.yaml)、[知识库分流助手](examples/knowledge-router.yaml)、[原文查询](examples/source-lookup.yaml) 和空白流程。固定问答、直接生成、原文检索可在此转换为可编辑的副本。自主检索 Agent 仍使用下方固定流程。
+「模板」提供九个业务示例和空白流程。固定问答、直接生成、原文检索可在此转换为可编辑的副本。自主检索 Agent 仍使用下方固定流程。
 
 - 点节点打开侧栏，修改条件、文本或下一步。可以在选定路径上插入节点，或点击节点的输出端，再点目标节点重新连线。按 Esc 取消连线。拖动只改变布局。
 - 画布上可以连续编辑多个节点，保存版本后才会生效。保存时会检查起点、连线、重复编号、循环、孤立节点和模板变量。一个流程最多包含 32 个处理节点。每次只执行一条路径，可以在不同分支后复用同一节点。
@@ -94,10 +146,15 @@ python3 -B examples/business-api.py
 | `branch` | `op` 选 `contains` 或 `equals` 时将当前文本与 `value` 做区分大小写的比较。`has_hits` 判断最近一次检索是否命中，`not_empty` 判断当前文本是否有非空白内容。成立走 `next`，否则走 `otherwise` |
 | `template` | `text` 中可用 `{{question}}` 原始输入、`{{text}}` 当前文本、`{{context}}` 最近命中原文和 `{{count}}` 命中数。只替换一遍，结果成为新的当前文本。模板最长 6000 字，展开结果最多 32 KiB |
 | `retrieve` | 使用当前文本检索，保留当前文本，替换最近一次检索结果。没有命中也会继续执行下一步 |
+| `agent` | `tool_ids` 指定 1 到 8 个已注册只读工具，`max_calls` 限制 1 到 5 次实际查询。每轮一次调用，模型基于结果选择下一步。相同工具和参数重复时停止并报告错误，达到上限时返回最后结果，零次调用保留输入 |
+| `map` | 用 `fields` 中的 `name` 和 `pointer` 提取当前 JSON，例如 `{"name":"sku","pointer":"/data/sku"}`。空指针取根对象。保留当前文本与变量，路径缺失会中止该次运行 |
+| `json` | 用 `fields` 中的 `name` 和 `value` 构造 JSON，例如 `{"name":"stock","value":"{{vars.qty}}"}`。独立引用保留原始 JSON 类型，混合文本按字符串返回 |
 | `agent_tool` | 以 `tool_id` 绑定一个 GET 工具。模型只可选择 `lookup` 提交查询词或 `skip_tool` 原样传递当前文本。未知动作、多个动作或额外参数会失败 |
 | `approval` | 展示 `prompt`、当前输入及紧邻工具的请求预览，等待人工决定 |
 | `tool` | 以 `tool_id` 和 `method` 绑定已注册的接口。当前文本作为输入，响应或提取结果作为新的当前文本 |
 | `generate` | 将当前文本交给生成模型，结果成为当前文本。检索过时会使用最近一次命中的资料。最近检索为空时跳过生成，返回未命中提示 |
+
+`template` 和 `json` 可使用 `{{vars.sku}}` 引用变量。单个映射或输出节点支持 1 到 32 个字段，变量仅在当前运行内共享，随审批暂停保存。命名使用英文字母或下划线开头，后续可用数字。最终输出是 JSON 节点的结果时，HTTP 同时返回 `answer` 文本和 `structured_output` 对象。Agent 会把工具描述、当前文本和工具结果的前 2048 字符传给所选模型，请核对数据外发范围。
 
 每次运行开始时当前文本等于原始问题。最终回答、引用和运行记录中的片段来自最后一次检索。需要无命中时走自定义答复，可在检索节点后接 `has_hits` 分支。
 
@@ -145,6 +202,9 @@ curl -H 'X-ForgeMind: 1' -H 'Content-Type: application/json' \
 | `GET /api/runs?approvals=true` | 列出待处理申请及最近审批记录 |
 | `GET /api/runs/{运行号}` | 查看工作台完整审批与运行快照 |
 | `POST /api/runs/{运行号}/decision` | 人工核对后提交 `{"approve":true,"note":"已核对"}` 或 `{"approve":false}`，如启用审批口令，另传 `credential`。重复处理返回 409 |
+| `POST /api/openapi/preview` | 传 `{"spec":"文档文本","base_url":"https://example.com"}`，可省略覆盖地址。检查各操作的 `reason` 和 `registration` |
+| `POST /api/tools/import` | 传 `{"tools":[...]}`，逐个填入选中的 `registration` 对象，不包含令牌 |
+| `POST /api/mcp/discover` | 传 `url` 与可选 `token`，检查 `inputSchema`。再用工具注册接口传 `mcp_tool` 名称、权限与参数配置 |
 | `GET /api/tools`、`POST /api/tools` | 列出或注册工具。创建参数含 `name`、`description`、`url`、`method`、`input_field`、`body_template`、`result_pointer`、`requires_token` 与可选 `token` |
 | `PUT /api/tools/{工具ID}/token`、`DELETE /api/tools/{工具ID}` | 用 `{"token":"…"}` 更新令牌，空串清除令牌。DELETE 删除工具 |
 
@@ -174,7 +234,7 @@ pnpm test
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-单元测试与 Python 标准库集成测试无需真实模型。集成测试使用临时库、本地协议测试服务，覆盖文档替换、模板预览、节点图校验、两种分支、重启、发布隔离、MCP 调用和运行快照。`tests/tools.py` 另外验证审批并发、重启续跑、失效申请、模拟写入、中断恢复与令牌隔离。
+单元测试与 Python 标准库集成测试无需真实模型。集成测试使用临时库、本地协议测试服务，覆盖文档替换、模板预览、节点图校验、两种分支、重启、发布隔离、MCP 调用和运行快照。`tests/connectors.py` 用临时服务核对 OpenAPI、Swagger、MCP、连续查询、变量保型与审批恢复。`tests/tools.py` 另外验证审批并发、重启续跑、失效申请、模拟写入、中断恢复与令牌隔离。
 
 可选的真实浏览器回归需要本机 Chrome、可由 Node 加载的 Playwright，以及上述地址可用的 qwen-local 模型。运行 `FORGEMIND_BIN=target/release/forgemind node tests/browser.cjs`。该脚本使用临时数据目录，验证导入、真实模型、工作流配置、引用、HTTP 和 MCP 答案，具体结果受模型能力影响。
 
@@ -182,12 +242,12 @@ cargo clippy --locked --all-targets -- -D warnings
 
 ## 交付范围
 
-[项目源码](https://github.com/yuhangwu97/forgemind) 公开可见，暂未添加项目许可证。界面使用 Lucide 图标，授权声明保留在 `web/app.js`。模型、推理依赖和用户数据库不随源码分发。升级前请先备份工作区。若需回到 0.3 或更早版本，请使用升级前备份，旧程序无法解析工具与审批节点。
+[项目源码](https://github.com/yuhangwu97/forgemind) 公开可见，暂未添加项目许可证。界面使用 Lucide 图标，授权声明保留在 `web/app.js`。模型、推理依赖和用户数据库不随源码分发。升级前请先备份工作区。若需回到 0.4 或更早版本，请使用升级前备份，旧程序无法解析新增的工具配置和节点。
 
 在 Apple 芯片 Mac 的源码目录重建两个本地试用包需要 Rust 和 Python 3。脚本只打包指定文件，写入 `dist/`，同版本的压缩包和校验清单会被替换。
 
 ```sh
 RUSTFLAGS="--remap-path-prefix=$HOME=/local" CFLAGS="-ffile-prefix-map=$HOME=/local" cargo build --release --locked
 python3 -B scripts/package-macos.py
-(cd dist && shasum -a 256 -c forgemind-0.4.0-SHA256SUMS)
+(cd dist && shasum -a 256 -c forgemind-0.5.0-SHA256SUMS)
 ```

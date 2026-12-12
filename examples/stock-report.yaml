@@ -1,0 +1,28 @@
+name: 库存报告
+steps: []
+retrieval: keyword
+top_k: 3
+document_ids: []
+temperature: 0.1
+prompt: 仅使用经过核实的业务数据。
+graph:
+  start: stock
+  nodes:
+    - id: stock
+      kind: tool
+      method: GET
+      tool_id: "00000000000000000000000000000002"
+      next: parse
+    - id: parse
+      kind: map
+      fields:
+        - { name: sku, pointer: /sku }
+        - { name: qty, pointer: /available }
+      next: report
+    - id: report
+      kind: json
+      fields:
+        - { name: sku, value: "{{vars.sku}}" }
+        - { name: quantity, value: "{{vars.qty}}" }
+        - { name: summary, value: "商品 {{vars.sku}} 可用库存为 {{vars.qty}} 件" }
+      next: output

@@ -155,3 +155,100 @@ dialog:has(#toolName) .field > span {
 .practice-api code {
   overflow-wrap: anywhere;
 }
+
+.connector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  gap: 8px;
+}
+.tool-check[hidden] {
+  display: none;
+}
+.mcp-policy {
+  display: block;
+  margin-top: 4px;
+}
+dialog:has(#connectorSource) {
+  width: min(690px, 94vw);
+}
+#connectorSource,
+#connectorChoices,
+#connectorEdit {
+  overflow-wrap: anywhere;
+}
+#connectorChoices > .sm,
+#connectorEdit > .sm {
+  margin: 5px 0 12px;
+}
+#connectorEdit details {
+  margin: 10px 0 14px;
+}
+#connectorEdit summary {
+  color: var(--blue);
+}
+#connectorEdit > .tool-check {
+  margin: 14px 0 5px;
+}
+#connectorEdit pre {
+  max-height: 175px;
+  overflow: auto;
+}
+#connectorChoices .field,
+#connectorEdit .field {
+  margin-bottom: 12px;
+}
+#connectorSource .field:last-child {
+  margin-bottom: 0;
+}
+.api-row {
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.api-row code {
+  display: block;
+  margin-top: 4px;
+}
+.api-row .tool-check {
+  margin: 0;
+  align-items: flex-start;
+}
+.api-row input[type="checkbox"] {
+  flex: none;
+  margin-top: 2px;
+}
+.api-row.unavailable {
+  padding-left: 25px;
+  color: var(--muted);
+}
+.api-row .error {
+  margin-top: 5px;
+  font-size: 13px;
+}
+.api-settings {
+  margin: 15px 0 0 25px;
+}
+@media (max-width: 1100px) {
+  .page > .spread:has(.connector-actions) {
+    flex-wrap: wrap;
+  }
+  .connector-actions {
+    flex-shrink: 1;
+  }
+}
+@media (max-width: 540px) {
+  .connector-actions {
+    gap: 5px;
+  }
+  .connector-actions button {
+    font-size: 13px;
+    padding: 0 8px;
+  }
+  .connector-actions .i {
+    display: none;
+  }
+  #connectorChoices .tool-pair,
+  #connectorEdit .tool-pair {
+    display: block;
+  }
+}

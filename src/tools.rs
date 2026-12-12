@@ -1,5 +1,5 @@
-//! Fixed HTTP destinations. Only one value in a query or JSON body comes from
-//! the workflow. A new registration always gets a new identity.
+//! Pre-registered HTTP and MCP tools. One workflow value may populate a
+//! query, a path segment or JSON arguments. Registrations have immutable IDs.
 use crate::{App, Reply, missing};
 use anyhow::{Result, anyhow, bail, ensure};
 use axum::{
@@ -28,6 +28,10 @@ pub struct Tool {
     pub input_field: String,
     #[serde(default)]
     pub body_template: String,
+    #[serde(default)]
+    pub path_param: bool,
+    #[serde(default)]
+    pub mcp_tool: String,
     pub result_pointer: String,
     pub requires_token: bool,
     pub has_token: bool,
@@ -45,6 +49,10 @@ pub struct Registration {
     input_field: String,
     #[serde(default)]
     body_template: String,
+    #[serde(default)]
+    path_param: bool,
+    #[serde(default)]
+    mcp_tool: String,
     #[serde(default)]
     result_pointer: Option<String>,
     #[serde(default)]
@@ -69,20 +77,26 @@ pub fn init(db: &Connection) -> Result<()> {
             body_template TEXT NOT NULL DEFAULT ''
         );",
     )?;
-    if !tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('http_tools') WHERE name='body_template')",
-        [],
-        |row| row.get::<_, bool>(0),
-    )? {
-        tx.execute_batch(
-            "ALTER TABLE http_tools ADD COLUMN body_template TEXT NOT NULL DEFAULT ''",
-        )?;
+    for (column, definition) in [
+        ("body_template", "TEXT NOT NULL DEFAULT ''"),
+        ("path_param", "INTEGER NOT NULL DEFAULT 0"),
+        ("mcp_tool", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('http_tools') WHERE name=?)",
+            [column],
+            |row| row.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(&format!(
+                "ALTER TABLE http_tools ADD COLUMN {column} {definition}"
+            ))?;
+        }
     }
     tx.commit()?;
     Ok(())
 }
 
-const SELECT: &str = "SELECT id,name,description,url,method,input_field,result_pointer,requires_token,body_template FROM http_tools";
+const SELECT: &str = "SELECT id,name,description,url,method,input_field,result_pointer,requires_token,body_template,path_param,mcp_tool FROM http_tools";
 
 fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tool> {
     Ok(Tool {
@@ -95,6 +109,8 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tool> {
         result_pointer: row.get(6)?,
         requires_token: row.get(7)?,
         body_template: row.get(8)?,
+        path_param: row.get(9)?,
+        mcp_tool: row.get(10)?,
         has_token: false,
     })
 }
@@ -120,7 +136,7 @@ pub async fn list(State(app): State<App>) -> Reply {
     Ok(Json(json!(tools)))
 }
 
-fn endpoint(raw: &str) -> Result<Url> {
+pub(crate) fn endpoint(raw: &str) -> Result<Url> {
     let authority = raw
         .split_once("://")
         .and_then(|(_, rest)| rest.split('/').next())
@@ -158,15 +174,53 @@ fn endpoint(raw: &str) -> Result<Url> {
         }
         _ => bail!("工具仅支持 HTTPS 或本机 HTTP"),
     }
+    ensure!(url.as_str().len() <= 2048, "工具 URL 编码后超过 2048 字节");
     Ok(url)
 }
 
-fn validate_token(token: &str) -> Result<()> {
+pub(crate) fn validate_token(token: &str) -> Result<()> {
     ensure!(
         token.len() <= 4096 && token.bytes().all(|c| c.is_ascii_graphic()),
         "令牌必须为不含空格的可见 ASCII 字符，长度不超过 4096"
     );
     Ok(())
+}
+
+pub(crate) fn auth_key(key: &str) -> bool {
+    let normalized = key
+        .to_ascii_lowercase()
+        .replace(|c: char| !c.is_alphanumeric(), "");
+    matches!(
+        normalized.as_str(),
+        "auth"
+            | "authentication"
+            | "authorization"
+            | "proxyauthorization"
+            | "apikey"
+            | "xapikey"
+            | "accesskey"
+            | "accesskeyid"
+            | "accesskeysecret"
+            | "secretaccesskey"
+            | "token"
+            | "accesstoken"
+            | "xaccesstoken"
+            | "idtoken"
+            | "refreshtoken"
+            | "secret"
+            | "secretkey"
+            | "privatekey"
+            | "clientsecret"
+            | "password"
+            | "passwd"
+            | "cookie"
+            | "bearer"
+            | "authtoken"
+            | "xauthtoken"
+            | "apitoken"
+            | "bearertoken"
+            | "apisecret"
+    )
 }
 
 // Substitute only decoded JSON string values, then re-serialize. Input is
@@ -184,34 +238,7 @@ fn fill(value: &mut Value, input: &str, count: &mut usize) -> Result<()> {
                     !key.contains("{{") && !key.contains("}}"),
                     "JSON 字段名不能含占位符"
                 );
-                let normalized = key
-                    .to_ascii_lowercase()
-                    .replace(|c: char| !c.is_alphanumeric(), "");
-                ensure!(
-                    !matches!(
-                        normalized.as_str(),
-                        "auth"
-                            | "authentication"
-                            | "authorization"
-                            | "proxyauthorization"
-                            | "apikey"
-                            | "xapikey"
-                            | "token"
-                            | "accesstoken"
-                            | "refreshtoken"
-                            | "secret"
-                            | "clientsecret"
-                            | "password"
-                            | "cookie"
-                            | "bearer"
-                            | "authtoken"
-                            | "xauthtoken"
-                            | "apitoken"
-                            | "bearertoken"
-                            | "apisecret"
-                    ),
-                    "模板不能包含鉴权字段，请单独配置令牌"
-                );
+                ensure!(!auth_key(key), "模板不能包含鉴权字段，请单独配置令牌");
                 fill(item, input, count)?;
             }
         }
@@ -252,8 +279,55 @@ fn render(template: &str, input: &str) -> Result<String> {
     Ok(body)
 }
 
-fn register(db: &Connection, reg: Registration) -> Result<Tool> {
-    let url = endpoint(&reg.url)?;
+fn path_url(raw: &str, field: &str) -> Result<String> {
+    const MARK: &str = "__forgemind_path_value__";
+    let placeholder = format!("{{{field}}}");
+    let path = raw
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split_once('/'))
+        .map(|(_, path)| path)
+        .unwrap_or_default();
+    ensure!(
+        !field.is_empty()
+            && field
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            && raw.matches('{').count() == 1
+            && raw.matches('}').count() == 1
+            && path.split('/').any(|segment| segment == placeholder)
+            && !raw.to_ascii_lowercase().contains(MARK),
+        "请在路径中使用唯一的独立参数段，字段名须与占位符一致"
+    );
+    let url = endpoint(&raw.replace(&placeholder, MARK))?;
+    ensure!(
+        url.as_str().matches(MARK).count() == 1 && url.path().split('/').any(|part| part == MARK),
+        "路径参数被其他路径段覆盖"
+    );
+    let canonical = url.as_str().replace(MARK, &placeholder);
+    ensure!(canonical.len() <= 2048, "路径 URL 超过 2048 字节");
+    Ok(canonical)
+}
+
+fn path_input(input: &str) -> Result<String> {
+    ensure!(
+        !matches!(input.trim(), "" | "." | "..")
+            && !input.contains(['/', '\\', '%'])
+            && !input.chars().any(char::is_control),
+        "路径参数须为非空的单个值，不允许点段、斜杠、反斜杠、百分号或控制字符"
+    );
+    use std::fmt::Write;
+    let mut encoded = String::new();
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(byte as char);
+        } else {
+            write!(encoded, "%{byte:02X}")?;
+        }
+    }
+    Ok(encoded)
+}
+
+pub(crate) fn validate(reg: &Registration) -> Result<String> {
     let name = reg.name.trim();
     let field = reg.input_field.trim();
     ensure!(
@@ -274,8 +348,32 @@ fn register(db: &Connection, reg: Registration) -> Result<Tool> {
         matches!(reg.method.as_str(), "GET" | "POST" | "PUT" | "PATCH"),
         "不支持该 HTTP 方法"
     );
+    let mcp = !reg.mcp_tool.is_empty();
+    if mcp {
+        ensure!(
+            crate::mcp_client::valid_name(&reg.mcp_tool),
+            "MCP 工具名无效"
+        );
+        ensure!(
+            matches!(reg.method.as_str(), "GET" | "POST"),
+            "MCP 仅支持只读或审批写入策略"
+        );
+    }
+    let url = if reg.path_param {
+        ensure!(
+            !mcp && reg.method == "GET",
+            "仅普通 GET 工具可以使用路径参数"
+        );
+        path_url(&reg.url, field)?
+    } else {
+        ensure!(
+            !reg.url.contains(['{', '}']),
+            "请启用路径参数或填写固定 URL"
+        );
+        endpoint(&reg.url)?.to_string()
+    };
     if !reg.body_template.is_empty() {
-        ensure!(reg.method != "GET", "GET 工具不支持 JSON 请求体模板");
+        ensure!(reg.method != "GET" || mcp, "GET 工具不支持 JSON 请求体模板");
         render(&reg.body_template, "")?;
     }
     let pointer = reg.result_pointer.as_deref().unwrap_or_default();
@@ -288,13 +386,45 @@ fn register(db: &Connection, reg: Registration) -> Result<Tool> {
                 .all(|s| s.starts_with(['0', '1'])),
         "结果路径必须为空或有效的 JSON Pointer，例如 /data/0/name"
     );
+    Ok(url)
+}
+
+fn register(db: &Connection, reg: Registration) -> Result<Tool> {
+    let url = validate(&reg)?;
     let id: String = db.query_row(
-        "INSERT INTO http_tools(name,description,url,method,input_field,result_pointer,requires_token,body_template)
-         VALUES(?,?,?,?,?,?,?,?) RETURNING id",
-        params![name,reg.description.trim(),url.as_str(),reg.method,field,pointer,reg.requires_token,reg.body_template],
-        |row| row.get(0),
+        "INSERT INTO http_tools(name,description,url,method,input_field,result_pointer,requires_token,body_template,path_param,mcp_tool)
+         VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id",
+        params![reg.name.trim(),reg.description.trim(),url,reg.method,reg.input_field.trim(),
+            reg.result_pointer.unwrap_or_default(),reg.requires_token,reg.body_template,reg.path_param,reg.mcp_tool],
+        |row|row.get(0),
     )?;
     lookup(db, &id)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Batch {
+    tools: Vec<Registration>,
+}
+
+fn register_batch(db: &mut Connection, tools: Vec<Registration>) -> Result<Vec<Tool>> {
+    ensure!((1..=50).contains(&tools.len()), "每次需导入 1 至 50 个工具");
+    let tx = db.transaction()?;
+    let mut saved = Vec::new();
+    for (i, reg) in tools.into_iter().enumerate() {
+        ensure!(
+            reg.token.is_none(),
+            "批量导入不能包含令牌，请在导入后单独配置"
+        );
+        saved.push(register(&tx, reg).map_err(|e| anyhow!("第 {} 项导入失败：{e}", i + 1))?);
+    }
+    tx.commit()?;
+    Ok(saved)
+}
+
+pub async fn import(State(app): State<App>, Json(batch): Json<Batch>) -> Reply {
+    let tools = app.db(move |db| register_batch(db, batch.tools)).await?;
+    Ok(Json(json!(tools)))
 }
 
 pub async fn create(State(app): State<App>, Json(mut reg): Json<Registration>) -> Reply {
@@ -388,7 +518,21 @@ struct Request {
 
 fn prepare(tool: &Tool, input: &str) -> Result<Request> {
     ensure!(input.len() <= MAX_INPUT, "工具输入超过 32 KiB");
-    let mut url = endpoint(&tool.url)?;
+    let mut url = if tool.path_param {
+        ensure!(
+            tool.mcp_tool.is_empty() && tool.method == "GET",
+            "路径参数配置错误"
+        );
+        let fixed = path_url(&tool.url, &tool.input_field)?;
+        let target = fixed.replace(&format!("{{{}}}", tool.input_field), &path_input(input)?);
+        ensure!(
+            target.len() <= 8192,
+            "工具请求 URL 超过 8192 字节，请缩短输入"
+        );
+        Url::parse(&target).map_err(|_| anyhow!("工具 URL 无效"))?
+    } else {
+        endpoint(&tool.url)?
+    };
     let method = match tool.method.as_str() {
         "GET" => Method::GET,
         "POST" => Method::POST,
@@ -396,12 +540,14 @@ fn prepare(tool: &Tool, input: &str) -> Result<Request> {
         "PATCH" => Method::PATCH,
         _ => bail!("不支持该 HTTP 方法"),
     };
-    let body = if method == Method::GET {
+    let body = if method == Method::GET && tool.mcp_tool.is_empty() {
         ensure!(
             tool.body_template.is_empty(),
             "GET 工具不支持 JSON 请求体模板"
         );
-        url.query_pairs_mut().append_pair(&tool.input_field, input);
+        if !tool.path_param {
+            url.query_pairs_mut().append_pair(&tool.input_field, input);
+        }
         ensure!(
             url.as_str().len() <= 8192,
             "工具查询 URL 超过 8192 字节，请缩短输入"
@@ -419,6 +565,13 @@ fn prepare(tool: &Tool, input: &str) -> Result<Request> {
 /// and the idempotency key are added as headers only when sending.
 pub fn preview(tool: &Tool, input: &str) -> Result<String> {
     let req = prepare(tool, input)?;
+    if !tool.mcp_tool.is_empty() {
+        let args = req.body.ok_or_else(|| anyhow!("MCP 工具缺少参数"))?;
+        return Ok(format!(
+            "MCP {}\ntools/call {}\narguments: {}",
+            req.url, tool.mcp_tool, args
+        ));
+    }
     let mut out = format!("{} {}", req.method, req.url);
     if let Some(body) = req.body {
         out.push_str("\nContent-Type: application/json\n\n");
@@ -427,7 +580,7 @@ pub fn preview(tool: &Tool, input: &str) -> Result<String> {
     Ok(out)
 }
 
-fn echoes(value: &Value, token: &str) -> bool {
+pub(crate) fn echoes(value: &Value, token: &str) -> bool {
     match value {
         Value::String(s) => s.contains(token),
         Value::Array(items) => items.iter().any(|v| echoes(v, token)),
@@ -492,6 +645,35 @@ async fn send(
     token: Option<&str>,
 ) -> Result<String> {
     let req = prepare(tool, input)?;
+    if !tool.mcp_tool.is_empty() {
+        ensure!(
+            crate::mcp_client::valid_name(&tool.mcp_tool)
+                && matches!(tool.method.as_str(), "GET" | "POST"),
+            "MCP 工具配置无效"
+        );
+        let write = tool.method == "POST";
+        ensure!(
+            !write || run_id.is_some_and(|id| id > 0),
+            "写入工具缺少运行 ID"
+        );
+        let arguments = serde_json::from_str(
+            req.body
+                .as_deref()
+                .ok_or_else(|| anyhow!("MCP 工具缺少参数"))?,
+        )?;
+        let reply = crate::mcp_client::call(tool, arguments, token, run_id).await?;
+        let output = decode(reply.as_bytes(), &tool.result_pointer, token);
+        if !write {
+            return output;
+        }
+        let text =
+            output.map_err(|e| anyhow!("MCP 请求已发出，{e}。请核对外部状态，勿重复提交"))?;
+        return Ok(if text.trim().is_empty() {
+            "MCP 工具调用完成".to_owned()
+        } else {
+            text
+        });
+    }
     let client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
@@ -572,6 +754,8 @@ mod tests {
             method: method.into(),
             input_field: "query".into(),
             body_template: String::new(),
+            path_param: false,
+            mcp_tool: String::new(),
             result_pointer: None,
             requires_token: false,
             token: None,
@@ -590,12 +774,122 @@ mod tests {
         init(&db)?;
         init(&db)?;
         let tool = lookup(&db, "legacy")?;
-        assert!(tool.body_template.is_empty());
+        assert!(tool.body_template.is_empty() && !tool.path_param && tool.mcp_tool.is_empty());
         let mut value = json!(tool);
-        value.as_object_mut().unwrap().remove("body_template");
+        for key in ["body_template", "path_param", "mcp_tool"] {
+            value.as_object_mut().unwrap().remove(key);
+        }
         let old: Tool = serde_json::from_value(value)?;
         assert_eq!(preview(&tool, "test")?, preview(&old, "test")?);
         assert_eq!(prepare(&tool, "test")?.body.unwrap(), r#"{"title":"test"}"#);
+        Ok(())
+    }
+
+    #[test]
+    fn paths_keep_the_target_and_one_encoded_segment() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        init(&db)?;
+        let path = |url: &str| {
+            let mut r = registration(url, "GET");
+            r.path_param = true;
+            r
+        };
+        let url = "http://localhost:8080/orders/{query}/status";
+        let tool = register(&db, path(url))?;
+        assert_eq!(
+            preview(&tool, "A#? 中文")?,
+            "GET http://127.0.0.1:8080/orders/A%23%3F%20%E4%B8%AD%E6%96%87/status"
+        );
+        for bad in [
+            "", " ", ".", " ..", "a/b", "a\\b", "../x", "%2e", "a%2fb", "\n",
+        ] {
+            assert!(preview(&tool, bad).is_err(), "{bad}");
+        }
+        for bad in [
+            "https://{query}/orders",
+            "https://example.invalid/orders/{query}.json",
+            "https://example.invalid/orders/{query}/{query}",
+            "https://example.invalid/orders/{id}",
+            "https://example.invalid/orders/{query}/../other",
+            "https://example.invalid/orders?q={query}",
+        ] {
+            assert!(register(&db, path(bad)).is_err(), "{bad}");
+        }
+        let mut write = path(url);
+        write.method = "POST".into();
+        assert!(register(&db, write).is_err());
+        assert!(register(&db, registration(url, "GET")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn batch_import_is_atomic_and_has_no_credentials() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        init(&db)?;
+        let reg = || registration("http://127.0.0.1:8080/orders", "GET");
+        let mut invalid = reg();
+        invalid.method = "DELETE".into();
+        let mut credential = reg();
+        credential.token = Some("secret".into());
+        assert!(register_batch(&mut db, vec![]).is_err());
+        assert!(register_batch(&mut db, (0..51).map(|_| reg()).collect()).is_err());
+        assert!(register_batch(&mut db, vec![reg(), invalid]).is_err());
+        assert!(register_batch(&mut db, vec![reg(), credential]).is_err());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM http_tools", [], |row| row
+                .get::<_, usize>(0))?,
+            0
+        );
+        let mut guarded = reg();
+        guarded.requires_token = true;
+        let saved = register_batch(&mut db, vec![reg(), guarded])?;
+        assert_eq!(saved.len(), 2);
+        assert!(saved[1].requires_token && !saved[1].has_token);
+        assert_ne!(saved[0].id, saved[1].id);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mcp_uses_json_arguments_and_write_policy() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        init(&db)?;
+        let url = "http://127.0.0.1:8080/mcp";
+        let mcp = |method: &str| {
+            let mut reg = registration(url, method);
+            reg.mcp_tool = "orders.lookup".into();
+            reg
+        };
+        for method in ["GET", "POST"] {
+            let mut reg = mcp(method);
+            reg.body_template = r#"{"q":"{{input}}","priority":1}"#.into();
+            let tool = register(&db, reg)?;
+            let req = prepare(&tool, "单号")?;
+            assert_eq!(req.url.as_str(), url);
+            let body = json!({"q":"单号","priority":1}).to_string();
+            assert_eq!(
+                preview(&tool, "单号")?,
+                format!("MCP {url}\ntools/call orders.lookup\narguments: {body}")
+            );
+            if method == "POST" {
+                assert!(
+                    send(&tool, "单号", None, None)
+                        .await
+                        .unwrap_err()
+                        .to_string()
+                        .contains("运行 ID")
+                );
+            }
+        }
+        let simple = register(&db, mcp("GET"))?;
+        assert_eq!(prepare(&simple, "#&")?.body.unwrap(), r##"{"query":"#&"}"##);
+        assert!(register(&db, mcp("PATCH")).is_err());
+        let mut invalid = mcp("GET");
+        invalid.path_param = true;
+        invalid.url.push_str("/{query}");
+        assert!(register(&db, invalid).is_err());
+        let mut invalid = mcp("GET");
+        invalid.mcp_tool = "x/y".into();
+        assert!(register(&db, invalid).is_err());
         Ok(())
     }
 
@@ -794,6 +1088,7 @@ mod tests {
         let base = format!("http://{}", listener.local_addr()?);
         let router = Router::new()
             .route("/echo", get(|uri: Uri| async move { uri.to_string() }))
+            .route("/item/{id}", get(|uri: Uri| async move { uri.to_string() }))
             .route("/body", post(|body: String| async move { body }))
             .route(
                 "/write",
@@ -819,6 +1114,13 @@ mod tests {
         assert_eq!(
             send(&get_tool("echo")?, "a&b", None, None).await?,
             "/echo?query=a%26b"
+        );
+        let mut by_id = registration(&format!("{base}/item/{{query}}"), "GET");
+        by_id.path_param = true;
+        let by_id = register(&db, by_id)?;
+        assert_eq!(
+            send(&by_id, "中?b#9", None, None).await?,
+            "/item/%E4%B8%AD%3Fb%239"
         );
         let mut reg = registration(&format!("{base}/write"), "POST");
         reg.result_pointer = Some("/key".into());

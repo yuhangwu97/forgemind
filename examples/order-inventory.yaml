@@ -1,0 +1,61 @@
+name: 订单库存回执
+steps: []
+retrieval: keyword
+top_k: 3
+document_ids: []
+temperature: 0.1
+prompt: 仅使用经过核实的业务数据。
+graph:
+  start: order
+  nodes:
+    - id: order
+      kind: tool
+      method: GET
+      tool_id: "00000000000000000000000000000001"
+      next: parseOrder
+    - id: parseOrder
+      kind: map
+      fields:
+        - { name: status, pointer: /data/status }
+        - { name: sku, pointer: /data/sku }
+        - { name: found, pointer: /data/found }
+      next: exists
+    - id: exists
+      kind: template
+      text: "{{vars.found}}"
+      next: route
+    - id: route
+      kind: branch
+      op: equals
+      value: "true"
+      next: pickSku
+      otherwise: missing
+    - id: missing
+      kind: json
+      fields:
+        - { name: found, value: "{{vars.found}}" }
+        - { name: status, value: "{{vars.status}}" }
+      next: output
+    - id: pickSku
+      kind: template
+      text: "{{vars.sku}}"
+      next: stock
+    - id: stock
+      kind: tool
+      method: GET
+      tool_id: "00000000000000000000000000000002"
+      next: parseStock
+    - id: parseStock
+      kind: map
+      fields:
+        - { name: available, pointer: /available }
+      next: receipt
+    - id: receipt
+      kind: json
+      fields:
+        - { name: order, value: "{{question}}" }
+        - { name: found, value: "{{vars.found}}" }
+        - { name: status, value: "{{vars.status}}" }
+        - { name: sku, value: "{{vars.sku}}" }
+        - { name: available, value: "{{vars.available}}" }
+      next: output

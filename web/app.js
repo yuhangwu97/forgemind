@@ -1,4 +1,5 @@
 "use strict";
+document.getElementById("startup")?.remove();
 const icons = {
   bot: '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2m16 0h2m-7-1v2m-6-2v2"/></g>',
   workflow:
@@ -263,6 +264,9 @@ const navs = [
   ["人工审批", "circle-check"],
 ];
 const nodes = {
+  agent: ["多工具 Agent", "bot", "#7555d6", "wrench"],
+  map: ["变量映射", "braces", "#157ab2", "list-tree"],
+  json: ["结构化输出", "code-xml", "#12836e", "braces"],
   tool: ["调用工具", "plug", "#16819a", "code-xml"],
   agent_tool: ["Agent 查询", "bot", "#754bc7", "wrench"],
   approval: ["人工审批", "circle-check", "#c06b0b", "flag"],
@@ -704,13 +708,19 @@ function branchExamples() {
   );
 }
 function toolNotice(flow) {
-  const bound = flow.graph?.nodes.filter(isToolNode) || [];
+  const bound = (flow.graph?.nodes || [])
+    .filter(isToolNode)
+    .flatMap((n) =>
+      n.kind === "agent"
+        ? n.tool_ids.map((tool_id) => ({ tool_id, method: "GET" }))
+        : [n],
+    );
   const review = flowUses(flow, "approval");
   if (!bound.length && !review) return "";
   return `<div class="tool-notice"><b>${bound.length ? "运行会调用实际业务接口" : "此流程含人工审批"}</b>${bound
     .map((n) => {
       const t = registeredTool(n.tool_id);
-      return `<div>${esc(n.method)} · ${esc(t?.name || "未绑定")}</div><small>${esc(t?.url || "请检查工具配置")}</small>`;
+      return `<div>${esc(t ? toolMethod(t) : n.method)} · ${esc(t?.name || "未绑定")}</div><small>${esc(t?.url || "请检查工具配置")}</small>`;
     })
     .join(
       "",
@@ -752,7 +762,9 @@ function emptyChat() {
               "nav:2",
             )
           : branchExamples())) +
-    (flowUses(f, "generate") || flowUses(f, "agent_tool")
+    (flowUses(f, "generate") ||
+    flowUses(f, "agent_tool") ||
+    flowUses(f, "agent")
       ? item("模型服务", esc(state.provider.model), "box", "nav:4")
       : "")
   );
@@ -771,22 +783,27 @@ function answer() {
       ? btn("知识库", "book-open", "nav:2", "border")
       : failedStep === "tool"
         ? btn("业务工具", "plug", "nav:6", "border")
-        : ["plan", "generate", "agent_tool"].includes(failedStep)
+        : ["plan", "generate", "agent_tool", "agent"].includes(failedStep)
           ? btn("模型服务", "box", "nav:4", "border")
           : btn("运行轨迹", "activity", "trace", "border");
   const engine = r.events.some(
     (e) =>
       e.step === "plan" ||
       e.step === "agent_tool" ||
+      e.step === "agent" ||
       (e.step === "generate" && !e.detail.includes("已跳过生成")),
   )
     ? r.provider?.model
     : r.flow.graph
       ? "本地工作流"
       : "原文检索";
-  const content = esc(r.answer).replace(/\[(\d+)\]/g, (m, i) =>
-    r.hits[+i - 1] ? btn(i, "", "src:" + (i - 1), "ref", "查看检索片段") : m,
-  );
+  const content = r.structured_output
+    ? `<pre>${esc(JSON.stringify(r.structured_output, null, 2))}</pre>`
+    : esc(r.answer).replace(/\[(\d+)\]/g, (m, i) =>
+        r.hits[+i - 1]
+          ? btn(i, "", "src:" + (i - 1), "ref", "查看检索片段")
+          : m,
+      );
   return `<div class="question">${esc(r.question)}</div><div class="identity">${glyph("bot", "#8656eb")}<b class="trunc">${esc(r.flow.name)}</b>${tag("v" + r.version)}</div><small>${esc(engine || "本地工作流")} · #${r.id}</small>
  ${r.approval ? `<div class="review-link">${runTag(r)}${btn(r.status === "waiting" ? "审核请求" : "审批详情", "circle-check", "review:" + r.id, r.status === "waiting" ? "primary" : "border")}</div>` : ""}
  ${r.error ? `<p class="error" style="margin-top:15px">${esc(r.error)}</p>${help}` : `<div class="answer" id="answerText">${r.status === "waiting" ? "已暂停，等待人工审批。" : r.status === "processing" ? "正在执行，请勿重复提交。" : content}</div>`}
@@ -1025,7 +1042,7 @@ function pages() {
       ? page(
           "智能体配置",
           "配置当前工作流的模型行为和检索策略。切换工作流可以维护不同的助手。",
-          `<div class="config">${flowFields()}${btn("保存版本", "check", "save", "primary")}<div class="line"></div>${item("模型服务", esc(state.provider.model), "box", "nav:4")}${item("本地知识库", state.docs.length + " 份文档", "book-open", "nav:2")}${item("业务工具", "登记 API 或创建 Agent 查询流程", "plug", "nav:6")}</div>`,
+          `<div class="config">${flowFields()}${btn("保存版本", "check", "save", "primary")}<div class="line"></div>${item("模型服务", esc(state.provider.model), "box", "nav:4")}${item("本地知识库", state.docs.length + " 份文档", "book-open", "nav:2")}${item("业务工具", "从 OpenAPI、Swagger 或 MCP 接入工具", "plug", "nav:6")}</div>`,
         )
       : tab === 2
         ? knowledge()
@@ -1203,7 +1220,7 @@ function guideOptions() {
  <h3>2　选择工作流</h3><p class="empty">通过左上角切换。固定检索适合根据资料作答。自主检索额外调用支持工具的模型。原文检索直接展示片段。在编排中设置关键词、语义或混合检索，并指定允许检索的文档。</p>
  <h3>3　试用条件分支</h3><p class="empty">在「工作流 → 模板」中创建「工单分流」，分别输入“补开发票”和“修改地址”。点击节点修改规则、插入步骤或重新连线。保存版本后试运行。</p>
  <h3>4　运行与核对</h3><p class="empty">在试运行面板发送问题，核对回答中的编号、检索来源和运行轨迹。每个问题独立执行。</p>
- <h3>5　接入业务 API</h3><p class="empty">在「业务工具」注册固定接口，选择「Agent 调用」或「创建工作流」。写入前请在「人工审批」核对请求，试运行也可能操作外部系统。</p>
+ <h3>5　接入业务 API</h3><p class="empty">在「业务工具」导入 OpenAPI、连接 MCP 或手动注册接口。在画布中插入「多工具 Agent」「变量映射」或「结构化输出」。写入前请在「人工审批」核对请求，试运行也可能操作外部系统。</p>
  <small>记录会保存问题、回答、命中的原文片段与流程快照。删除资料后，已有快照仍保留，需在运行记录中单独删除。</small>`,
     btn("打开知识库", "book-open", "nav:2", "primary"),
   );
@@ -1363,6 +1380,12 @@ async function action(a) {
     case "dismiss":
       showSide("");
       break;
+    case "demoSpec": {
+      const demo = await api("/examples/openapi");
+      await toolAction("openApi");
+      $("specText").value = demo.spec;
+      break;
+    }
     case "templates":
       await templatesDialog();
       break;
@@ -1370,6 +1393,7 @@ async function action(a) {
       confirmTemplate(
         catalog[n].flow,
         catalog[n].flow.graph?.nodes.some(isToolNode),
+        catalog[n].sample,
       );
       break;
     case "blankFlow":

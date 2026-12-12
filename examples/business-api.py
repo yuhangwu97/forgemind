@@ -4,7 +4,11 @@
 import argparse
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
+
+
+def inventory(sku):
+    return {"sku": sku, "available": 12 if sku == "SKU-7" else 0}
 
 
 class PracticeAPI(BaseHTTPRequestHandler):
@@ -41,16 +45,53 @@ class PracticeAPI(BaseHTTPRequestHandler):
         if path == "/orders":
             question = parse_qs(query).get("q", [""])[0].upper()
             status = "订单 FM1024 已发货，预计明天送达" if "FM1024" in question else "未找到该订单"
-            self.reply(200, {"data": {"status": status}})
+            found = "FM1024" in question
+            self.reply(200, {"data": {"status": status, "found": found,
+                                      "sku": "SKU-7" if found else None}})
+        elif path.startswith("/inventory/"):
+            self.reply(200, inventory(unquote(path[len("/inventory/"):])))
         elif path == "/tickets":
             self.reply(200, {"data": self.server.tickets})
         else:
             self.reply(404, {"error": "接口不存在"})
 
+    def mcp(self, payload):
+        """Stateless Streamable HTTP fixture. No service outside loopback."""
+        if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
+            return self.reply(400, {"error": "需要 JSON-RPC 2.0 请求"})
+        method = payload.get("method")
+        envelope = {"jsonrpc": "2.0", "id": payload.get("id")}
+        if method == "initialize":
+            result = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "ForgeMind-Practice", "version": "1.0"}}
+        elif method == "notifications/initialized":
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        elif method == "tools/list":
+            result = {"tools": [{"name": "stock_lookup",
+                "description": "按商品编号查询库存，如 SKU-7。",
+                "inputSchema": {"type": "object", "properties": {"sku": {"type": "string"}},
+                                "required": ["sku"], "additionalProperties": False},
+                "annotations": {"readOnlyHint": True}}]}
+        elif method == "tools/call":
+            params = payload.get("params")
+            args = params.get("arguments") if isinstance(params, dict) else None
+            if not (isinstance(args, dict) and params.get("name") == "stock_lookup"
+                    and set(args) == {"sku"} and isinstance(args["sku"], str)):
+                return self.reply(200, dict(envelope, error={"code": -32602, "message": "无效工具或参数"}))
+            stock = inventory(args["sku"])
+            result = {"content": [{"type": "text", "text": json.dumps(stock)}],
+                      "structuredContent": stock}
+        else:
+            return self.reply(200, dict(envelope, error={"code": -32601, "message": "未知方法"}))
+        self.reply(200, dict(envelope, result=result))
+
     def do_POST(self):
         if not self.local():
             return
-        if self.path != "/tickets":
+        if self.path not in ("/tickets","/mcp"):
             return self.reply(404, {"error": "接口不存在"})
         if self.headers.get_content_type() != "application/json":
             return self.reply(415, {"error": "请发送 JSON"})
@@ -59,6 +100,8 @@ class PracticeAPI(BaseHTTPRequestHandler):
             if not 0 < length <= 64 * 1024:
                 return self.reply(413, {"error": "请发送 1 到 65536 字节的请求体"})
             payload = json.loads(self.rfile.read(length).decode())
+            if self.path == "/mcp":
+                return self.mcp(payload)
             if not isinstance(payload, dict) or set(payload) != {"text"}:
                 raise ValueError
             text = payload["text"]

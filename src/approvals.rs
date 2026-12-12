@@ -81,9 +81,13 @@ pub fn stored(run: &Run, release: &Option<String>) -> String {
 
 pub fn receipt(result: &Value) -> Value {
     let complete = result["status"] == "succeeded";
-    json!({"id":result["id"],"version":result["version"],"status":result["status"],
+    let mut public = json!({"id":result["id"],"version":result["version"],"status":result["status"],
         "answer":result["answer"],"error":result["error"],"ms":result["ms"],
-        "hits":if complete { result["hits"].clone() } else { json!([]) }})
+        "hits":if complete { result["hits"].clone() } else { json!([]) }});
+    if complete && result["structured_output"].is_object() {
+        public["structured_output"] = result["structured_output"].clone();
+    }
+    public
 }
 
 pub async fn status(State(app): State<App>, Path((flow, id)): Path<(i64, i64)>) -> Reply {
@@ -126,17 +130,16 @@ fn ready(
     let graph = run.flow.graph.as_ref().context("缺少审批流程")?;
     let mut next = &run.approval.as_ref().context("缺少审批记录")?.next;
     while let Some(node) = graph.nodes.iter().find(|n| &n.id == next) {
-        match &node.action {
-            Action::Branch { .. } => break,
-            Action::Tool { tool_id, .. } | Action::AgentTool { tool_id, .. } => {
-                let tool = tools::lookup(db, tool_id)?;
-                ensure!(
-                    !tool.requires_token || keys.contains_key(tool_id),
-                    "请先在业务工具中补充「{}」的令牌，再处理此申请",
-                    tool.name
-                );
-            }
-            _ => (),
+        if matches!(node.action, Action::Branch { .. }) {
+            break;
+        }
+        for (tool_id, _) in node.action.bindings() {
+            let tool = tools::lookup(db, tool_id)?;
+            ensure!(
+                !tool.requires_token || keys.contains_key(tool_id),
+                "请先在业务工具中补充「{}」的令牌，再处理此申请",
+                tool.name
+            );
         }
         next = &node.next;
     }

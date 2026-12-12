@@ -1,0 +1,27 @@
+name: 客户数据标准化
+steps: []
+retrieval: keyword
+top_k: 3
+document_ids: []
+temperature: 0.1
+prompt: 仅使用经过核实的业务数据。
+graph:
+  start: fields
+  nodes:
+    - id: fields
+      kind: map
+      fields:
+        - { name: customer, pointer: /account/name }
+        - { name: source, pointer: /channel }
+        - { name: tags, pointer: /account/tags }
+        - { name: seats, pointer: /account/seats }
+      next: result
+    - id: result
+      kind: json
+      fields:
+        - { name: name, value: "{{vars.customer}}" }
+        - { name: source, value: "{{vars.source}}" }
+        - { name: segment, value: "{{vars.tags}}" }
+        - { name: seats, value: "{{vars.seats}}" }
+        - { name: display_name, value: "{{vars.customer}} · 来自{{vars.source}}" }
+      next: output

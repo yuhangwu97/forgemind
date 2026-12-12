@@ -110,8 +110,11 @@ const insertKinds = [
   ["retrieve", "用当前文本查询指定文档"],
   ["generate", "用当前文本和最近的检索结果生成回答"],
   ["tool", "发送当前文本，写入工具会自动添加审批"],
-  ["agent_tool", "模型决定是否调用指定的 GET 工具"],
+  ["agent_tool", "模型决定是否调用指定的只读工具"],
   ["approval", "暂停工作流，待人工核对并批准后继续"],
+  ["agent", "从多个只读工具中选择，允许连续查询"],
+  ["map", "按 JSON 路径提取变量，保留当前文本"],
+  ["json", "将变量和文本组合成结构化 JSON"],
 ];
 function insertDialog(index, alternate) {
   if (f.graph.nodes.length >= 32) throw Error("最多支持 32 个处理节点");
@@ -137,7 +140,13 @@ function insertNode(type, tool) {
   let num = 1;
   while (g.nodes.some((n) => n.id === kind + num)) num++;
   const node = { id: kind + num, kind, next };
-  if (isToolNode(node) && !tool) {
+  if (kind === "agent") {
+    node.tool_ids = [];
+    node.max_calls = 3;
+  }
+  if (kind === "map") node.fields = [{ name: "order_id", pointer: "/data/id" }];
+  if (kind === "json") node.fields = [{ name: "result", value: "{{text}}" }];
+  if (isToolNode(node) && kind !== "agent" && !tool) {
     insertToolType = type;
     const available = tools.filter(
       (t) => kind === "tool" || t.method === "GET",
@@ -155,15 +164,15 @@ function insertNode(type, tool) {
         )
         .join("") ||
         '<p class="empty">没有可用的' +
-          (kind === "agent_tool" ? " GET " : "") +
+          (kind === "agent_tool" ? "只读" : "") +
           "工具，请保存工作流后前往工具管理注册。</p>",
       btn("取消", "", "close", "border"),
     );
     return;
   }
-  if (isToolNode(node)) {
+  if (tool) {
     if (kind === "agent_tool" && tool.method !== "GET")
-      throw Error("Agent 仅可调用 GET 工具。");
+      throw Error("Agent 仅可调用只读工具。");
     node.tool_id = tool.id;
     node.method = tool.method;
   }
@@ -332,31 +341,47 @@ async function previewTemplate() {
   const flow = await api("/templates/preview", "POST", { yaml });
   if ($("templateFile")?.files[0] === file) confirmTemplate(flow, true);
 }
-function confirmTemplate(input, imported = false) {
+function confirmTemplate(input, imported = false, sample = "") {
   const flow = structuredClone(input);
   const restricted = flow.document_ids.length > 0;
   const remap = imported && restricted;
   const remapTools = imported
-    ? (flow.graph?.nodes || []).filter(isToolNode)
+    ? (flow.graph?.nodes || [])
+        .filter(isToolNode)
+        .flatMap((node) =>
+          node.kind === "agent"
+            ? node.tool_ids.map((_, slot) => ({ node, slot, method: "GET" }))
+            : [{ node, method: node.method }],
+        )
     : [];
-  proposed = { flow, remap, remapTools };
+  proposed = { flow, remap, remapTools, sample };
   const bindings = remapTools
-    .map((node, i) => {
+    .map(({ node, slot, method }, i) => {
       const options = tools
-        .filter((t) => t.method === node.method)
-        .map((t) => [t.id, t.name + " · " + t.url]);
+        .filter((t) => t.method === method)
+        .map((t) => [t.id, toolLabel(t) + " · " + t.url]);
+      const label =
+        method === "GET"
+          ? "只读工具"
+          : method === "POST"
+            ? "POST 或需审批的 MCP 工具"
+            : method + " 工具";
       return field(
         esc(node.id) +
           " · " +
-          esc(node.method) +
-          (node.kind === "agent_tool" ? " · Agent 调用" : ""),
+          esc(label) +
+          (node.kind === "agent_tool"
+            ? " · Agent 调用"
+            : node.kind === "agent"
+              ? " · " + (slot + 1) + " / " + node.tool_ids.length
+              : ""),
         select("bindTool" + i, [["", "选择本机工具"], ...options], "").replace(
           "<select",
           '<select class="tool-binding"',
         ),
         options.length
           ? "导入前请核对目标地址和待发送的数据。"
-          : "请先在工具管理中注册相同请求方法的工具。",
+          : "请先在业务工具中注册符合要求的工具。",
       );
     })
     .join("");
@@ -371,10 +396,13 @@ function confirmTemplate(input, imported = false) {
       "工作流名称",
       `<input id="templateName" maxlength="64" value="${esc(flow.name)}">`,
     ) +
-      `<p class="story">${flowSummary(flow)} · ${flowUses(flow, "generate") || flowUses(flow, "agent_tool") ? "调用 " + esc(state.provider.model) : "不调用生成模型"}</p>` +
+      `<p class="story">${flowSummary(flow)} · ${["generate", "agent_tool", "agent"].some((k) => flowUses(flow, k)) ? "调用 " + esc(state.provider.model) : "不调用生成模型"}</p>` +
+      (sample
+        ? `<p class="sm">草稿将预填示例输入，点击发送后才会执行。</p><pre>${esc(sample)}</pre>`
+        : "") +
       scope +
       bindings +
-      `<details ${imported ? "open" : ""}><summary>${I("chevron-right", "chev")} 查看完整配置</summary><pre>${esc(JSON.stringify(flow, null, 2))}</pre></details>`,
+      `<details ${imported && !sample ? "open" : ""}><summary>${I("chevron-right", "chev")} 查看完整配置</summary><pre>${esc(JSON.stringify(flow, null, 2))}</pre></details>`,
     btn("返回", "", "templates", "border") +
       btn("创建草稿", "plus", "createTemplate", "primary"),
   );
@@ -387,18 +415,20 @@ async function createTemplate() {
     if (!flow.document_ids.length) throw Error("请先指定本机文档。");
   }
   if (!flow.name) throw Error("请填写工作流名称。");
-  remapTools.forEach((node, i) => {
+  remapTools.forEach(({ node, slot, method }, i) => {
     const tool = registeredTool($("bindTool" + i).value);
-    if (tool?.method !== node.method)
-      throw Error(
-        "请为节点 " + node.id + " 指定本机 " + node.method + " 工具。",
-      );
-    node.tool_id = tool.id;
+    if (tool?.method !== method)
+      throw Error("请为节点 " + node.id + " 指定本机工具。");
+    if (node.kind === "agent") {
+      if (node.tool_ids.slice(0, slot).includes(tool.id))
+        throw Error("节点 " + node.id + " 中不能重复选择同一工具。");
+      node.tool_ids[slot] = tool.id;
+    } else node.tool_id = tool.id;
   });
   const saved = await api("/flows", "POST", { flow });
   $("dialog").close();
+  buffer = proposed.sample || "";
   proposed = null;
-  buffer = "";
   mode = "graph";
   await refresh(saved.id);
   await navigate(1);

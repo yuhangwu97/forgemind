@@ -1440,11 +1440,30 @@
         .toolbar:not(.low) .tool .i { display:none; }
         .toolbar:not(.low) .tool button { padding: 0 6px; }
       }
+      #startup {
+        width: min(560px, 88%);
+        margin: 15vh auto 0;
+        line-height: 1.8;
+        color: var(--text);
+        animation: revealGuide .15s .4s both;
+      }
+      #startup + #app { display: none; }
+      #startup strong, #startup a { color: var(--blue); }
+      #startup h1 { margin: 8px 0; font-size: 24px; color: var(--ink); }
+      #startup code { font-family: var(--mono); background: var(--sub); padding: 4px 6px; }
+      @keyframes revealGuide { from { opacity: 0; } to { opacity: 1; } }
     </style>
     <link rel="stylesheet" href="/graph.css" />
     <link rel="stylesheet" href="/tools.css" />
   </head>
   <body>
+    <section id="startup">
+      <strong>ForgeMind Studio</strong>
+      <h1>从本机服务打开工作台</h1>
+      <p>在项目目录运行 <code>cargo run --locked -- start</code>，或在 Mac 上双击「启动 ForgeMind.command」。保持终端运行。</p>
+      <p>已经启动？<a href="http://127.0.0.1:18788/#templates">打开工作流模板 →</a></p>
+      <p>如果修改了端口，请访问终端中显示的地址。</p>
+    </section>
     <div id="app">
       <aside id="nav"></aside>
       <main>
@@ -1459,6 +1478,7 @@
     <div id="toast" class="toast" role="status" hidden></div>
     <script src="/graph.js"></script>
     <script src="/workflow.js"></script>
+    <script src="/connectors.js"></script>
     <script src="/tools.js"></script>
     <script src="/app.js"></script>
   </body>

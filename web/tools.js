@@ -2,10 +2,13 @@
 
 // Registered HTTP tools are local resources. Do not embed credentials, URLs
 // or descriptions in YAML; graphs only reference a tool ID and its method.
-const isToolNode = (n) => n.kind === "tool" || n.kind === "agent_tool";
+const isToolNode = (n) =>
+  n.kind === "tool" || n.kind === "agent_tool" || n.kind === "agent";
 const writesData = (n) => n?.kind === "tool" && n.method !== "GET";
 const registeredTool = (id) => tools.find((t) => t.id === id);
-const toolLabel = (t) => t.method + " · " + t.name;
+const toolMethod = (t) =>
+  t.mcp_tool ? "MCP · " + (t.method === "GET" ? "只读" : "需审批") : t.method;
+const toolLabel = (t) => toolMethod(t) + " · " + t.name;
 const toolAuth = (t) =>
   t.requires_token ? (t.has_token ? "已授权" : "待授权") : "无需令牌";
 const toolPrompt = (t) =>
@@ -22,9 +25,16 @@ function toolInfo(t, preview = false) {
   if (!t) return '<p class="error">找不到绑定的工具，请选择已注册工具。</p>';
   const request = t.body_template
     ? "多字段 JSON 模板"
-    : (t.method === "GET" ? "查询参数 " : "JSON 字段 ") + esc(t.input_field);
+    : (t.mcp_tool
+        ? "调用参数 "
+        : t.path_param
+          ? "路径参数 "
+          : t.method === "GET"
+            ? "查询参数 "
+            : "JSON 字段 ") + esc(t.input_field);
   return `<div class="tool-info">
-  <p><code>${esc(t.method)}</code>　${esc(t.url)}</p>
+  <p><code>${esc(toolMethod(t))}</code>　${esc(t.url)}</p>
+  ${t.mcp_tool ? "<small>远端工具名　<code>" + esc(t.mcp_tool) + "</code></small>" : ""}
   <small>${request} · ${t.result_pointer ? "提取 " + esc(t.result_pointer) : "返回全文"}</small>
   ${t.body_template && !preview ? `<pre>${esc(t.body_template)}</pre>` : ""}
   <small>${esc(t.description)}</small>
@@ -32,23 +42,23 @@ function toolInfo(t, preview = false) {
 }
 function toolsPage() {
   return page(
-    "HTTP 工具",
-    "工具将当前文本发往固定地址，响应可传给后续节点。写入前必须人工审批。",
-    `<details ${tools.length ? "" : "open"} class="practice-api"><summary>${I("chevron-right", "chev")} 试跑「售后工单审批」</summary>
-    <p>在项目目录运行 <code>python3 -B examples/business-api.py</code>。示例用内存保存虚构工单，停止后清空。</p>
-    <p>分别注册两个工具，地址、输入字段与响应提取位置如下。</p>
-    <pre>GET   http://127.0.0.1:18793/orders    q       /data/status
-POST  http://127.0.0.1:18793/tickets   text    /data/id</pre>
-    <p>在 GET 用途说明中填入“查询订单物流，只传订单号，如 FM1024”。到「工作流 → 模板」选择「售后工单审批」，绑定工具，输入“查询订单 FM1024 的物流状态”。需要支持工具调用的模型。</p>
+    "业务工具",
+    "接入可信的 HTTP 接口或 MCP 服务。只读工具可供 Agent 查询，写入工具必须经人工审批。",
+    `<details ${tools.length ? "" : "open"} class="practice-api"><summary>${I("chevron-right", "chev")} 从一份示例接口文档开始</summary>
+    <p>在项目目录执行 <code>python3 -B examples/business-api.py</code>。示例服务只在本机运行，停止后会清空练习工单。</p>
+    <p>导入示例中的三个操作，保留完整响应。打开「工作流 → 模板」，选择「订单库存回执」，依次绑定订单与库存查询，发送预填的 FM1024。无需配置模型。</p>
+    ${btn("载入示例 OpenAPI", "file-text", "demoSpec", "border")}
+    <p>也可以连接示例 MCP 服务 <code>http://127.0.0.1:18793/mcp</code>，使用 stock_lookup 查询 SKU-7 的库存。</p>
     </details>` +
       (tools.length
         ? tools
             .map(
               (t) => `<div class="tool-line">
-      <span class="tool-method">${esc(t.method)}</span>
+      <span class="tool-method">${t.mcp_tool ? "MCP" : esc(t.method)}</span>
       <div class="grow"><div class="flex"><b>${esc(t.name)}</b>${tag(toolAuth(t), t.has_token)}</div>
       <p class="muted">${esc(t.description)}</p>
       <code>${esc(t.url)}</code>
+      ${t.mcp_tool ? '<small class="mcp-policy">' + (t.method === "GET" ? "只读" : "需审批") + " · " + esc(t.mcp_tool) + "</small>" : ""}
       <details><summary>接入参数</summary>${toolInfo(t)}<small>工具 ID　<code>${esc(t.id)}</code></small></details></div>
       <div class="tool-actions">${btn("创建工作流", "workflow", "toolFlow:" + t.id, "border")}${t.method === "GET" ? btn("Agent 调用", "bot", "agentFlow:" + t.id, "border", "由模型决定是否查询，创建独立工作流") : ""}
       ${t.requires_token ? btn(t.has_token ? "更新令牌" : "设置令牌", "", "toolToken:" + t.id, "blue") : ""}
@@ -57,7 +67,11 @@ POST  http://127.0.0.1:18793/tickets   text    /data/id</pre>
             )
             .join("")
         : `<p class="empty">还没有工具。注册可信服务后，可以从这里创建工作流，也可以在画布中插入工具节点。</p>`),
-    btn("注册工具", "plus", "newTool", "primary"),
+    '<div class="connector-actions">' +
+      btn("导入 OpenAPI", "import", "openApi", "border") +
+      btn("接入 MCP", "plug", "mcpConnect", "border") +
+      btn("注册 HTTP 工具", "plus", "newTool", "primary") +
+      "</div>",
   );
 }
 function tokenInput() {
@@ -92,6 +106,7 @@ function registerDialog() {
           "GET",
         ),
       )}${field("输入字段名", '<input id="toolInput" value="q" spellcheck="false">')}</div>` +
+      '<label class="tool-check" id="toolPathChoice"><input type="checkbox" id="toolPath">把输入放在 URL 路径中</label>' +
       '<p class="sm" id="toolHint">GET 将当前文本作为一个查询参数发送。</p>' +
       '<details id="toolBodyEditor" hidden><summary>多字段 JSON 模板（可选）</summary>' +
       field(
@@ -120,6 +135,7 @@ async function registerTool() {
     description: $("toolDescription").value.trim(),
     url: $("toolUrl").value.trim(),
     method,
+    path_param: method === "GET" && $("toolPath").checked,
     body_template,
     input_field: body_template ? "" : $("toolInput").value.trim(),
     result_pointer: $("toolPointer").value.trim(),
@@ -135,7 +151,7 @@ async function registerTool() {
   notify("已注册工具。选择创建工作流开始使用。");
 }
 async function useTool(t, agent) {
-  if (agent && t.method !== "GET") throw Error("Agent 仅可调用 GET 工具。");
+  if (agent && t.method !== "GET") throw Error("Agent 仅可调用只读工具。");
   const write = t.method !== "GET";
   const steps = [
     {
@@ -303,6 +319,10 @@ async function toolAction(action) {
   const [key, id] = action.split(":");
   const t = registeredTool(id);
   switch (key) {
+    case "addField":
+    case "dropField":
+      GraphCanvas.editFields(key === "addField" ? null : +id);
+      break;
     case "newTool":
       registerDialog();
       break;
@@ -358,7 +378,7 @@ async function toolAction(action) {
       await decide(+id, key === "approve");
       break;
     default:
-      return false;
+      return connectorAction(key, id);
   }
   return true;
 }
@@ -368,13 +388,16 @@ document.addEventListener("input", (e) => {
     if (e.target.checked) $("toolToken").focus();
     else $("toolToken").value = "";
   }
-  if (e.target.id === "toolMethod" || e.target.id === "toolBody") {
+  if (["toolMethod", "toolBody", "toolPath"].includes(e.target.id)) {
     const get = $("toolMethod").value === "GET";
     const template = !get && !!$("toolBody").value.trim();
     $("toolBodyEditor").hidden = get;
+    $("toolPathChoice").hidden = !get;
     $("toolInput").disabled = template;
     $("toolHint").textContent = get
-      ? "GET 将当前文本作为一个查询参数发送。"
+      ? $("toolPath").checked
+        ? "在路径中放置一段 {字段名}，名称须与输入字段一致。例如 /orders/{id} 使用 id。"
+        : "GET 将当前文本作为一个查询参数发送。"
       : template
         ? "已启用 JSON 模板，将忽略输入字段名。写入前必须人工审批。"
         : "当前文本将通过单字段 JSON 发送。写入前必须人工审批。";

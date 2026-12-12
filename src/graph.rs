@@ -1,7 +1,11 @@
 //! Directed, acyclic workflows. Exactly one outgoing edge executes at each step.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+
+pub type Variables = serde_json::Map<String, Value>;
+const MAX_RENDERED: usize = 32 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,6 +20,20 @@ pub struct Node {
     pub next: String,
     #[serde(flatten)]
     pub action: Action,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mapping {
+    pub name: String,
+    pub pointer: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JsonField {
+    pub name: String,
+    pub value: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -40,6 +58,16 @@ pub enum Action {
         tool_id: String,
         method: String,
     },
+    Agent {
+        tool_ids: Vec<String>,
+        max_calls: usize,
+    },
+    Map {
+        fields: Vec<Mapping>,
+    },
+    Json {
+        fields: Vec<JsonField>,
+    },
     Approval {
         prompt: String,
     },
@@ -54,11 +82,42 @@ impl Action {
             Self::Generate {} => "generate",
             Self::Tool { .. } => "tool",
             Self::AgentTool { .. } => "agent_tool",
+            Self::Agent { .. } => "agent",
+            Self::Map { .. } => "map",
+            Self::Json { .. } => "json",
             Self::Approval { .. } => "approval",
         }
     }
 
+    pub fn bindings(&self) -> impl Iterator<Item = (&str, &str)> {
+        let (ids, method): (&[String], &str) = match self {
+            Self::Tool { tool_id, method } | Self::AgentTool { tool_id, method } => {
+                (std::slice::from_ref(tool_id), method)
+            }
+            Self::Agent { tool_ids, .. } => (tool_ids, "GET"),
+            _ => (&[], ""),
+        };
+        ids.iter().map(move |id| (id.as_str(), method))
+    }
+
     fn validate(&self) -> Result<()> {
+        for (id, method) in self.bindings() {
+            ensure!(
+                id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')),
+                "工具 ID 需为 32 位小写十六进制字符串"
+            );
+            ensure!(
+                matches!(method, "GET" | "POST" | "PUT" | "PATCH"),
+                "仅支持 GET、POST、PUT 或 PATCH 工具"
+            );
+            ensure!(
+                method == "GET" || matches!(self, Self::Tool { .. }),
+                "智能体仅可选择 GET 工具"
+            );
+        }
         match self {
             Self::Branch { op, value, .. } => {
                 let value = value.as_deref().unwrap_or_default();
@@ -77,24 +136,51 @@ impl Action {
                     !text.trim().is_empty() && text.chars().count() <= 6000,
                     "模板应为 1 到 6000 字"
                 );
-                render(text, "", "", "", 0)?;
+                parse(text)?;
             }
-            Self::Tool { tool_id, method } | Self::AgentTool { tool_id, method } => {
+            Self::Agent {
+                tool_ids,
+                max_calls,
+            } => {
                 ensure!(
-                    tool_id.len() == 32
-                        && tool_id
-                            .bytes()
-                            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')),
-                    "工具 ID 需为 32 位小写十六进制字符串"
+                    (1..=8).contains(&tool_ids.len())
+                        && tool_ids.iter().collect::<HashSet<_>>().len() == tool_ids.len(),
+                    "请绑定 1 到 8 个不同的只读工具"
                 );
-                ensure!(
-                    matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH"),
-                    "仅支持 GET、POST、PUT 或 PATCH 工具"
-                );
-                ensure!(
-                    method == "GET" || matches!(self, Self::Tool { .. }),
-                    "智能体仅可选择 GET 工具"
-                );
+                ensure!((1..=5).contains(max_calls), "最多调用次数应为 1 到 5");
+            }
+            Self::Map { fields } => {
+                check_names(fields.iter().map(|field| field.name.as_str()))?;
+                for Mapping { name, pointer } in fields {
+                    check_variable(name)?;
+                    ensure!(
+                        pointer.len() <= 512
+                            && (pointer.is_empty() || pointer.starts_with('/'))
+                            && pointer
+                                .split('~')
+                                .skip(1)
+                                .all(|part| part.starts_with(['0', '1'])),
+                        "变量 {name} 的 JSON Pointer 无效或超过 512 字节"
+                    );
+                }
+            }
+            Self::Json { fields } => {
+                check_names(fields.iter().map(|field| field.name.as_str()))?;
+                for JsonField { name, value } in fields {
+                    ensure!(
+                        !name.trim().is_empty()
+                            && name.chars().count() <= 64
+                            && !name.chars().any(char::is_control)
+                            && !name.contains("{{")
+                            && !name.contains("}}"),
+                        "JSON 字段名应为 1 到 64 字，不能含控制字符或模板变量"
+                    );
+                    ensure!(
+                        value.chars().count() <= 6000,
+                        "JSON 字段模板不能超过 6000 字"
+                    );
+                    parse(value)?;
+                }
             }
             Self::Approval { prompt } => ensure!(
                 !prompt.trim().is_empty() && prompt.chars().count() <= 2000,
@@ -104,6 +190,25 @@ impl Action {
         }
         Ok(())
     }
+}
+
+fn check_names<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> Result<()> {
+    ensure!((1..=32).contains(&names.len()), "请配置 1 到 32 个字段");
+    let mut seen = HashSet::new();
+    for name in names {
+        ensure!(seen.insert(name), "字段名不能重复");
+    }
+    Ok(())
+}
+
+fn check_variable(name: &str) -> Result<()> {
+    ensure!(
+        name.len() <= 64
+            && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        "变量名应以英文字母或下划线开头，仅含英文字母、数字和下划线，最多 64 字符"
+    );
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -128,18 +233,16 @@ impl Op {
 
 impl Graph {
     pub fn uses_model(&self) -> bool {
-        self.nodes
-            .iter()
-            .any(|n| matches!(n.action, Action::Generate {} | Action::AgentTool { .. }))
+        self.nodes.iter().any(|n| {
+            matches!(
+                n.action,
+                Action::Generate {} | Action::AgentTool { .. } | Action::Agent { .. }
+            )
+        })
     }
 
     pub fn bindings(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.nodes.iter().filter_map(|node| match &node.action {
-            Action::Tool { tool_id, method } | Action::AgentTool { tool_id, method } => {
-                Some((tool_id.as_str(), method.as_str()))
-            }
-            _ => None,
-        })
+        self.nodes.iter().flat_map(|node| node.action.bindings())
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -236,42 +339,150 @@ fn walk<'a>(
     Ok(())
 }
 
-/// Only scan the template itself. User or document text is always literal,
-/// including sequences that look like template variables.
-pub fn render(
-    mut template: &str,
-    question: &str,
-    text: &str,
-    context: &str,
-    count: usize,
-) -> Result<String> {
-    let count = count.to_string();
-    let mut output = String::new();
+/// Check the depth of values that can become part of a persisted run. Leave
+/// room for the JSON envelope when decoding an approval after a restart.
+fn bounded_depth(value: &Value, remaining: usize) -> bool {
+    match value {
+        Value::Object(obj) => {
+            remaining > 0 && obj.values().all(|v| bounded_depth(v, remaining - 1))
+        }
+        Value::Array(items) => {
+            remaining > 0 && items.iter().all(|v| bounded_depth(v, remaining - 1))
+        }
+        _ => true,
+    }
+}
+
+pub fn extract(text: &str, fields: &[Mapping], vars: &mut Variables) -> Result<()> {
+    ensure!(text.len() <= 256 * 1024, "待提取的 JSON 超过 256 KiB");
+    let source: Value = serde_json::from_str(text).context("当前文本不是有效的 JSON")?;
+    let mut next = vars.clone();
+    for field in fields {
+        let value = source
+            .pointer(&field.pointer)
+            .with_context(|| format!("变量 {} 对应的 JSON 路径不存在", field.name))?;
+        ensure!(
+            bounded_depth(value, 32),
+            "变量 {} 的 JSON 嵌套超过 32 层",
+            field.name
+        );
+        ensure!(
+            value.to_string().len() <= MAX_RENDERED,
+            "单个变量不能超过 32 KiB"
+        );
+        next.insert(field.name.clone(), value.clone());
+        ensure!(
+            next.len() <= 128 && serde_json::to_vec(&next)?.len() <= 64 * 1024,
+            "变量总量不能超过 128 项或 64 KiB"
+        );
+    }
+    *vars = next;
+    Ok(())
+}
+
+enum Piece<'a> {
+    Literal(&'a str),
+    Question,
+    Text,
+    Context,
+    Count,
+    Variable(&'a str),
+}
+
+/// Only scan the template itself. Input, documents and extracted strings
+/// remain literal, even if they contain variable markers or JSON syntax.
+fn parse(mut template: &str) -> Result<Vec<Piece<'_>>> {
+    let mut pieces = Vec::new();
     while let Some((literal, tail)) = template.split_once("{{") {
         ensure!(!literal.contains("}}"), "模板变量缺少开始标记");
+        if !literal.is_empty() {
+            pieces.push(Piece::Literal(literal));
+        }
         let (name, rest) = tail.split_once("}}").context("模板变量缺少结束标记")?;
-        let replacement = match name.trim() {
-            "question" => question,
-            "text" => text,
-            "context" => context,
-            "count" => &count,
-            _ => anyhow::bail!("模板仅支持 question、text、context 和 count 变量"),
-        };
-        output.push_str(literal);
-        ensure!(
-            output.len() + replacement.len() <= 32 * 1024,
-            "模板展开结果超过 32 KiB"
-        );
-        output.push_str(replacement);
+        pieces.push(match name.trim() {
+            "question" => Piece::Question,
+            "text" => Piece::Text,
+            "context" => Piece::Context,
+            "count" => Piece::Count,
+            other => {
+                let key = other
+                    .strip_prefix("vars.")
+                    .context("模板仅支持 question、text、context、count 和 vars.变量名")?;
+                check_variable(key)?;
+                Piece::Variable(key)
+            }
+        });
         template = rest;
     }
     ensure!(!template.contains("}}"), "模板变量缺少开始标记");
-    ensure!(
-        output.len() + template.len() <= 32 * 1024,
-        "模板展开结果超过 32 KiB"
-    );
-    output.push_str(template);
-    Ok(output)
+    if !template.is_empty() {
+        pieces.push(Piece::Literal(template));
+    }
+    Ok(pieces)
+}
+
+pub struct Inputs<'a> {
+    pub question: &'a str,
+    pub text: &'a str,
+    pub context: &'a str,
+    pub count: usize,
+    pub vars: &'a Variables,
+}
+
+impl Inputs<'_> {
+    fn variable(&self, name: &str) -> Result<&Value> {
+        self.vars
+            .get(name)
+            .with_context(|| format!("当前执行路径未定义变量 vars.{name}"))
+    }
+
+    fn expand(&self, pieces: &[Piece<'_>]) -> Result<String> {
+        let mut result = String::new();
+        for piece in pieces {
+            let part = match piece {
+                Piece::Literal(literal) => literal,
+                Piece::Question => self.question,
+                Piece::Text => self.text,
+                Piece::Context => self.context,
+                Piece::Count => &self.count.to_string(),
+                Piece::Variable(name) => match self.variable(name)? {
+                    Value::String(s) => s,
+                    other => &other.to_string(),
+                },
+            };
+            ensure!(
+                result.len() + part.len() <= MAX_RENDERED,
+                "模板展开结果超过 32 KiB"
+            );
+            result.push_str(part);
+        }
+        Ok(result)
+    }
+
+    pub fn render(&self, template: &str) -> Result<String> {
+        self.expand(&parse(template)?)
+    }
+
+    pub fn json(&self, fields: &[JsonField]) -> Result<String> {
+        let mut object = Variables::new();
+        let mut bytes = 2;
+        for field in fields {
+            let pieces = parse(&field.value)?;
+            let value = match pieces.as_slice() {
+                [Piece::Variable(name)] => self.variable(name)?.clone(),
+                [Piece::Count] => Value::from(self.count),
+                _ => Value::String(self.expand(&pieces)?),
+            };
+            // Include the key, colon, optional comma and JSON escaping.
+            bytes += serde_json::to_vec(&field.name)?.len()
+                + 1
+                + usize::from(!object.is_empty())
+                + serde_json::to_vec(&value)?.len();
+            ensure!(bytes <= MAX_RENDERED, "JSON 展开结果超过 32 KiB");
+            object.insert(field.name.clone(), value);
+        }
+        Ok(serde_json::to_string(&object)?)
+    }
 }
 
 #[cfg(test)]
@@ -336,6 +547,23 @@ mod tests {
                 "node {index}"
             );
         }
+    }
+
+    fn render(
+        template: &str,
+        question: &str,
+        text: &str,
+        context: &str,
+        count: usize,
+    ) -> Result<String> {
+        Inputs {
+            question,
+            text,
+            context,
+            count,
+            vars: &Variables::new(),
+        }
+        .render(template)
     }
 
     #[test]
@@ -403,5 +631,123 @@ mod tests {
         .unwrap();
         get.validate().unwrap();
         assert!(get.uses_model());
+    }
+
+    #[test]
+    fn agent_and_field_validation() -> Result<()> {
+        let ids = ["a".repeat(32), "b".repeat(32)];
+        let valid = json!({"start":"query","nodes":[
+            {"id":"query","kind":"agent","tool_ids":ids,"max_calls":2,"next":"extract"},
+            {"id":"extract","kind":"map","fields":[{"name":"number","pointer":"/items/0/id"}],"next":"reply"},
+            {"id":"reply","kind":"json","fields":[{"name":"单号","value":"{{vars.number}}"}],"next":"output"}
+        ]});
+        let graph: Graph = serde_json::from_value(valid.clone())?;
+        graph.validate()?;
+        assert!(graph.uses_model());
+        assert_eq!(
+            graph.bindings().collect::<Vec<_>>(),
+            vec![(ids[0].as_str(), "GET"), (ids[1].as_str(), "GET")]
+        );
+        let yaml = serde_yaml_ng::to_string(&graph)?;
+        let copy: Graph = serde_yaml_ng::from_str(&yaml)?;
+        assert_eq!(json!(copy), valid);
+        for (path, bad) in [
+            ("/nodes/0/tool_ids", json!([])),
+            ("/nodes/0/tool_ids", json!([ids[0], ids[0]])),
+            (
+                "/nodes/0/tool_ids",
+                json!((0..9).map(|i| format!("{i:032x}")).collect::<Vec<_>>()),
+            ),
+            ("/nodes/0/tool_ids/0", json!("A".repeat(32))),
+            ("/nodes/0/max_calls", json!(0)),
+            ("/nodes/0/max_calls", json!(6)),
+            ("/nodes/1/fields", json!([])),
+            ("/nodes/1/fields/0/pointer", json!("missing/slash")),
+            ("/nodes/1/fields/0/pointer", json!("/bad~2")),
+            ("/nodes/1/fields/0/name", json!("order.id")),
+            (
+                "/nodes/2/fields",
+                json!([{"name":"id","value":"a"},{"name":"id","value":"b"}]),
+            ),
+            ("/nodes/2/fields/0/name", json!("{{text}}")),
+            ("/nodes/2/fields/0/value", json!("{{vars.}}")),
+            ("/nodes/2/fields/0/value", json!("{{vars.id.name}}")),
+        ] {
+            let mut modified = valid.clone();
+            *modified.pointer_mut(path).unwrap() = bad;
+            assert!(
+                serde_json::from_value::<Graph>(modified)?
+                    .validate()
+                    .is_err(),
+                "{path}"
+            );
+        }
+        let mut unauthorized = valid;
+        unauthorized["nodes"][0]["method"] = json!("POST");
+        assert!(serde_json::from_value::<Graph>(unauthorized).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pointers_and_typed_fields_are_literal_and_bounded() -> Result<()> {
+        let fields = serde_json::from_value::<Vec<Mapping>>(json!([
+            {"name":"title","pointer":"/a~1b/~0title"},
+            {"name":"data","pointer":"/items"},
+            {"name":"ok","pointer":"/items/0"}
+        ]))?;
+        let injected = "a\"},\"x\":{{question}}";
+        let source = json!({"a/b":{"~title":injected},"items":[true,null,42]}).to_string();
+        let mut vars = Variables::new();
+        extract(&source, &fields, &mut vars)?;
+        for bad in ["bad", "{}", "[]", r#"{"items":[]}"#] {
+            assert!(extract(bad, &fields, &mut vars).is_err());
+        }
+        let root = [Mapping {
+            name: "all".into(),
+            pointer: String::new(),
+        }];
+        let deep = format!("{}0{}", "[".repeat(33), "]".repeat(33));
+        assert!(extract(&deep, &root, &mut vars).is_err());
+        assert!(
+            extract(
+                &json!("x".repeat(MAX_RENDERED)).to_string(),
+                &root,
+                &mut vars
+            )
+            .is_err()
+        );
+        let inputs = Inputs {
+            question: "ignored",
+            context: "",
+            text: &source,
+            count: 4,
+            vars: &vars,
+        };
+        assert_eq!(inputs.render("{{vars.title}}")?, injected);
+        let output = serde_json::from_value::<Vec<JsonField>>(json!([
+            {"name":"title","value":"{{vars.title}}"},
+            {"name":"data","value":"{{ vars.data }}"},
+            {"name":"ok","value":"{{vars.ok}}"},
+            {"name":"total","value":"{{count}}"},
+            {"name":"summary","value":"ok={{vars.ok}}:{{vars.title}}"}
+        ]))?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&inputs.json(&output)?)?,
+            json!({"title":injected,"data":[true,null,42],"ok":true,"total":4,"summary":format!("ok=true:{injected}")})
+        );
+        let special = "\n".repeat(17_000);
+        let too_long = Inputs {
+            question: &special,
+            ..inputs
+        };
+        assert!(
+            too_long
+                .json(&[JsonField {
+                    name: "x".into(),
+                    value: "{{question}}".into()
+                }])
+                .is_err()
+        );
+        Ok(())
     }
 }

@@ -230,6 +230,7 @@ async function main() {
     }
     await require("./graph.cjs")(p, c, origin, errors);
     await require("./tools.cjs")(p, c, origin, errors);
+    await require("./connectors.cjs")(p, c, origin, errors);
     assert.deepEqual(errors, []);
     console.log("PASS: Web, Qwen, workflow YAML, API and MCP");
   } finally {

@@ -135,3 +135,66 @@
 .g-vars code {
   color: var(--blue);
 }
+#agentTools {
+  margin: 10px 0;
+  max-height: 330px;
+  overflow: auto;
+  border-bottom: 1px solid var(--line);
+}
+#agentTools label {
+  display: flex;
+  gap: 10px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+#agentTools small {
+  display: block;
+  margin-top: 4px;
+}
+#agentTools input {
+  flex: none;
+  margin: 3px 0 0;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--blue);
+}
+#agentTools input:disabled + span {
+  opacity: 0.6;
+}
+#graphFields {
+  margin: 16px 0 0;
+}
+.g-field-row {
+  border-top: 1px solid var(--line);
+  padding: 5px 0 6px;
+}
+.g-field-row > .spread {
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.g-field-row .field {
+  margin-bottom: 12px;
+}
+.g-var-hint {
+  margin: 18px 0 8px;
+}
+.g-vars {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.g-vars button {
+  min-width: 0;
+  padding: 6px 8px;
+  height: auto;
+  white-space: normal;
+  text-align: left;
+}
+.g-vars code {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.g-vars + small {
+  display: block;
+  margin-top: 10px;
+}

@@ -2,7 +2,9 @@ mod approvals;
 mod embedding;
 mod graph;
 mod mcp;
+mod mcp_client;
 mod model;
+mod openapi;
 mod rag;
 mod retrieval;
 mod runtime;
@@ -285,25 +287,54 @@ async fn templates() -> Reply {
         (
             "工单按关键词交给财务或客服，共用一个摘要。无需模型和文档。",
             include_str!("../examples/ticket-router.yaml"),
+            "",
         ),
         (
             "命中资料时调用模型，未命中时提示补充信息。",
             include_str!("../examples/knowledge-router.yaml"),
+            "",
         ),
         (
             "汇总带来源的原文，查无结果时给出提示。无需生成模型。",
             include_str!("../examples/source-lookup.yaml"),
+            "",
         ),
         (
             "Agent 选择是否查物流，人工核对后创建工单。需绑定 GET、POST 两个工具。",
             include_str!("../examples/order-approval.yaml"),
+            "",
+        ),
+        (
+            "把嵌套客户资料转换为标准字段。无需模型或工具，保留数字与数组。",
+            include_str!("../examples/normalize-lead.yaml"),
+            r#"{"account":{"name":"云杉工作室","tags":["试用","设计"],"seats":12},"channel":"官网"}"#,
+        ),
+        (
+            "根据订单号查商品，再使用商品编号查库存。按顺序绑定订单、库存两个只读工具，均保留完整 JSON。",
+            include_str!("../examples/order-inventory.yaml"),
+            "FM1024",
+        ),
+        (
+            "将客户与席位数整理成工单，审批后写入，返回结构化回执。绑定创建客服工单，保留完整 JSON。",
+            include_str!("../examples/sales-intake.yaml"),
+            r#"{"company":"云杉工作室","seats":12}"#,
+        ),
+        (
+            "按商品编号生成库存报告。绑定库存 GET 或只读 MCP stock_lookup，保留完整 JSON。",
+            include_str!("../examples/stock-report.yaml"),
+            "SKU-7",
+        ),
+        (
+            "模型决定调用顺序，最多查询三次。依次绑定订单查询与库存查询。",
+            include_str!("../examples/business-agent.yaml"),
+            "先用订单号 FM1024 查订单，再用订单返回的 sku 查询库存",
         ),
     ];
     let mut result = Vec::new();
-    for (description, yaml) in examples {
+    for (description, yaml, sample) in examples {
         let flow: Flow = serde_yaml_ng::from_str(yaml).context("内置模板读取失败")?;
         flow.validate()?;
-        result.push(json!({"description":description,"flow":flow}));
+        result.push(json!({"description":description,"flow":flow,"sample":sample}));
     }
     Ok(Json(json!(result)))
 }
@@ -475,7 +506,7 @@ async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
         .db(move |db| {
             Ok(db.query_row(
             "SELECT json_extract(published,'$.flow.name'),json_extract(published,'$.version'),
-             EXISTS (SELECT 1 FROM json_each(published,'$.flow.graph.nodes') n WHERE json_extract(n.value,'$.kind') IN ('tool','agent_tool')),
+             EXISTS (SELECT 1 FROM json_each(published,'$.flow.graph.nodes') n WHERE json_extract(n.value,'$.kind') IN ('tool','agent_tool','agent')),
              EXISTS (SELECT 1 FROM json_each(published,'$.flow.graph.nodes') n WHERE json_extract(n.value,'$.kind')='approval')
              FROM workflows WHERE id=? AND published IS NOT NULL",
             [id],
@@ -818,6 +849,15 @@ fn router(app: App, port: u16) -> Router {
             get(|| async { include_str!("../examples/入门指南.md") }),
         )
         .route(
+            "/connectors.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../web/connectors.js"),
+                )
+            }),
+        )
+        .route(
             "/tools.js",
             get(|| async {
                 (
@@ -836,6 +876,12 @@ fn router(app: App, port: u16) -> Router {
             }),
         )
         .route("/api/state", get(state))
+        .route(
+            "/api/openapi/preview",
+            post(openapi::preview).layer(DefaultBodyLimit::max(7 * 1024 * 1024)),
+        )
+        .route("/api/tools/import", post(tools::import))
+        .route("/api/mcp/discover", post(mcp_client::discover))
         .route("/api/tools", get(tools::list).post(tools::create))
         .route("/api/tools/{id}", axum::routing::delete(tools::remove))
         .route("/api/tools/{id}/token", put(tools::set_token))
@@ -850,6 +896,12 @@ fn router(app: App, port: u16) -> Router {
         .route("/api/docs/{id}", get(doc).delete(remove_doc))
         .route("/api/index", post(index))
         .route("/api/search", post(search))
+        .route(
+            "/api/examples/openapi",
+            get(|| async {
+                Json(json!({"spec":include_str!("../examples/business-openapi.yaml")}))
+            }),
+        )
         .route("/api/templates", get(templates))
         .route("/api/templates/preview", post(preview))
         .route("/api/flows", post(create))
