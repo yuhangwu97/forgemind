@@ -1,0 +1,8 @@
+{
+  "name": "forgemind-studio",
+  "private": true,
+  "scripts": {
+    "dev": "sh scripts/dev.sh",
+    "test": "sh scripts/test.sh"
+  }
+}

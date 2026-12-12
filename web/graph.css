@@ -1,0 +1,137 @@
+#graph.running .g-body .i path {
+  stroke-dasharray: none;
+  animation: none;
+}
+.g-edge.passed {
+  stroke: var(--ok);
+  stroke-width: 3;
+}
+.g-edge.bypassed {
+  opacity: 0.6;
+  stroke-dasharray: 6 5;
+}
+.node.g-node::after {
+  display: none;
+}
+.node.g-node {
+  padding: 0;
+}
+.node.g-node.visited:not(.focus) {
+  border-color: var(--ok);
+}
+.node.g-node.failed {
+  border-color: #dc5f63;
+}
+.node.g-node.waiting {
+  border-color: #c78c2f;
+}
+.node.g-node.waiting .timing {
+  color: #b57517;
+  font-weight: 600;
+}
+.node.g-node.g-source,
+.node.g-node.g-target:hover {
+  outline: 3px solid var(--blue);
+}
+.node.g-node.g-target {
+  outline: 1px dashed var(--blue);
+  outline-offset: 3px;
+}
+.node.g-node.g-target .g-body {
+  cursor: crosshair;
+}
+.g-node .g-body {
+  display: block;
+  height: 100%;
+  width: 100%;
+  padding: 11px 15px 15px;
+  background: none;
+  text-align: left;
+  color: var(--ink);
+  border-radius: 12px;
+  cursor: grab;
+}
+.g-node .g-body:active {
+  cursor: grabbing;
+}
+.g-node .g-port {
+  position: absolute;
+  bottom: -14px;
+  transform: translateX(-50%);
+  width: 36px;
+  min-width: 0;
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  font-size: 14px;
+  font-weight: 600;
+  background: none;
+  color: var(--blue);
+}
+.g-node .g-port::before {
+  content: "";
+  position: absolute;
+  border-radius: 14px;
+  border: 2px solid var(--edge);
+  width: 10px;
+  height: 10px;
+  background: var(--bg);
+  z-index: -1;
+}
+.g-node .g-port.split::before {
+  width: 33px;
+  height: 22px;
+  border-width: 1px;
+}
+.g-port:not(.split) .i {
+  opacity: 0;
+}
+.g-node .g-port:is(:hover, :focus-visible, .selected) {
+  color: white;
+  z-index: 1;
+}
+.g-node .g-port:is(:hover, :focus-visible, .selected)::before {
+  background: #3c59e9;
+  border-color: #3c59e9;
+  width: 28px;
+  height: 22px;
+}
+.g-node .g-port:is(:hover, :focus-visible, .selected) .i {
+  opacity: 1;
+}
+.g-node .timing .i.error {
+  color: #d45353;
+}
+.g-id {
+  margin-bottom: 20px;
+  overflow-wrap: anywhere;
+}
+.g-connection {
+  margin: 20px 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.g-connection .field {
+  margin-bottom: 10px;
+}
+.g-vars {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.g-vars button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-height: 46px;
+  background: var(--sub);
+  font-size: 12px;
+}
+.g-vars button:hover {
+  background: var(--wash);
+}
+.g-vars code {
+  color: var(--blue);
+}

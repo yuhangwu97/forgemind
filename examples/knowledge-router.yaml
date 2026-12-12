@@ -1,0 +1,25 @@
+name: 知识库分流助手
+steps: []
+retrieval: keyword
+top_k: 3
+document_ids: []
+temperature: 0.1
+prompt: 你是资料助手。用简洁的中文回答，保留原文中的关键名称、数字和操作步骤。
+graph:
+  start: search
+  nodes:
+    - id: search
+      kind: retrieve
+      next: check
+    - id: check
+      kind: branch
+      op: has_hits
+      next: reply
+      otherwise: clarify
+    - id: reply
+      kind: generate
+      next: output
+    - id: clarify
+      kind: template
+      text: 没找到与“{{question}}”相关的资料。请补充产品名称、编号或文档中的关键词。
+      next: output

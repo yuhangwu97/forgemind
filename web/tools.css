@@ -1,0 +1,157 @@
+.tool-line,
+.review-line {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border-top: 1px solid var(--line);
+  padding: 19px 0;
+  overflow-wrap: anywhere;
+}
+.tool-line {
+  align-items: flex-start;
+}
+.tool-method {
+  min-width: 52px;
+  color: var(--blue);
+  font: 600 13px/22px var(--mono);
+}
+.tool-line p,
+.review-line p {
+  margin: 3px 0;
+}
+.tool-line details {
+  border: 0;
+  padding: 6px 0 0;
+  font-size: 13px;
+}
+.tool-line summary {
+  color: var(--blue);
+}
+.tool-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.tool-info {
+  line-height: 1.7;
+  margin: 6px 0 14px;
+  overflow-wrap: anywhere;
+}
+.tool-info small {
+  display: block;
+  margin-top: 5px;
+}
+.tool-check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  cursor: pointer;
+  margin: 4px 0 14px;
+}
+.tool-check input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--blue);
+  margin: 0;
+}
+.tool-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+#toolHint {
+  margin: -5px 0 12px;
+}
+#toolBodyEditor {
+  margin: 0 0 14px;
+  border: none;
+  padding: 0;
+}
+#toolBodyEditor summary {
+  color: var(--blue);
+  margin-bottom: 10px;
+}
+#toolInput:disabled {
+  background: var(--sub);
+  color: var(--muted);
+}
+#toolBody {
+  font: 13px/1.6 var(--mono);
+}
+.review-detail {
+  overflow-wrap: anywhere;
+}
+.review-detail h3,
+.review-detail .field {
+  margin: 19px 0 6px;
+}
+.review-detail pre,
+.tool-info pre {
+  margin: 8px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+dialog:has(.review-detail) {
+  width: min(660px, 94vw);
+}
+dialog:has(#toolName) {
+  width: min(560px, 94vw);
+}
+dialog:has(#toolName) .field {
+  margin-bottom: 12px;
+}
+dialog:has(#toolName) .field > span {
+  margin-bottom: 5px;
+}
+@media (max-width: 1080px) {
+  .tool-line {
+    flex-wrap: wrap;
+  }
+  .tool-line .grow {
+    flex-basis: 70%;
+  }
+  .tool-actions {
+    width: 100%;
+  }
+}
+@media (max-width: 520px) {
+  .tool-line,
+  .review-line {
+    gap: 10px;
+  }
+  .tool-method {
+    min-width: 44px;
+  }
+  .tool-actions button {
+    font-size: 13px;
+    padding: 0 7px;
+  }
+  .review-line {
+    flex-wrap: wrap;
+  }
+  .review-line .grow {
+    flex-basis: 62%;
+  }
+  .review-line .muted {
+    white-space: normal;
+  }
+}
+
+.practice-api {
+  color: var(--text);
+  border-bottom: 0;
+  margin-bottom: 12px;
+}
+.practice-api summary {
+  color: var(--blue);
+  font-weight: 600;
+}
+.practice-api p {
+  margin-top: 10px;
+  line-height: 1.8;
+}
+.practice-api code {
+  overflow-wrap: anywhere;
+}

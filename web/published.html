@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>ForgeMind · 问答</title>
+    <style>
+      :root {
+        --bg: #fff;
+        --ink: #181e31;
+        --text: #374055;
+        --muted: #606c81;
+        --stroke: #d8deea;
+        --line: #e5e8ef;
+        --sub: #f4f6fa;
+        --blue: #3858e8;
+        --wash: #eaf0ff;
+        --error: #b3253d;
+        color-scheme: light;
+      }
+      .dark {
+        --bg: #181d29;
+        --ink: #f1f4fe;
+        --text: #d2daef;
+        --muted: #a2aec6;
+        --stroke: #424e63;
+        --line: #2c3446;
+        --sub: #232938;
+        --blue: #9db4ff;
+        --wash: #263353;
+        --error: #ff99ab;
+        color-scheme: dark;
+      }
+      * { box-sizing: border-box }
+      [hidden] { display: none !important }
+      body {
+        margin: 0;
+        height: 100vh;
+        height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        color: var(--ink);
+        background: var(--bg);
+        font: 16px/1.75 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        overflow-wrap: anywhere;
+        -webkit-font-smoothing: antialiased;
+      }
+      h1, h2, p { margin: 0 }
+      button, textarea { font: inherit; color: inherit; background: none; border: 0 }
+      button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        padding: 5px 10px;
+        border-radius: 8px;
+        min-height: 36px;
+        font-size: 14px;
+        color: var(--text);
+        cursor: pointer;
+      }
+      button:hover { background: var(--sub) }
+      button:disabled { opacity: .48; cursor: default }
+      button:active { opacity: .72 }
+      :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px }
+      svg { height: 18px; width: 18px; flex: none }
+      .row { display: flex; align-items: center; gap: 10px }
+      header {
+        border-bottom: 1px solid var(--line);
+        padding: calc(12px + env(safe-area-inset-top)) 3vw 12px;
+        font-size: 14px;
+      }
+      .brand { font-size: 19px; font-weight: 720; letter-spacing: -.7px; gap: 6px }
+      .brand svg { width: 28px; height: 28px }
+      #appName {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        border-left: 1px solid var(--stroke);
+        padding-left: 15px;
+        margin-left: 6px;
+      }
+      #version { color: var(--muted); font-size: 13px }
+      #clear { margin-left: auto; flex: none }
+      #theme { flex: none }
+      .dark #moon, :root:not(.dark) #sun { display: none }
+      main {
+        flex: 1;
+        min-height: 0;
+        width: min(100% - 40px, 760px);
+        margin: auto;
+        display: flex;
+        flex-direction: column;
+        justify-content: start;
+        overflow-y: auto;
+      }
+      #intro { text-align: center; margin: auto 0 28px }
+      #intro svg { width: 56px; height: 56px; color: var(--blue) }
+      h1 { font-size: clamp(24px, 3vw, 31px); line-height: 1.4; margin: 12px 0 9px }
+      #intro p { color: var(--muted); font-size: 15px }
+      #intro:not([hidden]) ~ footer { margin-bottom: auto; padding-bottom: 9vh }
+      #thread:not(:empty) {
+        flex: 1;
+        overflow-y: auto;
+        scrollbar-width: thin;
+        padding: 2px 6px 0;
+        min-height: 84px;
+      }
+      article { padding: 30px 0 8px }
+      .ask, .answer, #excerpt { white-space: pre-wrap }
+      .ask {
+        width: fit-content;
+        max-width: 90%;
+        margin: 0 0 22px auto;
+        padding: 10px 17px;
+        border-radius: 15px 15px 3px 15px;
+        color: var(--ink);
+        background: var(--wash);
+      }
+      .identity { gap: 8px; font-size: 14px; margin-bottom: 8px; font-weight: 600 }
+      .identity svg { color: var(--blue); width: 22px; height: 22px }
+      .identity small { color: var(--muted); font-weight: 400 }
+      .answer { line-height: 1.9; color: var(--text) }
+      .ref {
+        vertical-align: middle;
+        padding: 0 6px;
+        min-height: 22px;
+        line-height: 1;
+        margin: 0 2px;
+        color: var(--blue);
+        background: var(--wash);
+        font-size: 13px;
+      }
+      .ref:hover { outline: 1px solid var(--blue) }
+      details { margin-top: 17px; padding: 6px 0; border-top: 1px solid var(--line) }
+      summary { cursor: pointer; font-size: 14px; color: var(--muted); padding: 6px 0 }
+      .doc { display: flex; width: 100%; color: var(--blue); text-align: left; justify-content: start }
+      .actions { flex-wrap: wrap; gap: 4px; color: var(--muted); font-size: 13px; margin-top: 10px }
+      .actions small { flex: 1; font-size: inherit }
+      .actions button { font-size: 13px; color: var(--muted) }
+      .actions svg { width: 16px }
+      footer { padding: 16px 4px calc(12px + env(safe-area-inset-bottom)) }
+      form {
+        background: var(--bg);
+        padding: 13px;
+        border-radius: 16px;
+        border: 1px solid var(--stroke);
+        box-shadow: 0 3px 18px #1629590b;
+      }
+      form:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--wash) }
+      textarea {
+        display: block;
+        width: 100%;
+        padding: 0 4px;
+        line-height: 1.65;
+        outline: none !important;
+        resize: none;
+        max-height: 24vh;
+      }
+      textarea::placeholder { color: var(--muted) }
+      form .row { margin-top: 8px; color: var(--muted); padding-left: 4px; font-size: 13px }
+      #send { padding: 5px 14px; background: #3c59e9; color: white; margin-left: auto }
+      #send:hover:not(:disabled) { background: #2949d7 }
+      #privacy, #feedback { color: var(--muted); text-align: center; font-size: 13px; margin-top: 10px }
+      #feedback:empty { display: none }
+      #notice { text-align: center; margin: 0 0 14px; font-size: 14px }
+      #notice button { color: var(--blue) }
+      .error, #notice { color: var(--error) }
+      dialog {
+        width: min(94vw, 600px);
+        padding: 20px;
+        color: var(--ink);
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 15px;
+      }
+      dialog::backdrop { background: #11182c66 }
+      dialog .row { justify-content: space-between }
+      h2 { font-size: 16px }
+      #excerpt { margin: 12px 0; color: var(--text); max-height: 53vh; overflow: auto }
+      @media (max-width: 580px) {
+        .brand span, .key { display: none }
+        main { width: calc(100% - 22px) }
+        header { gap: 4px }
+        #appName { padding-left: 9px; margin-left: 1px; border: 0 }
+        .actions small { flex: 1 0 100% }
+        footer { padding-top: 10px }
+        #privacy { font-size: 12px }
+      }
+      @media (pointer: coarse) {
+        button, summary { min-height: 44px }
+        .ref { min-width: 32px; min-height: 32px }
+        #theme { min-width: 44px }
+      }
+      @media (max-height: 510px) {
+        #intro svg, .key { display: none }
+        header, footer { padding-block: 3px }
+        h1 { font-size: 20px; margin-top: 0 }
+        #intro { margin-bottom: 10px }
+        #intro:not([hidden]) ~ footer { padding-bottom: 0 }
+        #privacy { margin-top: 4px }
+        form { display: flex; padding: 6px }
+        form .row { margin-top: 0; flex: none }
+      }
+    </style>
+    <script src="/published.js" defer></script>
+  </head>
+  <body>
+    <svg width="0" height="0" style="position:absolute;width:0;height:0" aria-hidden="true">
+      <symbol id="assistant" viewBox="0 0 56 56">
+        <path fill="currentColor" fill-opacity=".1" d="M8 6h40a7 7 0 0 1 7 7v27a7 7 0 0 1-7 7H18L7 54v-7a7 7 0 0 1-6-7V13a7 7 0 0 1 7-7Z"/>
+        <g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+          <rect x="12" y="18" width="32" height="21" rx="7"/>
+          <path d="M28 18v-6h-6m1 14v5m10-5v5"/>
+        </g>
+      </symbol>
+      <symbol id="copy" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="1.8">
+          <rect x="8" y="8" width="12" height="13" rx="2"/>
+          <path d="M5 16H3V5a2 2 0 0 1 2-2h10v2"/>
+        </g>
+      </symbol>
+      <symbol id="repeat" viewBox="0 0 24 24">
+        <path d="M4 10a8 8 0 1 1 1 7M4 4v6h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+    </svg>
+    <header class="row">
+      <div class="brand row">
+        <svg viewBox="0 0 34 34" aria-hidden="true">
+          <path fill="#2042d3" d="M3 10 16 3v22L3 32z"/>
+          <path fill="#4564fa" d="M3 10 16 3h16l-8 8H3z"/>
+          <path fill="#7797ff" d="M3 19 16 12h12l-8 8H3z"/>
+          <path fill="#3659ee" d="m3 10 13 1-13 8z"/>
+        </svg>
+        <span>ForgeMind</span>
+      </div>
+      <span id="appName">问答应用</span>
+      <span id="version"></span>
+      <button id="clear" disabled>清空本页</button>
+      <button id="theme" aria-label="切换深浅色">
+        <svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round">
+          <path id="moon" d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/>
+          <g id="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></g>
+        </svg>
+      </button>
+    </header>
+    <main>
+      <div id="intro">
+        <svg aria-hidden="true"><use href="#assistant"/></svg>
+        <h1 id="title">正在打开应用…</h1>
+        <p>写下你想了解的内容，尽量说明具体情况。</p>
+      </div>
+      <section id="thread" role="log" aria-label="本页问答"></section>
+      <footer>
+        <div id="notice" role="alert" hidden>
+          <span id="problem"></span>
+          <button id="refresh">重新加载应用</button>
+        </div>
+        <form>
+          <textarea id="question" aria-label="你的问题" placeholder="输入你的问题…" rows="2" required disabled></textarea>
+          <div class="row">
+            <span id="counter" hidden></span>
+            <span class="key">Enter 发送 · Shift + Enter 换行</span>
+            <button id="send" type="submit" disabled>
+              <span>发送</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M12 20V4m-7 7 7-7 7 7"/>
+              </svg>
+            </button>
+          </div>
+        </form>
+        <p id="feedback" role="status"></p>
+        <p id="privacy">每次提问独立处理。清空本页会保留本机运行记录。</p>
+      </footer>
+    </main>
+    <dialog aria-labelledby="sourceTitle">
+      <div class="row">
+        <h2 id="sourceTitle"></h2>
+        <button id="close">关闭</button>
+      </div>
+      <p id="excerpt"></p>
+    </dialog>
+  </body>
+</html>

@@ -1,0 +1,28 @@
+name: 原文查询
+steps: []
+retrieval: keyword
+top_k: 3
+document_ids: []
+temperature: 0.1
+prompt: 只根据提供的资料回答。
+graph:
+  start: search
+  nodes:
+    - id: search
+      kind: retrieve
+      next: check
+    - id: check
+      kind: branch
+      op: has_hits
+      next: sources
+      otherwise: missing
+    - id: sources
+      kind: template
+      text: |-
+        共找到 {{count}} 个相关片段
+        {{context}}
+      next: output
+    - id: missing
+      kind: template
+      text: 没有匹配的原文。请尝试具体名称或编号。
+      next: output

@@ -1,0 +1,382 @@
+"use strict";
+
+// Registered HTTP tools are local resources. Do not embed credentials, URLs
+// or descriptions in YAML; graphs only reference a tool ID and its method.
+const isToolNode = (n) => n.kind === "tool" || n.kind === "agent_tool";
+const writesData = (n) => n?.kind === "tool" && n.method !== "GET";
+const registeredTool = (id) => tools.find((t) => t.id === id);
+const toolLabel = (t) => t.method + " · " + t.name;
+const toolAuth = (t) =>
+  t.requires_token ? (t.has_token ? "已授权" : "待授权") : "无需令牌";
+const toolPrompt = (t) =>
+  "请核对提交给「" + t.name + "」的请求内容，确认后再执行。";
+const reviewLabels = {
+  waiting: "待审批",
+  processing: "处理中",
+  rejected: "已拒绝",
+  succeeded: "已完成",
+  failed: "执行失败",
+};
+
+function toolInfo(t, preview = false) {
+  if (!t) return '<p class="error">找不到绑定的工具，请选择已注册工具。</p>';
+  const request = t.body_template
+    ? "多字段 JSON 模板"
+    : (t.method === "GET" ? "查询参数 " : "JSON 字段 ") + esc(t.input_field);
+  return `<div class="tool-info">
+  <p><code>${esc(t.method)}</code>　${esc(t.url)}</p>
+  <small>${request} · ${t.result_pointer ? "提取 " + esc(t.result_pointer) : "返回全文"}</small>
+  ${t.body_template && !preview ? `<pre>${esc(t.body_template)}</pre>` : ""}
+  <small>${esc(t.description)}</small>
+  ${t.requires_token && !t.has_token ? '<small class="error">尚未授权，请先在工具管理中设置令牌。</small>' : ""}</div>`;
+}
+function toolsPage() {
+  return page(
+    "HTTP 工具",
+    "工具将当前文本发往固定地址，响应可传给后续节点。写入前必须人工审批。",
+    `<details ${tools.length ? "" : "open"} class="practice-api"><summary>${I("chevron-right", "chev")} 试跑「售后工单审批」</summary>
+    <p>在项目目录运行 <code>python3 -B examples/business-api.py</code>。示例用内存保存虚构工单，停止后清空。</p>
+    <p>分别注册两个工具，地址、输入字段与响应提取位置如下。</p>
+    <pre>GET   http://127.0.0.1:18793/orders    q       /data/status
+POST  http://127.0.0.1:18793/tickets   text    /data/id</pre>
+    <p>在 GET 用途说明中填入“查询订单物流，只传订单号，如 FM1024”。到「工作流 → 模板」选择「售后工单审批」，绑定工具，输入“查询订单 FM1024 的物流状态”。需要支持工具调用的模型。</p>
+    </details>` +
+      (tools.length
+        ? tools
+            .map(
+              (t) => `<div class="tool-line">
+      <span class="tool-method">${esc(t.method)}</span>
+      <div class="grow"><div class="flex"><b>${esc(t.name)}</b>${tag(toolAuth(t), t.has_token)}</div>
+      <p class="muted">${esc(t.description)}</p>
+      <code>${esc(t.url)}</code>
+      <details><summary>接入参数</summary>${toolInfo(t)}<small>工具 ID　<code>${esc(t.id)}</code></small></details></div>
+      <div class="tool-actions">${btn("创建工作流", "workflow", "toolFlow:" + t.id, "border")}${t.method === "GET" ? btn("Agent 调用", "bot", "agentFlow:" + t.id, "border", "由模型决定是否查询，创建独立工作流") : ""}
+      ${t.requires_token ? btn(t.has_token ? "更新令牌" : "设置令牌", "", "toolToken:" + t.id, "blue") : ""}
+      ${btn("删除", "", "deleteTool:" + t.id, "error")}</div>
+    </div>`,
+            )
+            .join("")
+        : `<p class="empty">还没有工具。注册可信服务后，可以从这里创建工作流，也可以在画布中插入工具节点。</p>`),
+    btn("注册工具", "plus", "newTool", "primary"),
+  );
+}
+function tokenInput() {
+  return field(
+    "Bearer 令牌",
+    '<input type="password" id="toolToken" autocomplete="new-password" spellcheck="false" placeholder="只填写令牌本身">',
+    "令牌仅保存在运行时内存中，重启后需要重新设置。",
+  );
+}
+function registerDialog() {
+  showDialog(
+    "注册 HTTP 工具",
+    field(
+      "工具名称",
+      '<input id="toolName" maxlength="64" placeholder="例如，订单查询">',
+    ) +
+      field(
+        "用途说明",
+        '<textarea id="toolDescription" rows="2" maxlength="1000" placeholder="说明何时使用、需要什么输入"></textarea>',
+        "Agent 根据这段说明决定是否查询。",
+      ) +
+      field(
+        "固定地址",
+        '<input id="toolUrl" type="url" spellcheck="false" placeholder="https://example.com/api/orders">',
+        "使用 HTTPS 或本机回环 HTTP。禁止携带账号、查询参数或片段。",
+      ) +
+      `<div class="tool-pair">${field(
+        "请求方法",
+        select(
+          "toolMethod",
+          ["GET", "POST", "PUT", "PATCH"].map((v) => [v, v]),
+          "GET",
+        ),
+      )}${field("输入字段名", '<input id="toolInput" value="q" spellcheck="false">')}</div>` +
+      '<p class="sm" id="toolHint">GET 将当前文本作为一个查询参数发送。</p>' +
+      '<details id="toolBodyEditor" hidden><summary>多字段 JSON 模板（可选）</summary>' +
+      field(
+        "请求体",
+        `<textarea id="toolBody" rows="5" spellcheck="false" placeholder='${esc('{"project":"ops","title":"售后 · {{input}}","priority":2}')}'></textarea>`,
+        "模板优先，留空时使用上方单字段。请填写 JSON 对象，在字符串值中用 {{input}} 插入当前文本，最多 8 处。其他内容仅填常量，请勿填写密钥。",
+      ) +
+      "</details>" +
+      field(
+        "响应提取位置（可选）",
+        '<input id="toolPointer" placeholder="/data/result" spellcheck="false">',
+        "使用 JSON Pointer。留空时返回响应全文。",
+      ) +
+      '<label class="tool-check"><input id="requiresToken" type="checkbox">需要 Bearer 令牌</label><div id="tokenField" hidden>' +
+      tokenInput() +
+      "</div>",
+    btn("取消", "", "close", "border") +
+      btn("注册工具", "check", "saveTool", "primary"),
+  );
+}
+async function registerTool() {
+  const method = $("toolMethod").value;
+  const body_template = method === "GET" ? "" : $("toolBody").value.trim();
+  const record = {
+    name: $("toolName").value.trim(),
+    description: $("toolDescription").value.trim(),
+    url: $("toolUrl").value.trim(),
+    method,
+    body_template,
+    input_field: body_template ? "" : $("toolInput").value.trim(),
+    result_pointer: $("toolPointer").value.trim(),
+    requires_token: $("requiresToken").checked,
+  };
+  if (!record.name || !record.url || (!record.input_field && !body_template))
+    throw Error("请填写名称、地址和输入字段名。");
+  if (record.requires_token && $("toolToken").value.trim())
+    record.token = $("toolToken").value.trim();
+  await api("/tools", "POST", record);
+  $("dialog").close();
+  await navigate(6);
+  notify("已注册工具。选择创建工作流开始使用。");
+}
+async function useTool(t, agent) {
+  if (agent && t.method !== "GET") throw Error("Agent 仅可调用 GET 工具。");
+  const write = t.method !== "GET";
+  const steps = [
+    {
+      id: "request",
+      kind: agent ? "agent_tool" : "tool",
+      method: t.method,
+      tool_id: t.id,
+      next: "output",
+    },
+  ];
+  if (write)
+    steps.unshift({
+      id: "review",
+      kind: "approval",
+      prompt: toolPrompt(t),
+      next: "request",
+    });
+  const flow = {
+    name: [...((agent ? "Agent · " : "") + t.name)].slice(0, 64).join(""),
+    steps: [],
+    graph: { start: steps[0].id, nodes: steps },
+    top_k: 3,
+    retrieval: "keyword",
+    document_ids: [],
+    temperature: 0.1,
+    prompt: "根据当前文本回答问题。",
+  };
+  const saved = await api("/flows", "POST", { flow });
+  mode = "graph";
+  buffer = "";
+  await refresh(saved.id);
+  await navigate(1);
+  notify(
+    write
+      ? "已创建带审批的工作流。试运行时需先核对并批准请求。"
+      : agent
+        ? "已创建 Agent 工作流，请使用支持工具调用的模型。"
+        : "已创建工具工作流。试运行会发送真实请求。",
+  );
+}
+
+function reviewSource(run) {
+  return (
+    (run.source === "api" ? "已发布" : "试运行") +
+    " · 工作流 #" +
+    esc(run.workflow)
+  );
+}
+function updateReviewedRun(run) {
+  if (last?.id === run.id && !dirty) {
+    last = run;
+    if (side === "chat" || side === "trace") showSide();
+  }
+}
+function approvalsPage() {
+  const waiting = approvals.filter((r) => r.status === "waiting");
+  const others = approvals.filter((r) => r.status !== "waiting");
+  function rows(list) {
+    return list
+      .map(
+        (r) => `<div class="review-line">
+      ${tag(reviewLabels[r.status] || "未知状态", r.status === "succeeded")}
+      <div class="grow"><b>${esc(r.name)}</b><p class="muted trunc">${esc(r.question)}</p>
+      <small>${reviewSource(r)} · v${r.version} · 运行 #${r.id} · ${date(r.created)}</small></div>
+      ${btn(r.status === "waiting" ? "审核" : "详情", "chevron-right", "review:" + r.id, r.status === "waiting" ? "border" : "")}
+    </div>`,
+      )
+      .join("");
+  }
+  return page(
+    "审批队列",
+    "请核对工作流、请求目标和实际内容。通过后立即继续执行，拒绝则结束本次运行。",
+    `<h3>待审批 · ${waiting.length}</h3>${rows(waiting) || '<p class="empty">目前没有待审批的请求。</p>'}` +
+      (others.length ? `<h3>其他审批记录</h3>${rows(others)}` : ""),
+  );
+}
+async function openReview(id) {
+  const r = await api("/runs/" + id);
+  const a = r.approval;
+  if (!a) throw Error("本次运行没有审批请求。");
+  updateReviewedRun(r);
+  const waiting = r.status === "waiting";
+  const status = reviewLabels[r.status];
+  const details = `<div class="review-detail"><div class="spread"><b>${esc(r.flow.name)} · v${r.version}</b>${tag(status, r.status === "succeeded")}</div>
+  <p class="sm">${reviewSource(r)} · 运行 #${id} · ${esc(a.node_id)} → ${esc(a.next)}</p>
+  <h3>审批说明</h3><p class="story">${esc(a.prompt)}</p>
+  <h3>原始问题</h3><p class="story">${esc(r.question)}</p>
+  ${a.tool ? `<h3>目标工具 · ${esc(a.tool.name)}</h3>${toolInfo(a.tool, true)}` : ""}
+  ${a.preview ? `<h3>请求预览</h3><pre id="requestPreview">${esc(a.preview)}</pre>` : ""}
+  ${!a.preview ? `<h3>当前文本</h3><pre>${esc(a.text)}</pre>` : ""}
+  ${
+    waiting
+      ? field(
+          "审批备注（可选）",
+          '<textarea id="approvalNote" rows="2" maxlength="2000"></textarea>',
+        ) +
+        (state.approver_protected
+          ? field(
+              "审批口令",
+              '<input id="approvalCredential" type="password" autocomplete="new-password">',
+              "仅随本次审批请求提交。",
+            )
+          : "")
+      : `<h3>${a.decision == null ? "审批状态" : a.decision ? "已通过" : "已拒绝"}${a.decided_at ? " · " + date(a.decided_at) : ""}</h3>
+    <p class="story">${esc(a.note || "无备注")}</p>
+    ${r.status === "processing" ? '<p class="error">正在执行。若服务曾中断，请先核对外部系统的实际结果，系统不会自动重试。</p>' : ""}
+    ${r.error ? `<p class="error">${esc(r.error)}</p>` : ""}
+    ${r.answer ? `<h3>运行结果</h3><pre>${esc(r.answer)}</pre>` : ""}`
+  }
+  </div>`;
+  showDialog(
+    waiting ? "审核请求" : "审批详情",
+    details,
+    waiting
+      ? btn("拒绝", "x", "reject:" + id, "border error") +
+          btn("通过并执行", "check", "approve:" + id, "primary")
+      : btn("关闭", "", "close", "border"),
+  );
+}
+async function decide(id, approve) {
+  const body = { approve, note: $("approvalNote").value.trim() };
+  if (state.approver_protected) {
+    body.credential = $("approvalCredential").value;
+    $("approvalCredential").value = "";
+    if (!body.credential) {
+      $("approvalCredential").focus();
+      throw Error("请填写审批口令。");
+    }
+  }
+  const dialog = $("dialog");
+  const buttons = all("#dialog .panelfoot button");
+  buttons.forEach((b) => (b.disabled = true));
+  buttons[+approve].textContent = approve ? "正在执行…" : "正在拒绝…";
+  let result;
+  try {
+    result = await api("/runs/" + id + "/decision", "POST", body);
+  } catch (e) {
+    // Never retry a write after a transport error. A concurrent decision or
+    // dropped connection may mean that the request already took effect.
+    const current = await api("/runs/" + id).catch(() => null);
+    if (current && current.status !== "waiting") {
+      result = current;
+    } else {
+      buttons.forEach((b) => (b.disabled = false));
+      buttons[+approve].textContent = approve ? "通过并执行" : "拒绝";
+      throw e;
+    }
+  }
+  dialog.close();
+  updateReviewedRun(result);
+  if (tab === 7 || tab === 5) {
+    const reopen = tab === 5 && last?.id === id;
+    await navigate(tab);
+    if (reopen) {
+      last = result;
+      showSide("chat");
+    }
+  }
+  if (tab === 7 || result.status === "processing" || result.status === "failed")
+    await openReview(id);
+  else notify(reviewLabels[result.status] || "审批已更新");
+}
+
+async function toolAction(action) {
+  const [key, id] = action.split(":");
+  const t = registeredTool(id);
+  switch (key) {
+    case "newTool":
+      registerDialog();
+      break;
+    case "saveTool":
+      await registerTool();
+      break;
+    case "toolToken":
+      showDialog(
+        "设置令牌",
+        `<b>${esc(t.name)}</b>${toolInfo(t)}` + tokenInput(),
+        (t.has_token ? btn("清空令牌", "", "clearToken:" + id, "error") : "") +
+          btn("取消", "", "close", "border") +
+          btn("更新令牌", "check", "commitToken:" + id, "primary"),
+      );
+      break;
+    case "clearToken":
+    case "commitToken": {
+      const clear = key === "clearToken";
+      const token = clear ? "" : $("toolToken").value.trim();
+      if (!clear && !token) throw Error("请输入令牌。");
+      if (
+        clear &&
+        !confirm("清空令牌后，调用此工具前需要重新设置令牌。确定清空？")
+      )
+        break;
+      await api("/tools/" + id + "/token", "PUT", { token });
+      $("dialog").close();
+      await navigate(6);
+      notify(clear ? "令牌已清空" : "令牌已更新");
+      break;
+    }
+    case "deleteTool":
+      if (
+        confirm("删除工具「" + t.name + "」？请先确认没有工作流依赖此工具。")
+      ) {
+        await api("/tools/" + id, "DELETE");
+        await navigate(6);
+        notify("工具已删除");
+      }
+      break;
+    case "toolFlow":
+    case "agentFlow":
+      await useTool(t, key === "agentFlow");
+      break;
+    case "bindTool":
+      insertNode(insertToolType, t);
+      break;
+    case "review":
+      await openReview(+id);
+      break;
+    case "approve":
+    case "reject":
+      await decide(+id, key === "approve");
+      break;
+    default:
+      return false;
+  }
+  return true;
+}
+document.addEventListener("input", (e) => {
+  if (e.target.id === "requiresToken") {
+    $("tokenField").hidden = !e.target.checked;
+    if (e.target.checked) $("toolToken").focus();
+    else $("toolToken").value = "";
+  }
+  if (e.target.id === "toolMethod" || e.target.id === "toolBody") {
+    const get = $("toolMethod").value === "GET";
+    const template = !get && !!$("toolBody").value.trim();
+    $("toolBodyEditor").hidden = get;
+    $("toolInput").disabled = template;
+    $("toolHint").textContent = get
+      ? "GET 将当前文本作为一个查询参数发送。"
+      : template
+        ? "已启用 JSON 模板，将忽略输入字段名。写入前必须人工审批。"
+        : "当前文本将通过单字段 JSON 发送。写入前必须人工审批。";
+  }
+});

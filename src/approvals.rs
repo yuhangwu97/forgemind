@@ -1,0 +1,218 @@
+//! Approval is a durable pause in a run. Claim it under a write transaction,
+//! then resume outside SQLite. A lost client connection must not cancel a write.
+use crate::{App, Error, Flow, Reply, graph::Action, missing, retrieval, runtime::Run, tools};
+use anyhow::{Context, Result, anyhow, ensure};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+// Each live Studio instance holds a shared lock on this workspace. Only
+// when no other instance is active can an unfinished claim be classified
+// as interrupted. Never replay it, even when the outcome is unknown.
+pub fn recover(app: &App) -> Result<std::fs::File> {
+    let guard = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(app.path.with_extension("lock"))?;
+    match guard.try_lock() {
+        Ok(()) => {
+            let db = Connection::open(app.path.as_path())?;
+            db.execute(
+                "UPDATE runs SET data=json_set(data,'$.status','failed','$.error',?)
+                 WHERE json_extract(data,'$.status')='processing'",
+                ["审批通过后运行中断，执行结果未知。请核对外部系统，勿重复提交。"],
+            )?;
+            guard.unlock()?;
+        }
+        Err(std::fs::TryLockError::WouldBlock) => (),
+        Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
+    guard.lock_shared()?;
+    Ok(guard)
+}
+
+pub async fn waiting(State(app): State<App>) -> Reply {
+    let summary = app
+        .db(|db| {
+            Ok(db.query_row(
+                "SELECT count(*),max(id) FROM runs WHERE json_extract(data,'$.status')='waiting'",
+                [],
+                |r| Ok(json!({"count":r.get::<_,i64>(0)?,"latest":r.get::<_,Option<i64>>(1)?})),
+            )?)
+        })
+        .await?;
+    Ok(Json(summary))
+}
+
+pub fn protected() -> bool {
+    std::env::var_os("FORGEMIND_APPROVER_TOKEN").is_some()
+}
+
+pub fn check_bindings(db: &Connection, flow: &Flow) -> Result<()> {
+    if let Some(graph) = &flow.graph {
+        for (id, method) in graph.bindings() {
+            let tool = tools::lookup(db, id)?;
+            ensure!(
+                tool.method == method,
+                "工具「{}」与请求方法不匹配，请重新绑定",
+                tool.name
+            );
+        }
+    }
+    Ok(())
+}
+
+// A publication has its own identity, even after re-publishing the same version.
+// Keep this key internal. Old, pre-approval run records need no migration.
+pub fn stored(run: &Run, release: &Option<String>) -> String {
+    let mut data = json!(run);
+    if run.approval.is_some() && release.is_some() {
+        data["release"] = json!(release);
+    }
+    data.to_string()
+}
+
+pub fn receipt(result: &Value) -> Value {
+    let complete = result["status"] == "succeeded";
+    json!({"id":result["id"],"version":result["version"],"status":result["status"],
+        "answer":result["answer"],"error":result["error"],"ms":result["ms"],
+        "hits":if complete { result["hits"].clone() } else { json!([]) }})
+}
+
+pub async fn status(State(app): State<App>, Path((flow, id)): Path<(i64, i64)>) -> Reply {
+    let (raw, version) = app
+        .db(move |db| {
+            Ok(db
+                .query_row(
+                    "SELECT r.data,r.version FROM runs r JOIN workflows w ON r.workflow=w.id
+             WHERE w.id=? AND r.id=? AND r.source='api'
+             AND json_extract(w.published,'$.release')=json_extract(r.data,'$.release')",
+                    [flow, id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .optional()?)
+        })
+        .await?
+        .ok_or_else(missing)?;
+    let mut result: Value = serde_json::from_str(&raw).context("无法读取运行结果")?;
+    result["id"] = json!(id);
+    result["version"] = json!(version);
+    Ok(Json(receipt(&result)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    approve: bool,
+    #[serde(default)]
+    note: String,
+    credential: Option<String>,
+}
+
+// Check keys on the mandatory continuation before issuing any write.
+// At a branch only the executed edge will need its keys, so stop here.
+fn ready(
+    db: &Connection,
+    run: &Run,
+    keys: &std::collections::HashMap<String, String>,
+) -> Result<()> {
+    let graph = run.flow.graph.as_ref().context("缺少审批流程")?;
+    let mut next = &run.approval.as_ref().context("缺少审批记录")?.next;
+    while let Some(node) = graph.nodes.iter().find(|n| &n.id == next) {
+        match &node.action {
+            Action::Branch { .. } => break,
+            Action::Tool { tool_id, .. } | Action::AgentTool { tool_id, .. } => {
+                let tool = tools::lookup(db, tool_id)?;
+                ensure!(
+                    !tool.requires_token || keys.contains_key(tool_id),
+                    "请先在业务工具中补充「{}」的令牌，再处理此申请",
+                    tool.name
+                );
+            }
+            _ => (),
+        }
+        next = &node.next;
+    }
+    Ok(())
+}
+
+pub async fn decision(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(input): Json<Decision>,
+) -> Reply {
+    // Local single-user by default. Never persist the optional reviewer token.
+    if protected()
+        && !std::env::var("FORGEMIND_APPROVER_TOKEN")
+            .is_ok_and(|secret| !secret.is_empty() && input.credential.as_ref() == Some(&secret))
+    {
+        return Err(Error(StatusCode::FORBIDDEN, "请输入正确的审批口令".into()));
+    }
+    let note = input.note.trim().to_string();
+    if note.chars().count() > 2000 {
+        return Err(anyhow!("审批备注不能超过 2000 字").into());
+    }
+    let approve = input.approve;
+    let slot = if approve {
+        Some(app.slots.clone().try_acquire_owned().map_err(|_| {
+            Error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "同时最多运行 3 个任务".into(),
+            )
+        })?)
+    } else {
+        None
+    };
+    // Once the transaction commits, finish even if a browser tab is closed.
+    tokio::spawn(async move {
+        let _slot = slot;
+        let (provider, key) = app.provider.read().await.clone();
+        let keys = app.tool_keys.clone().read_owned().await;
+        let claimed = app.db(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some((raw,valid)) = tx.query_row(
+                "SELECT r.data,coalesce(CASE WHEN r.source='api'
+                   THEN json_extract(w.published,'$.release')=json_extract(r.data,'$.release')
+                   ELSE w.version=r.version END,0)
+                 FROM runs r LEFT JOIN workflows w ON w.id=r.workflow
+                 WHERE r.id=? AND json_extract(r.data,'$.status')='waiting'",
+                [id], |r| Ok((r.get::<_,String>(0)?, r.get::<_,bool>(1)?))
+            ).optional()? else { return Ok(None) };
+            let mut data:Value = serde_json::from_str(&raw)?;
+            let release = data.as_object_mut().and_then(|d|d.remove("release")).and_then(|v| v.as_str().map(String::from));
+            let mut run:Run = serde_json::from_value(data)?;
+            if approve {
+                ensure!(valid, "工作流已修改、撤回或重新发布。请拒绝旧申请并重新提交");
+                ensure!(run.provider.as_ref().is_none_or(|p| p==&provider), "模型配置已变更，无法继续执行");
+                run.flow.validate()?;
+                check_bindings(&tx,&run.flow)?;
+                retrieval::check_scope(&tx,&run.flow.document_ids)?;
+                ready(&tx,&run,&keys)?;
+            }
+            run.decide(approve,note)?;
+            tx.execute("UPDATE runs SET data=? WHERE id=?",params![stored(&run,&release),id])?;
+            tx.commit()?;
+            Ok(Some((run,release)))
+        }).await?;
+        let Some((mut run,release)) = claimed else {
+            return Err(Error(StatusCode::CONFLICT,"这条申请已处理或不存在，请刷新列表".into()))
+        };
+        if approve {
+            run = crate::runtime::resume(&app,run,&key,id).await;
+            let raw = stored(&run,&release);
+            app.db(move |db| {
+                ensure!(db.execute("UPDATE runs SET data=? WHERE id=? AND json_extract(data,'$.status')='processing'", params![raw,id])? == 1,
+                        "结果保存失败，请核实外部系统，勿重复提交");
+                Ok(())
+            }).await?;
+        }
+        crate::record(State(app),Path(id)).await
+    }).await.context("审批任务中断，请核实外部系统，勿重复提交")?
+}

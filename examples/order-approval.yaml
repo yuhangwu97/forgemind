@@ -1,0 +1,34 @@
+name: 售后工单审批
+steps: []
+retrieval: keyword
+top_k: 3
+document_ids: []
+temperature: 0.1
+prompt: 只使用已核实的业务信息。
+graph:
+  start: order
+  nodes:
+    - id: order
+      kind: agent_tool
+      tool_id: "00000000000000000000000000000001"
+      method: GET
+      next: compose
+    - id: compose
+      kind: template
+      text: |-
+        顾客反馈：{{question}}
+        处理参考：{{text}}
+      next: review
+    - id: review
+      kind: approval
+      prompt: 请核对订单号、客户反馈和接口地址。若缺少必要信息，请拒绝本次申请。通过后将创建一条售后工单。
+      next: ticket
+    - id: ticket
+      kind: tool
+      tool_id: "00000000000000000000000000000002"
+      method: POST
+      next: receipt
+    - id: receipt
+      kind: template
+      text: "工单创建结果 · {{text}}"
+      next: output

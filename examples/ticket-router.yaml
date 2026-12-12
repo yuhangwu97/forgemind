@@ -1,0 +1,30 @@
+name: 工单分流
+steps: []
+retrieval: keyword
+top_k: 3
+document_ids: []
+temperature: 0.1
+prompt: 请用简洁的中文回应。
+graph:
+  start: check
+  nodes:
+    - id: check
+      kind: branch
+      op: contains
+      value: 发票
+      next: finance
+      otherwise: service
+    - id: finance
+      kind: template
+      text: 财务组 · 请补充订单号和开票抬头
+      next: summary
+    - id: service
+      kind: template
+      text: 客服组 · 请补充产品名称和问题描述
+      next: summary
+    - id: summary
+      kind: template
+      text: |-
+        处理建议 · {{text}}
+        原始请求 · {{question}}
+      next: output

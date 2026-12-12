@@ -1,0 +1,336 @@
+"use strict";
+window.GraphCanvas = (() => {
+  const ops = {
+    contains: "当前文本包含",
+    equals: "当前文本等于",
+    has_hits: "检索有结果",
+    not_empty: "当前文本非空",
+  };
+  const compares = (op) => op === "contains" || op === "equals";
+  const allNodes = (flow) => [
+    { id: "input", kind: "input", start: flow.graph.start },
+    ...flow.graph.nodes,
+    { id: "output", kind: "output" },
+  ];
+  function ports(n) {
+    if (n.kind === "output") return [];
+    if (n.kind === "input") return [["start", 129, ""]];
+    if (n.kind === "branch")
+      return [
+        ["next", 65, "是"],
+        ["otherwise", 193, "否"],
+      ];
+    return [["next", 129, ""]];
+  }
+  function edges(list) {
+    const ids = new Map(list.map((n, i) => [n.id, i]));
+    return list
+      .flatMap((n, from) =>
+        ports(n).map(([field, x, label]) => ({
+          from,
+          to: ids.get(n[field]),
+          field,
+          x,
+          label,
+        })),
+      )
+      .filter((e) => e.to != null);
+  }
+
+  // Longest-path layers keep every join below its deepest predecessor.
+  // Preserve a virtual lane for edges that skip one or more layers.
+  function arrange(list) {
+    const lines = edges(list);
+    const incoming = list.map(() => 0);
+    const depth = list.map((n, i) => (i ? 1 : 0));
+    for (const e of lines) incoming[e.to]++;
+    const ready = list.map((_, i) => i).filter((i) => !incoming[i]);
+    for (const i of ready) {
+      for (const e of lines)
+        if (e.from === i) {
+          depth[e.to] = Math.max(depth[e.to], depth[i] + 1);
+          if (!--incoming[e.to]) ready.push(e.to);
+        }
+    }
+    // Incomplete drafts may contain cycles. Never recursively follow a path.
+    const end = list.length - 1;
+    depth[end] = Math.max(...depth.slice(0, end)) + 1;
+    const rows = Array.from({ length: depth[end] + 1 }, () => []);
+    const coords = list.map((_, i) => ({ i, parents: [], x: i }));
+    coords.forEach((n) => rows[depth[n.i]].push(n));
+    for (const e of lines) {
+      e.bends = [];
+      let parent = coords[e.from];
+      let gap = e.x - 129;
+      for (let y = depth[e.from] + 1; y < depth[e.to]; y++) {
+        const lane = { parents: [[parent, gap]] };
+        rows[y].push(lane);
+        e.bends.push(lane);
+        parent = lane;
+        gap = 0;
+      }
+      if (depth[e.from] < depth[e.to]) coords[e.to].parents.push([parent, gap]);
+    }
+    rows.forEach((row, y) => {
+      for (const n of row) {
+        n.order = n.parents.length
+          ? n.parents.reduce((sum, [p, gap]) => sum + p.x + gap, 0) /
+            n.parents.length
+          : Infinity;
+      }
+      row.sort((a, b) => a.order - b.order);
+      row.forEach((n, i) => {
+        n.x = 186 + (i - (row.length - 1) / 2) * 307;
+        n.y = y * 157;
+      });
+    });
+    return { positions: coords.map((n) => [n.x, n.y]), lines };
+  }
+  function layout(flow) {
+    return arrange(allNodes(flow)).positions;
+  }
+  function walked(last, list, e) {
+    const events = last?.events || [];
+    const i = events.findIndex((ev) => ev.node_id === list[e.from].id);
+    if (i < 0 || events[i + 1]?.node_id !== list[e.to].id) return false;
+    const n = list[e.from];
+    if (n.kind === "branch" && n.next === n.otherwise)
+      return (
+        e.field ===
+        (events[i].detail.startsWith("条件不成立") ? "otherwise" : "next")
+      );
+    return true;
+  }
+  function wires(flow, pos, last) {
+    const list = allNodes(flow),
+      { positions, lines } = arrange(list);
+    return lines
+      .map((e) => {
+        const [x, y] = pos[e.from],
+          [u, v] = pos[e.to];
+        const used = walked(last, list, e);
+        let a = x + e.x,
+          b = y + 105;
+        let d = `M${a} ${b}`;
+        function to(s, t) {
+          const delta = Math.max(20, Math.abs(t - b) * 0.58);
+          d += ` C${a} ${b + delta},${s} ${t - delta},${s} ${t}`;
+          a = s;
+          b = t;
+        }
+        // A skipped row is routed through a free lane in the automatic layout.
+        if (v > y && positions[e.to][1] - positions[e.from][1] === v - y) {
+          for (const lane of e.bends) {
+            const px = lane.x + 129;
+            to(px, lane.y + y - positions[e.from][1]);
+            b += 105;
+            d += ` V${b}`;
+          }
+        }
+        to(u + 129, v);
+        return `<path d="${d}" class="g-edge ${used ? "passed" : last ? "bypassed" : ""}" fill="none" stroke="var(--edge)" stroke-width="2" />`;
+      })
+      .join("");
+  }
+  function summary(flow, n) {
+    switch (n.kind) {
+      case "input":
+        return "用户问题";
+      case "output":
+        return "返回当前文本";
+      case "retrieve":
+        return retrievalLabel(flow) + " · Top " + flow.top_k;
+      case "generate":
+        return state.provider.model;
+      case "approval":
+        return n.prompt;
+      case "agent_tool":
+      case "tool": {
+        const t = registeredTool(n.tool_id);
+        return t ? toolLabel(t) : n.method + " · 工具缺失";
+      }
+      case "branch":
+        return (
+          ops[n.op] + (compares(n.op) ? "「" + (n.value || "") + "」" : "")
+        );
+      case "template":
+        return n.text.trim() || "空模板";
+    }
+  }
+  function draw(flow, pos, last, side, busy) {
+    const list = allNodes(flow);
+    const graph = $("graph");
+    graph.classList.toggle("running", busy);
+    const link = typeof graphLink === "undefined" ? null : graphLink;
+    const lines = wires(flow, pos, last);
+    graph.innerHTML =
+      `<svg class="wire" width="630" height="574">${lines}</svg>` +
+      list
+        .map((n, i) => {
+          const [title, icon, color, mi] = nodes[n.kind];
+          const ev = last?.events.find((e) => e.node_id === n.id);
+          const review =
+            n.kind === "approval" &&
+            ev &&
+            ["waiting", "processing", "rejected"].includes(last.status);
+          const err = !!(ev && last.error && last.events.at(-1) === ev);
+          const timing = review
+            ? reviewLabels[last.status]
+            : ev
+              ? time(ev.ms) +
+                I(err ? "x" : "circle-check", err ? "error" : "ok")
+              : last
+                ? "未执行"
+                : I("chevron-right");
+          const active = side === "node" + i;
+          const info = esc(summary(flow, n));
+          const source = link?.index === i;
+          const outlets = ports(n)
+            .map(([key, x, label]) => {
+              const selected = source && link.field === key;
+              const title = label
+                ? "连接「" + label + "」分支"
+                : "连接下一节点";
+              return `<button class="g-port ${label ? "split" : ""} ${selected ? "selected" : ""}" style="left:${x - 1}px" title="${title}" aria-label="${title}" aria-pressed="${selected}" data-do="${key === "otherwise" ? "altlink" : "link"}:${i}">${label || I("plus")}</button>`;
+            })
+            .join("");
+          return `<div class="node g-node ${i === 0 ? "n0" : ""} ${active ? "focus" : ""} ${source ? "g-source" : link && i ? "g-target" : ""} ${review ? (last.status === "rejected" ? "failed" : "waiting") : ev ? (err ? "failed" : "visited") : ""}" data-do="node:${i}" data-idx="${i}" style="left:${pos[i][0]}px;top:${pos[i][1]}px">
+       <button class="g-body" aria-label="${title} · ${esc(n.id)}" title="${esc(n.id)} · ${info}">
+        <span class="flex">${glyph(icon, color)}<b>${title}</b><span class="timing flex">${timing}</span></span>
+        <span class="meta flex">${I(mi)}<span class="trunc">${info}</span></span></button>${outlets}</div>`;
+        })
+        .join("");
+    const xs = pos.map((p) => p[0]),
+      ys = pos.map((p) => p[1]),
+      left = Math.min(...xs) - 15,
+      top = Math.min(...ys) - 15;
+    $("mini").innerHTML =
+      `<svg viewBox="${left} ${top} ${Math.max(...xs) - left + 273} ${Math.max(...ys) - top + 130}">${lines}${pos.map(([x, y], i) => `<rect x="${x}" y="${y}" width="258" height="105" rx="16" fill="${nodes[list[i].kind][2]}" opacity=".65"/>`).join("")}</svg>`;
+  }
+  function editor(flow, i) {
+    const list = allNodes(flow),
+      n = list[i],
+      k = n.kind;
+    let body = "";
+    if (k === "input")
+      body = field(
+        "试运行问题",
+        `<textarea id="sampleQ" rows="4" maxlength="4000">${esc(buffer || last?.question || "")}</textarea>`,
+        "初始文本为用户问题。修改后可点顶部「试运行」。",
+      );
+    if (k === "output")
+      body =
+        '<p class="story">返回当前文本以及最近一次检索的片段。若要调整排版，可在前一个节点的连线上插入文本模板。</p>';
+    if (k === "approval")
+      body = field(
+        "审批说明",
+        `<textarea id="graphPrompt" rows="5" maxlength="2000">${esc(n.prompt)}</textarea>`,
+        "运行到这里时暂停。拒绝会结束本次运行，批准后继续执行。写入工具必须紧跟此节点。",
+      );
+    if (isToolNode(n)) {
+      const tool = registeredTool(n.tool_id);
+      const choices = tools
+        .filter((t) => t.method === n.method)
+        .map((t) => [t.id, toolLabel(t)]);
+      if (!tool) choices.unshift([n.tool_id, "绑定失效，请重新选择"]);
+      body =
+        field(
+          "绑定工具",
+          select("graphTool", choices, n.tool_id),
+          k === "agent_tool"
+            ? "模型决定是否查询及发送的参数。查询后使用工具响应，跳过时保留当前文本。"
+            : (writesData(n) ? "人工审批通过后，" : "") +
+                "将当前文本发送给工具，用响应替换当前文本。",
+        ) + `<div id="graphToolInfo">${toolInfo(tool)}</div>`;
+    }
+    if (k === "branch")
+      body =
+        field("判断条件", select("graphOp", Object.entries(ops), n.op)) +
+        `<div id="graphCompare" ${compares(n.op) ? "" : "hidden"}>${field("比较值", `<textarea rows="3" id="graphValue" placeholder="输入要比较的文本">${esc(n.value || "")}</textarea>`, "区分大小写，保留首尾空白。")}</div>`;
+    if (k === "template")
+      body =
+        field(
+          "文本模板",
+          `<textarea rows="6" id="graphText" spellcheck="false">${esc(n.text)}</textarea>`,
+          "替换当前文本。最多 6000 字，展开后不超过 32 KiB。",
+        ) +
+        `<div class="g-vars">${[
+          ["question", "用户问题"],
+          ["text", "当前文本"],
+          ["context", "带引用的原文"],
+          ["count", "命中数"],
+        ]
+          .map(
+            ([v, t]) =>
+              `<button data-variable="${v}" title="插入 ${t}"><code>{{${v}}}</code>${t}</button>`,
+          )
+          .join("")}</div>`;
+    if (k === "retrieve" || k === "generate")
+      body =
+        (k === "retrieve"
+          ? `<p class="story">用当前文本查询知识库，不改变文本。未命中时继续执行，可在下游用「检索有结果」判断。</p><p class="empty">${retrievalLabel(flow)} · Top ${flow.top_k}</p>`
+          : `<p class="story">使用当前文本与最近一次检索的资料生成回答，替换当前文本。若检索未命中则跳过模型，返回未命中提示。</p><p class="empty">${esc(state.provider.model)} · 温度 ${flow.temperature}</p>`) +
+        btn("调整共享配置", "settings-2", "config", "border");
+    const targets = list
+      .filter(
+        (t) =>
+          t.kind !== "input" &&
+          t !== n &&
+          (!writesData(t) || k === "approval") &&
+          (k !== "input" || t.kind !== "output"),
+      )
+      .map((t) => [t.id, nodes[t.kind][0] + " · " + t.id]);
+    const connections = ports(n)
+      .map(([key, _, label]) => {
+        const choices = targets.some(([id]) => id === n[key])
+          ? targets
+          : [[n[key] || "", "连接无效，请重新选择"], ...targets];
+        return `<div class="g-connection">${field(label ? label + " · " + (label === "是" ? "条件成立" : "条件不成立") : "连接到", select("graph-" + key, choices, n[key]))}${btn("插入节点", "plus", (key === "otherwise" ? "altinsert:" : "insert:") + i, "border")}</div>`;
+      })
+      .join("");
+    return (
+      panelHead(nodes[k][0]) +
+      `<div class="scroll graph-editor" data-editor="${i}"><p class="g-id sm">节点 ID　<code>${esc(n.id)}</code></p>${body}${connections}${i && i < list.length - 1 ? btn("删除节点", "x", "cut:" + i, "error") : ""}</div><div class="panelfoot spread">${btn("放弃编辑", "undo-2", "revert")}${btn("保存版本", "check", "save", "primary")}</div>`
+    );
+  }
+  function read(flow, i) {
+    if (q(".graph-editor")?.dataset.editor !== String(i)) return;
+    if (i === 0) {
+      flow.graph.start = $("graph-start").value;
+      buffer = $("sampleQ").value;
+      return;
+    }
+    const n = flow.graph.nodes[i - 1];
+    if (!n) return;
+    n.next = $("graph-next").value;
+    if (n.kind === "template") n.text = $("graphText").value;
+    if (n.kind === "approval") n.prompt = $("graphPrompt").value;
+    if (isToolNode(n)) n.tool_id = $("graphTool").value;
+    if (n.kind === "branch") {
+      n.otherwise = $("graph-otherwise").value;
+      n.op = $("graphOp").value;
+      if (compares(n.op)) n.value = $("graphValue").value;
+      else delete n.value;
+    }
+  }
+  document.addEventListener("input", (e) => {
+    if (e.target.id === "graphOp")
+      $("graphCompare").hidden = !compares(e.target.value);
+    if (e.target.id === "graphTool")
+      $("graphToolInfo").innerHTML = toolInfo(registeredTool(e.target.value));
+  });
+  document.addEventListener("click", (e) => {
+    const target = e.target.closest(".g-vars [data-variable]");
+    if (!target) return;
+    const input = $("graphText");
+    input.setRangeText(
+      "{{" + target.dataset.variable + "}}",
+      input.selectionStart,
+      input.selectionEnd,
+      "end",
+    );
+    input.focus();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return { layout, wires, draw, editor, read };
+})();
