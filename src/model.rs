@@ -7,6 +7,9 @@ use reqwest::{Client, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod designer;
+pub use designer::design;
+
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -581,6 +584,15 @@ mod tests {
         assert_eq!(request["messages"][0]["role"], "system");
         assert_eq!(request["messages"][1]["role"], "user");
         assert_eq!(request["stream"], false);
+        if request["model"] == "designer" {
+            assert!(request["tools"].is_null());
+            assert!(request["response_format"].is_null());
+            assert!(!request.to_string().contains("test-secret"));
+            return Json(json!({
+                "choices":[{"message":{"content":r#"{"steps":["t1","approval"]}"#}}],
+                "usage":{"total_tokens":29}
+            }));
+        }
         if request["tools"].is_array() {
             assert_eq!(request["tool_choice"], "required");
             assert_eq!(request["temperature"], 0);
@@ -655,6 +667,13 @@ mod tests {
             .unwrap();
         assert_eq!(result.query.as_deref(), Some("1234"));
         assert_eq!(result.tokens, Some(20));
+        let catalog = json!([{"id":"t1","name":"订单查询","method":"GET"}]);
+        let (steps, tokens_used) =
+            design(&base, "test-secret", "designer", "查订单后审批", &catalog)
+                .await
+                .unwrap();
+        assert_eq!(steps, ["t1", "approval"]);
+        assert_eq!(tokens_used, Some(29));
         assert_eq!(tokens(&json!({})), None);
     }
 

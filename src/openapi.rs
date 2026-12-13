@@ -5,7 +5,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -390,6 +390,124 @@ fn legacy(groups: &Map<String, Value>) -> Option<(String, String, bool)> {
     Some((String::new(), Value::Object(constants).to_string(), false))
 }
 
+// Only collect field paths declared by successful JSON responses. Unsupported
+// response schemas must not break import of an otherwise usable operation.
+#[derive(Default)]
+struct Outputs<'a> {
+    paths: BTreeSet<String>,
+    stack: Vec<&'a Value>,
+    nodes: usize,
+    bytes: usize,
+}
+
+impl<'a> Outputs<'a> {
+    fn full(&self) -> bool {
+        self.nodes >= mapping::MAX_NODES || self.paths.len() >= tools::MAX_OUTPUTS
+    }
+
+    fn collect(&mut self, doc: &'a Value, raw: &'a Value, path: &str) {
+        if self.full() || self.stack.len() >= mapping::MAX_DEPTH || path.len() > 512 {
+            return;
+        }
+        self.nodes += 1;
+        let Ok(schema) = deref(doc, raw) else { return };
+        if !schema.is_object()
+            || raw["writeOnly"] == true
+            || schema["writeOnly"] == true
+            || schema["format"] == "password"
+            || self.stack.iter().any(|s| std::ptr::eq(*s, schema))
+        {
+            return;
+        }
+        self.stack.push(schema);
+        if let Some(union) = schema.get("anyOf").or_else(|| schema.get("oneOf")) {
+            // Optional object wrappers (T | null) are common in generated specs.
+            // Do not invent a branch for arbitrary unions.
+            if let Some([a, b]) = union.as_array().map(Vec::as_slice) {
+                match (a["type"] == "null", b["type"] == "null") {
+                    (false, true) => self.collect(doc, a, path),
+                    (true, false) => self.collect(doc, b, path),
+                    _ => (),
+                }
+            }
+        } else if let Some(parts) = schema["allOf"].as_array() {
+            for part in parts.iter().take(16) {
+                self.collect(doc, part, path);
+            }
+        }
+        if let Some(props) = schema["properties"].as_object() {
+            for (name, child) in props.iter().take(mapping::MAX_NODES) {
+                if self.full() {
+                    break;
+                }
+                if mapping::field_name(name).is_err() {
+                    continue;
+                }
+                let key = name.replace('~', "~0").replace('/', "~1");
+                self.collect(doc, child, &format!("{path}/{key}"));
+            }
+        } else if !path.is_empty()
+            && schema.get("allOf").is_none()
+            && schema.get("anyOf").is_none()
+            && schema.get("oneOf").is_none()
+            && schema["type"] != "object"
+            && schema["type"] != "null"
+            && self.bytes + path.len() <= tools::OUTPUT_BYTES
+            && self.paths.insert(path.into())
+        {
+            // Arrays are values. No particular element is guaranteed to exist.
+            self.bytes += path.len();
+        }
+        self.stack.pop();
+    }
+}
+
+fn json_mime(raw: &str) -> bool {
+    let mime = raw
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    mime == "application/json" || mime.ends_with("+json")
+}
+
+fn output_fields(doc: &Value, op: &Value, swagger: bool) -> BTreeSet<String> {
+    let mut out = Outputs::default();
+    let Some(responses) = op["responses"].as_object() else {
+        return out.paths;
+    };
+    if swagger
+        && let Some(produces) = op.get("produces").or_else(|| doc.get("produces"))
+        && !produces
+            .as_array()
+            .is_some_and(|types| types.iter().filter_map(Value::as_str).any(json_mime))
+    {
+        return out.paths;
+    }
+    for (status, raw) in responses.iter().take(128) {
+        if out.full() {
+            break;
+        }
+        if !(status.eq_ignore_ascii_case("2XX")
+            || matches!(status.as_bytes(), [b'2', b'0'..=b'9', b'0'..=b'9']))
+        {
+            continue;
+        }
+        let Ok(reply) = deref(doc, raw) else { continue };
+        if swagger {
+            out.collect(doc, &reply["schema"], "");
+        } else if let Some(media) = reply["content"].as_object() {
+            for (mime, body) in media.iter().take(16) {
+                if json_mime(mime) {
+                    out.collect(doc, &body["schema"], "");
+                }
+            }
+        }
+    }
+    out.paths
+}
+
 struct ContextSpec<'a> {
     doc: &'a Value,
     swagger: bool,
@@ -518,6 +636,7 @@ impl ContextSpec<'_> {
         let (name, description) = labels(op, path, method);
         reg["name"] = json!(name);
         reg["description"] = json!(description);
+        reg["output_fields"] = json!(output_fields(doc, op, self.swagger));
         let url = tools::validate(&serde_json::from_value(reg.clone())?)?;
         reg["url"] = json!(url);
         Ok(reg)
@@ -609,6 +728,76 @@ mod tests {
             spec: spec.to_owned(),
             base_url: base.map(str::to_owned),
         })
+    }
+
+    #[test]
+    fn response_fields_follow_local_refs_without_samples_or_credentials() -> Result<()> {
+        let spec = r#"
+openapi: 3.1.0
+components:
+  responses:
+    Ok:
+      content:
+        application/vnd.order+json; charset=utf-8:
+          schema:
+            properties:
+              data:
+                anyOf: [{$ref: '#/components/schemas/Order'}, {type: 'null'}]
+        text/plain:
+          schema: {properties: {wrongMime: {type: string}}}
+  schemas:
+    Order:
+      allOf:
+        - properties:
+            sku: {type: string, example: do-not-copy, default: keep-private}
+            a~/b: {type: integer}
+            ids: {type: array, items: {type: integer}}
+        - properties:
+            token: {type: string}
+            pin: {type: string, format: password}
+            note: {type: string, writeOnly: true}
+            other: {$ref: 'https://example.invalid/other.json'}
+            loop: {$ref: '#/components/schemas/Order'}
+paths:
+  /orders:
+    get:
+      parameters: [{in: query, name: q, schema: {type: string}}]
+      responses:
+        200: {$ref: '#/components/responses/Ok'}
+        2XX: {$ref: '#/components/responses/Ok'}
+        404:
+          content:
+            application/json:
+              schema: {properties: {error: {type: string}}}
+"#;
+        let result = inspect_text(spec, Some("http://localhost:9000"))?;
+        assert_eq!(
+            result["operations"][0]["registration"]["output_fields"],
+            json!(["/data/a~0~1b", "/data/ids", "/data/sku"])
+        );
+        for private in ["do-not-copy", "keep-private", "example.invalid"] {
+            assert!(!result.to_string().contains(private));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn swagger_output_limits_and_media_override() {
+        let props: Map<_, _> = (0..500)
+            .map(|i| (format!("k{i}"), json!({"type":"string"})))
+            .collect();
+        let doc = json!({"produces":["text/xml"]});
+        let mut op = json!({"responses":{"201":{"schema":{"properties":props}}}});
+        assert!(output_fields(&doc, &op, true).is_empty());
+        op["produces"] = json!(["application/json"]);
+        assert_eq!(output_fields(&doc, &op, true).len(), tools::MAX_OUTPUTS);
+        let prefix = "a".repeat(120);
+        let props = op["responses"]["201"]["schema"]["properties"].take();
+        op["responses"]["201"]["schema"]["properties"] =
+            json!({&prefix:{"properties":{&prefix:{"properties":props}}}});
+        let fields = output_fields(&doc, &op, true);
+        assert!(!fields.is_empty() && fields.len() < tools::MAX_OUTPUTS);
+        assert!(fields.iter().map(String::len).sum::<usize>() <= tools::OUTPUT_BYTES);
     }
 
     #[test]

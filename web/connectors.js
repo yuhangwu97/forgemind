@@ -224,6 +224,7 @@ window.connectorAction = (() => {
         input_field,
         body_template,
         request_schema: reg.request_schema,
+        output_fields: reg.output_fields,
         path_param: reg.path_param,
         result_pointer: value("pointer"),
         requires_token: row.querySelector(".api-auth").checked,

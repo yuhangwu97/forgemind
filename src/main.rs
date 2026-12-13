@@ -2,12 +2,14 @@ mod approvals;
 mod auth;
 mod automation;
 mod conversation;
+mod designer;
 mod embedding;
 mod graph;
 mod mcp;
 mod mcp_client;
 mod model;
 mod openapi;
+mod practice;
 mod rag;
 mod retrieval;
 mod runtime;
@@ -841,6 +843,7 @@ fn ui_assets() -> Router<App> {
         "i18n.js",
         "tools-en.js",
         "graph-en.js",
+        "designer.js",
         "workspace.js"
     );
     assets!(
@@ -848,6 +851,7 @@ fn ui_assets() -> Router<App> {
         "graph.css",
         "tools.css",
         "team.css",
+        "designer.css",
         "workspace.css"
     );
     routes
@@ -875,6 +879,8 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
             get(|| async { include_str!("../examples/入门指南.md") }),
         )
         .route("/api/state", get(state))
+        .route("/api/designer/preview", post(designer::preview))
+        .route("/api/designer/practice", post(practice::install))
         .route(
             "/api/openapi/preview",
             post(openapi::preview).layer(DefaultBodyLimit::max(7 * 1024 * 1024)),

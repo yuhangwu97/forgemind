@@ -1,21 +1,157 @@
 "use strict";
 const el = (id) => document.getElementById(id);
+// Fixed fixtures for the public site. Only Studio can generate or run a workflow.
+const icons = {
+  order: "M4 4h16v13H9l-5 4zM8 9h8M8 12h4",
+  stock: "m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7 5l10 5",
+  map: "M9 4h-4v16h4m6 0h4v-16h-4M9 12h6m-3-3 3 3-3 3",
+  review: "M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8 11l3 3 5-5",
+};
+const lookup = {
+  icon: "order",
+  title: "Look up order",
+  tool: "GET /orders?q=FM1024",
+  value: "SKU-7",
+  mapping: "/data/sku → sku",
+  data: { data: { found: true, sku: "SKU-7" } },
+};
+const ticket = (text) => ({
+  icon: "review",
+  title: "Review support ticket",
+  tool: "POST /tickets",
+  value: "Approval",
+  mapping: text,
+  data: { text },
+});
+const examples = {
+  order: {
+    request:
+      "Look up an order, check stock for its SKU and ask me before opening a support ticket.",
+    steps: [
+      lookup,
+      {
+        icon: "stock",
+        title: "Check inventory",
+        tool: "GET /inventory/SKU-7",
+        value: "12 in stock",
+        mapping: "/available → quantity",
+        data: { sku: "SKU-7", available: 12 },
+      },
+      ticket("Order FM1024 · SKU-7 · 12 units available"),
+    ],
+    result: "Ticket T-001 created for order FM1024.",
+  },
+  sales: {
+    request:
+      "Turn a trial request into a ticket with the company name and seat count, pending approval.",
+    steps: [
+      {
+        icon: "order",
+        title: "Read the trial request",
+        tool: "JSON input",
+        value: "12 seats",
+        mapping: "/company → customer · /seats → seats",
+        data: { company: "Sparrow Studio", seats: 12 },
+      },
+      {
+        icon: "map",
+        title: "Prepare the ticket",
+        tool: "Text template",
+        value: "Draft",
+        mapping: "{{vars.customer}} · {{vars.seats}} seats",
+        data: { customer: "Sparrow Studio", seats: 12 },
+      },
+      ticket("Sparrow Studio · 12 seats"),
+    ],
+    result: "Ticket T-002 created for Sparrow Studio.",
+  },
+  stock: {
+    request:
+      "Find the SKU for an order and use the MCP stock tool to return a JSON inventory report.",
+    steps: [
+      lookup,
+      {
+        icon: "stock",
+        title: "Check inventory",
+        tool: "MCP · stock_lookup",
+        value: "12 in stock",
+        mapping: "sku → stock_lookup.sku",
+        data: { sku: "SKU-7", available: 12 },
+      },
+      {
+        icon: "map",
+        title: "Return the stock report",
+        tool: "JSON output",
+        value: "Read only",
+        mapping: "/available → quantity",
+        data: { sku: "SKU-7", quantity: 12 },
+      },
+    ],
+  },
+};
+
+const choices = document.querySelectorAll("[data-example]");
+const controls = document.querySelector(".decision");
+const hint =
+  "Expand a step to see its JSON. Approve or decline the sample write.";
+let example;
+function stepRow(step) {
+  const row = document.createElement("li");
+  const fields = document.createElement("details");
+  const label = document.createElement("summary");
+  const preview = document.createElement("pre");
+  if (step.icon === "review") row.id = "review";
+  label.innerHTML =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg><strong></strong><samp></samp><code></code><span class="mapping"></span>';
+  label.querySelector("path").setAttribute("d", icons[step.icon]);
+  label.querySelector("strong").textContent = step.title;
+  label.querySelector("samp").textContent = step.value;
+  label.querySelector("code").textContent = step.tool;
+  label.querySelector(".mapping").textContent = step.mapping;
+  preview.textContent = JSON.stringify(step.data, null, 2);
+  fields.append(label, preview);
+  row.append(fields);
+  return row;
+}
+
+function choose(button) {
+  example = examples[button.dataset.example];
+  for (const item of choices)
+    item.setAttribute("aria-pressed", String(item === button));
+  el("request").textContent = "“" + example.request + "”";
+  el("trace").replaceChildren(...example.steps.map(stepRow));
+  controls.hidden = !example.result;
+  el("reset").hidden = true;
+  if (!example.result)
+    el("trace").querySelector("li:last-child details").open = true;
+  el("outcome").textContent = example.result
+    ? hint
+    : "This workflow only reads data. No approval or write is needed.";
+}
 function decision(approved) {
   const pending = approved === null;
-  document.querySelector(".decision").hidden = !pending;
+  controls.hidden = !pending;
   el("reset").hidden = pending;
   el("review").dataset.state = pending
     ? "waiting"
     : approved
       ? "approved"
       : "declined";
-  el("outcome").textContent = pending
-    ? "Choose an action to simulate a decision. No data is sent."
+  el("review").querySelector("samp").textContent = pending
+    ? "Approval"
     : approved
-      ? "Simulated result · Ticket T-001 created for order FM1024."
+      ? "Approved"
+      : "Declined";
+  el("outcome").textContent = pending
+    ? hint
+    : approved
+      ? "Simulated result · " + example.result
       : "Declined · The workflow stopped before creating a ticket.";
   el(pending ? "approve" : "reset").focus({ preventScroll: true });
 }
+for (const option of choices) option.onclick = () => choose(option);
+choose(choices[0]);
+el("preview").hidden = false;
 el("approve").onclick = () => decision(true);
 el("decline").onclick = () => decision(false);
 el("reset").onclick = () => decision(null);

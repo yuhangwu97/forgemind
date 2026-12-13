@@ -126,6 +126,9 @@ impl Action {
                         !value.trim().is_empty() && value.chars().count() <= 4000,
                         "contains 和 equals 的比较值应为 1 到 4000 字"
                     ),
+                    Op::LessThan | Op::GreaterThan => {
+                        number(value)?;
+                    }
                     Op::HasHits | Op::NotEmpty => {
                         ensure!(value.is_empty(), "has_hits 和 not_empty 不接受比较值")
                     }
@@ -216,18 +219,30 @@ fn check_variable(name: &str) -> Result<()> {
 pub enum Op {
     Contains,
     Equals,
+    LessThan,
+    GreaterThan,
     HasHits,
     NotEmpty,
 }
 
+fn number(text: &str) -> Result<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .context("数值比较需要有效的有限数字 / Expected a finite number")
+}
+
 impl Op {
-    pub fn matches(self, text: &str, has_hits: bool, value: Option<&str>) -> bool {
-        match self {
+    pub fn matches(self, text: &str, has_hits: bool, value: Option<&str>) -> Result<bool> {
+        Ok(match self {
             Self::Contains => value.is_some_and(|v| text.contains(v)),
             Self::Equals => value == Some(text),
+            Self::LessThan => number(text)? < number(value.unwrap_or_default())?,
+            Self::GreaterThan => number(text)? > number(value.unwrap_or_default())?,
             Self::HasHits => has_hits,
             Self::NotEmpty => !text.trim().is_empty(),
-        }
+        })
     }
 }
 
@@ -580,10 +595,10 @@ mod tests {
             "{{count}} x {{text}} 7"
         );
         assert!(render("{{text}}{{text}}", "", &"a".repeat(17000), "", 0).is_err());
-        assert!(Op::Contains.matches("aBC", false, Some("BC")));
-        assert!(!Op::Equals.matches("aBC", false, Some("BC")));
-        assert!(!Op::NotEmpty.matches("  ", false, None));
-        assert!(Op::HasHits.matches("", true, None));
+        assert!(Op::Contains.matches("aBC", false, Some("BC")).unwrap());
+        assert!(!Op::Equals.matches("aBC", false, Some("BC")).unwrap());
+        assert!(!Op::NotEmpty.matches("  ", false, None).unwrap());
+        assert!(Op::HasHits.matches("", true, None).unwrap());
     }
     #[test]
     fn every_write_path_must_pass_through_approval() {

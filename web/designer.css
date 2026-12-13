@@ -1,0 +1,334 @@
+.tool .design-cta {
+  color: var(--blue);
+  background: var(--wash);
+  font-weight: 600;
+}
+#dialog:has(#design-layout) {
+  width: min(620px, 95vw);
+  max-width: 95vw;
+  max-height: 94dvh;
+}
+#dialog[open]:has(#design-layout) {
+  display: flex;
+  flex-direction: column;
+}
+#dialog:has(#design-layout.has-preview) {
+  width: min(1040px, 95vw);
+}
+#dialog:has(#design-layout) h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#dialog:has(#design-layout) .scroll {
+  max-height: none;
+  padding: 0;
+}
+#dialog:has(#design-layout) .panelfoot {
+  flex-shrink: 0;
+}
+#design-status,
+#design-layout small,
+#design-list p {
+  color: var(--muted);
+  line-height: 1.65;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+#design-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  color: var(--text);
+}
+#design-layout.has-preview {
+  grid-template-columns: minmax(0, 44%) minmax(0, 56%);
+}
+#design-layout section {
+  padding: 23px 25px;
+  min-width: 0;
+}
+#design-form > label,
+#design-layout b {
+  display: block;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+#design-request {
+  margin-top: 13px;
+  font-size: 15px;
+  line-height: 1.75;
+  min-height: 110px;
+}
+#design-request:focus {
+  border-color: var(--blue);
+  outline: 3px solid var(--wash);
+}
+#design-layout small {
+  display: block;
+}
+#design-help:not(:empty) {
+  padding: 4px 0 6px;
+}
+.design-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin: 8px -6px 5px;
+}
+.design-examples button {
+  padding: 0 6px;
+  font-size: 13px;
+  height: 32px;
+}
+.design-examples .i {
+  width: 15px;
+}
+.design-mode {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+  border-block: 1px solid var(--line);
+  margin-top: 12px;
+  padding: 14px 0;
+}
+.design-mode select {
+  width: min(65%, 250px);
+  font-size: 13px;
+  padding: 6px;
+}
+#design-tools > summary {
+  padding: 16px 0;
+}
+#design-layout summary {
+  cursor: pointer;
+}
+#design-count {
+  float: right;
+  font: 500 13px/1.6 var(--mono);
+  color: var(--blue);
+}
+#design-explain {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+#design-list {
+  max-height: 240px;
+  overflow: auto;
+}
+#design-list p {
+  margin: 0 0 8px;
+}
+.design-tool {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.design-tool label {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.design-tool input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--blue);
+  flex-shrink: 0;
+}
+.design-tool input[type="text"] {
+  width: 31%;
+  font: 12px/1.4 var(--mono);
+  padding: 7px;
+}
+#design-result:empty {
+  display: none;
+}
+#design-result {
+  background: var(--canvas);
+  border-left: 1px solid var(--line);
+}
+.design-warn {
+  color: var(--text);
+  border-left: 2px solid #e7a429;
+  margin: 12px 0 0;
+  padding-left: 10px;
+  font-size: 13px;
+}
+.design-steps {
+  list-style: none;
+  padding: 0;
+  margin: 20px 0 4px;
+}
+.design-steps li {
+  position: relative;
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 0 0 11px;
+  overflow-wrap: anywhere;
+}
+.design-steps li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 26px;
+  bottom: 0;
+  left: 14px;
+  width: 1px;
+  background: var(--stroke);
+}
+.design-steps li > span {
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  background: var(--wash);
+  color: var(--blue);
+  border-radius: 50%;
+  flex-shrink: 0;
+  z-index: 1;
+}
+.design-steps .ds-approval > span {
+  background: #fff0d7;
+  color: #905002;
+}
+.design-steps .ds-branch > span,
+.design-steps .ds-json > span {
+  background: var(--mint);
+  color: var(--ok);
+}
+.design-steps li > div,
+.design-steps details {
+  min-width: 0;
+  flex: 1;
+  padding-top: 2px;
+}
+.design-steps summary {
+  list-style: none;
+  position: relative;
+  padding-right: 17px;
+}
+.design-steps summary::-webkit-details-marker {
+  display: none;
+}
+.design-steps summary::after {
+  content: "";
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  right: 5px;
+  top: 6px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.design-steps details[open] summary::after {
+  transform: rotate(225deg);
+}
+.design-steps strong {
+  font-size: 14px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.design-steps li small {
+  white-space: pre-line;
+}
+.design-method {
+  color: var(--blue);
+  font: 600 12px var(--mono);
+}
+#design-layout .design-vars {
+  display: block;
+  color: var(--ok);
+  font: 12px/1.55 var(--mono);
+}
+.design-steps pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.6 var(--mono);
+  padding: 9px 12px;
+  background: var(--sub);
+  margin: 6px 0 0;
+}
+.design-values {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.design-values label {
+  min-width: 0;
+  font-size: 13px;
+}
+.design-values label input,
+.design-values label textarea {
+  padding: 7px 9px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+@media (max-width: 760px) {
+  #design-layout.has-preview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #design-layout section {
+    padding: 18px;
+  }
+  #design-result {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  #dialog:has(#design-layout) .panelfoot {
+    padding: 9px 14px;
+    gap: 5px;
+  }
+  #design-status {
+    flex-basis: 100%;
+  }
+  #design-request {
+    font-size: 16px;
+  }
+  .design-values {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #dialog:has(#design-layout) .panelfoot button {
+    font-size: 13px;
+    padding: 0 8px;
+  }
+  #dialog:has(#design-layout) .panelfoot .i {
+    display: none;
+  }
+  .design-tool {
+    flex-wrap: wrap;
+  }
+}
+#design-layout details {
+  padding: 0;
+  border: 0;
+}
+#design-tools > summary::before {
+  content: "›";
+  display: inline-block;
+  margin-right: 8px;
+  color: var(--blue);
+  font-weight: 600;
+}
+#design-tools[open] > summary::before {
+  transform: rotate(90deg);
+}
+#design-layout .design-steps details {
+  padding: 2px 0 5px;
+}
+#design-layout .design-steps summary:hover strong {
+  color: var(--blue);
+}
+#design-layout .design-steps .ds-approval > div {
+  padding-bottom: 4px;
+}

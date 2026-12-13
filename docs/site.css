@@ -120,7 +120,7 @@ section {
   border-bottom: 1px solid var(--line);
 }
 .hero {
-  padding: clamp(54px, 7vw, 94px) 0;
+  padding: clamp(42px, 4vw, 60px) 0;
 }
 h1,
 h2,
@@ -139,7 +139,7 @@ h2 {
   text-wrap: balance;
 }
 h1 {
-  font-size: clamp(45px, 5vw, 70px);
+  font-size: clamp(42px, 4.9vw, 66px);
   margin: 20px 0 24px;
 }
 em {
@@ -150,7 +150,14 @@ p,
 dd {
   color: var(--muted);
 }
+@media (min-width: 941px) {
+  .intro {
+    align-self: start;
+    padding-top: clamp(42px, 6vw, 80px);
+  }
+}
 .intro p {
+  text-wrap: pretty;
   max-width: 470px;
   font-size: clamp(17px, 1.44vw, 20px);
   line-height: 1.62;
@@ -206,7 +213,8 @@ samp {
 .demo {
   position: relative;
   isolation: isolate;
-  padding: 12px 4% 0;
+  padding: 0 2%;
+  min-width: 0;
 }
 .demo:before {
   content: "";
@@ -218,36 +226,96 @@ samp {
 }
 .demo-header {
   justify-content: space-between;
-  padding: 0 0 18px;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.examples {
+  display: flex;
+  gap: clamp(10px, 2vw, 24px);
+  margin: 12px 0 16px;
   border-bottom: 1px solid var(--line);
 }
+.examples button {
+  font-size: 14px;
+  font-weight: 570;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+.examples button[aria-pressed="true"] {
+  color: var(--blue);
+  border-color: currentColor;
+}
+.examples button:hover {
+  background: transparent;
+}
+#request {
+  font-size: clamp(18px, 1.5vw, 22px);
+  line-height: 1.4;
+  text-wrap: pretty;
+  font-weight: 560;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+#workflow {
+  --size: 41px;
+  --gap: 14px;
+}
 .trace {
-  padding: 24px 0 6px;
+  padding: 24px 0 0;
   list-style: none;
 }
 .trace li {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  gap: 16px;
-  align-items: start;
   position: relative;
-  padding: 0 0 34px;
+  padding: 0 0 19px;
 }
 .trace li:not(:last-child):before {
   content: "";
   position: absolute;
-  left: 22px;
-  top: 44px;
+  left: calc(var(--size) / 2);
+  top: var(--size);
   bottom: 0;
   border-left: 2px solid var(--line);
 }
 .trace li:last-child {
-  padding-bottom: 14px;
-  grid-template-columns: auto 1fr;
+  padding-bottom: 0;
+}
+.trace summary {
+  display: grid;
+  grid-template-columns: var(--size) 1fr auto 18px;
+  align-items: center;
+  cursor: pointer;
+  gap: 1px var(--gap);
+  list-style: none;
+}
+.trace summary::-webkit-details-marker {
+  display: none;
+}
+.trace summary:after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  color: var(--muted);
+  border-right: 1.5px solid;
+  border-bottom: 1.5px solid;
+  grid-column: 4;
+  grid-row: 1;
+  transform: rotate(45deg);
+  margin-top: -3px;
+}
+.trace details[open] summary:after {
+  transform: rotate(225deg);
+  margin-top: 4px;
 }
 .trace svg {
-  height: 45px;
-  width: 45px;
+  grid-row: 1/4;
+  align-self: start;
+  height: var(--size);
+  width: var(--size);
   fill: none;
   stroke: currentColor;
   stroke-width: 1.7;
@@ -259,30 +327,60 @@ samp {
   background: var(--bg);
   color: var(--green);
 }
-.trace h3 {
-  font-size: 18px;
+.trace strong {
+  font-size: 17px;
   font-weight: 620;
-  letter-spacing: -0.025em;
-  line-height: 1.45;
+  letter-spacing: -0.02em;
+  line-height: 1.4;
+}
+.trace summary:hover strong,
+.trace summary:hover:after {
+  color: var(--blue);
+}
+.trace code,
+.trace .mapping {
+  grid-column: 2/-1;
+  font: 13px/1.5 var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 .trace code {
-  color: var(--muted);
+  color: var(--blue);
+}
+.trace pre {
+  margin: 10px 0 0 calc(var(--size) + var(--gap));
+  padding: 9px 14px;
+  color: var(--ink);
+  font: 13px/1.5 var(--mono);
+  background: var(--soft);
+  border-radius: 0;
+  border-left: 2px solid var(--blue);
 }
 samp {
   color: var(--green);
-  padding-top: 3px;
   font-weight: 600;
 }
 #review svg {
   background: var(--soft);
   color: var(--blue);
 }
-#review[data-state="approved"] svg {
+#review .mapping {
+  font-family: inherit;
+  font-size: 15px;
+}
+#review samp {
+  color: var(--blue);
+}
+#review[data-state="approved"] svg,
+#review[data-state="approved"] samp {
   color: var(--green);
 }
-#review p {
-  margin: 11px 0 18px;
-  font-size: 15px;
+#review[data-state="declined"] samp {
+  color: var(--muted);
+}
+.decision,
+#reset {
+  margin: 16px 0 0 calc(var(--size) + var(--gap));
 }
 #approve {
   margin-right: 6px;
@@ -290,10 +388,9 @@ samp {
 #outcome {
   font-size: 14px;
   border-top: 1px solid var(--line);
-  margin-top: 10px;
-  padding: 16px 0;
+  margin-top: 19px;
+  padding: 12px 0 0;
   color: var(--muted);
-  min-height: 70px;
 }
 h2 {
   font-size: clamp(38px, 4.1vw, 58px);
@@ -432,22 +529,32 @@ footer span {
   .mono {
     font-size: 11px;
   }
-  .trace li {
-    gap: 12px;
+  #workflow {
+    --size: 34px;
+    --gap: 9px;
   }
-  .trace h3 {
-    font-size: 16px;
+  .trace strong {
+    font-size: 15px;
   }
   .trace code,
+  .trace .mapping,
   samp {
     font-size: 12px;
   }
-  .trace li:not(:last-child) {
-    grid-template-columns: auto 1fr;
-    row-gap: 2px;
+  .trace svg {
+    padding: 7px;
   }
-  samp {
-    grid-column: 2;
+  .trace summary {
+    grid-template-columns: var(--size) 1fr auto 12px;
+  }
+  .examples {
+    justify-content: space-between;
+  }
+  .examples button {
+    font-size: 13px;
+  }
+  .decision button {
+    padding: 0 12px;
   }
   .demo:before {
     inset: 0;
@@ -455,14 +562,23 @@ footer span {
   .hero h1 {
     font-size: clamp(36px, 9.45vw, 47px);
   }
-  #outcome {
-    min-height: 84px;
-  }
   .install-options {
     gap: 3px;
   }
   footer span {
     width: 100%;
+  }
+}
+@media (max-width: 420px) {
+  .trace samp {
+    grid-column: 2/-1;
+    grid-row: 4;
+  }
+  .trace strong {
+    grid-column: 2/4;
+  }
+  .trace svg {
+    grid-row: 1/5;
   }
 }
 @media (prefers-reduced-motion: reduce) {

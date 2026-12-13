@@ -42,13 +42,23 @@ class Receiver(BaseHTTPRequestHandler):
 
 OPENAPI = (ROOT / "examples/parameters.yaml").read_text(encoding="utf-8")
 SWAGGER = {
-    "swagger": "2.0", "paths": {
+    "swagger": "2.0",
+    "definitions": {
+        "Reply": {"properties": {"data": {"type": "object", "properties": {
+            "status": {"type": "string", "example": "sample-only", "default": "private-default"},
+            "access_token": {"type": "string"},
+        }}}},
+    },
+    "paths": {
         "/stock/{warehouse}": {"get": {"operationId": "stockLookup", "parameters": [
             {"in": "path", "name": "warehouse", "type": "string", "required": True},
             {"in": "query", "name": "id", "type": "integer", "required": True},
             {"in": "query", "name": "labels", "type": "array", "collectionFormat": "multi",
              "items": {"type": "string"}},
-        ]}},
+        ], "responses": {
+            "200": {"description": "ok", "schema": {"$ref": "#/definitions/Reply"}},
+            "404": {"description": "missing", "schema": {"properties": {"error": {"type": "string"}}}},
+        }}},
     },
 }
 
@@ -63,16 +73,22 @@ def exercise(home, server):
             return op["registration"]
 
         patch, get = preview(OPENAPI), preview(json.dumps(SWAGGER))
+        assert get["output_fields"] == ["/data/status"]
+        assert all(private not in json.dumps(get) for private in ("sample-only", "private-default", "access_token"))
         assert not (server.reads or server.writes)
         patch["result_pointer"] = "/data/id"
         get["result_pointer"] = "/data/status"
         # Manual and imported tools use the same schema checks.
         app.request("tools", dict(patch, input_field="x"), status=400)
+        for fields in (["status"], ["/bad~escape"], ["/data/token"], ["/a", "/a"], [f"/k{i}" for i in range(65)]):
+            app.request("tools", dict(get, output_fields=fields), status=400)
         app.request("tools/import", {"tools": [get, dict(patch, url=endpoint + "/wrong")]}, status=400)
         assert not app.request("tools")
         write, read = app.request("tools/import", {"tools": [patch, get]})
         assert json.loads(write["input_example"])["body"]["items"][0]["qty"] == 1
         assert read["request_schema"] == get["request_schema"]
+        assert read["output_fields"] == get["output_fields"]
+        assert not (server.reads or server.writes)
         get_node = dict(kind="tool", method="GET", tool_id=read["id"])
         lookup = create(app, get_node)
         flat = dict(id=12, warehouse="东区?x#2", labels=["a&b", "c"])
@@ -114,6 +130,9 @@ def exercise(home, server):
         payload["body"]["items"][0]["status"] = "new"
         assert json.loads(body) == payload["body"]
     with studio(home) as app:
+        persisted = next(t for t in app.request("tools") if t["id"] == read["id"])
+        assert persisted["output_fields"] == [persisted["result_pointer"]] == ["/data/status"]
+        print("PASS: static output pointers survive import, selection and restart")
         saved = app.request(f"runs/{rid}")["approval"]
         assert saved["preview"] == preview_text and saved["tool"]["request_schema"] == patch["request_schema"]
         result = app.request(decision(rid), {"approve": True})
@@ -128,6 +147,13 @@ def exercise(home, server):
 
 def exercise_example():
     with TemporaryDirectory(prefix="forgemind-parameters-demo-") as home, practice() as url, studio(home) as app:
+        business = (ROOT / "examples/business-openapi.yaml").read_text(encoding="utf-8")
+        preview = app.request("openapi/preview", {"spec": business, "base_url": url})
+        assert {op["path"]: op["registration"]["output_fields"] for op in preview["operations"]} == {
+            "/orders": ["/data/found", "/data/sku", "/data/status"],
+            "/inventory/{sku}": ["/available", "/sku"],
+            "/tickets": ["/data/id"],
+        }
         ops = app.request("openapi/preview", {"spec": OPENAPI, "base_url": url})["operations"]
         tools = app.request("tools/import", {"tools": [op["registration"] for op in ops]})
         nodes = {t["method"]: dict(kind="tool", method=t["method"], tool_id=t["id"]) for t in tools}

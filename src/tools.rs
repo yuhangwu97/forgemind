@@ -18,6 +18,8 @@ const MAX_RESPONSE: usize = 256 * 1024;
 const MAX_TEMPLATE: usize = 16 * 1024;
 const MAX_RENDERED: usize = 64 * 1024;
 const INPUT: &str = "{{input}}";
+pub(crate) const MAX_OUTPUTS: usize = 64;
+pub(crate) const OUTPUT_BYTES: usize = 8 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tool {
@@ -38,6 +40,9 @@ pub struct Tool {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_example: Option<String>,
     pub result_pointer: String,
+    /// Absolute JSON Pointers into the original response, before result_pointer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_fields: Vec<String>,
     pub requires_token: bool,
     pub has_token: bool,
 }
@@ -72,6 +77,8 @@ pub struct Registration {
     mcp_tool: String,
     #[serde(default)]
     result_pointer: Option<String>,
+    #[serde(default)]
+    output_fields: Vec<String>,
     request_schema: Option<Value>,
     #[serde(default)]
     requires_token: bool,
@@ -100,6 +107,7 @@ pub fn init(db: &Connection) -> Result<()> {
         ("path_param", "INTEGER NOT NULL DEFAULT 0"),
         ("mcp_tool", "TEXT NOT NULL DEFAULT ''"),
         ("request_schema", "TEXT NOT NULL DEFAULT ''"),
+        ("output_fields", "TEXT NOT NULL DEFAULT '[]'"),
     ] {
         if !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('http_tools') WHERE name=?)",
@@ -115,7 +123,7 @@ pub fn init(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-const SELECT: &str = "SELECT id,name,description,url,method,input_field,result_pointer,requires_token,body_template,path_param,mcp_tool,request_schema FROM http_tools";
+const SELECT: &str = "SELECT id,name,description,url,method,input_field,result_pointer,requires_token,body_template,path_param,mcp_tool,request_schema,output_fields FROM http_tools";
 
 fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tool> {
     let encoded: String = row.get(11)?;
@@ -127,6 +135,9 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tool> {
         })?)
     };
     let input_example = request_schema.as_ref().map(parameters::example);
+    let output_fields = serde_json::from_str(&row.get::<_, String>(12)?).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(12, rusqlite::types::Type::Text, Box::new(e))
+    })?;
     Ok(Tool {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -141,6 +152,7 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tool> {
         mcp_tool: row.get(10)?,
         request_schema,
         input_example,
+        output_fields,
         has_token: false,
     })
 }
@@ -151,15 +163,15 @@ pub fn lookup(db: &Connection, id: &str) -> Result<Tool> {
         .ok_or_else(|| anyhow!("工具不存在或已移除，请重新选择"))
 }
 
+pub fn catalog(db: &Connection) -> Result<Vec<Tool>> {
+    let mut stmt = db.prepare(&format!("{SELECT} ORDER BY rowid DESC"))?;
+    let rows = stmt.query_map([], read)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 pub async fn list(State(app): State<App>) -> Reply {
     let keys = app.tool_keys.read().await;
-    let mut tools = app
-        .db(|db| {
-            let mut stmt = db.prepare(&format!("{SELECT} ORDER BY rowid DESC"))?;
-            let rows = stmt.query_map([], read)?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-        })
-        .await?;
+    let mut tools = app.db(|db| catalog(db)).await?;
     for tool in &mut tools {
         tool.has_token = keys.contains_key(&tool.id);
     }
@@ -376,6 +388,15 @@ fn path_input(input: &str) -> Result<String> {
     Ok(encoded)
 }
 
+fn valid_pointer(pointer: &str) -> bool {
+    pointer.len() <= 512
+        && pointer.starts_with('/')
+        && pointer
+            .split('~')
+            .skip(1)
+            .all(|s| s.starts_with(['0', '1']))
+}
+
 pub(crate) fn validate(reg: &Registration) -> Result<String> {
     let name = reg.name.trim();
     let field = reg.input_field.trim();
@@ -429,24 +450,35 @@ pub(crate) fn validate(reg: &Registration) -> Result<String> {
     }
     let pointer = reg.result_pointer.as_deref().unwrap_or_default();
     ensure!(
-        pointer.len() <= 512
-            && (pointer.is_empty() || pointer.starts_with('/'))
-            && pointer
-                .split('~')
-                .skip(1)
-                .all(|s| s.starts_with(['0', '1'])),
+        pointer.is_empty() || valid_pointer(pointer),
         "结果路径必须为空或有效的 JSON Pointer，例如 /data/0/name"
     );
+    ensure!(
+        reg.output_fields.len() <= MAX_OUTPUTS
+            && reg.output_fields.iter().map(String::len).sum::<usize>() <= OUTPUT_BYTES,
+        "输出字段最多 64 个，合计不超过 8 KiB"
+    );
+    let mut seen = std::collections::HashSet::new();
+    for field in &reg.output_fields {
+        ensure!(
+            valid_pointer(field) && seen.insert(field),
+            "输出字段必须为不重复的 JSON Pointer"
+        );
+        for key in field.split('/').skip(1) {
+            parameters::field_name(&key.replace("~1", "/").replace("~0", "~"))?;
+        }
+    }
     Ok(url)
 }
 
-fn register(db: &Connection, reg: Registration) -> Result<Tool> {
+pub(crate) fn register(db: &Connection, reg: Registration) -> Result<Tool> {
     let url = validate(&reg)?;
     let id: String = db.query_row(
-        "INSERT INTO http_tools(name,description,url,method,input_field,result_pointer,requires_token,body_template,path_param,mcp_tool,request_schema)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+        "INSERT INTO http_tools(name,description,url,method,input_field,result_pointer,requires_token,body_template,path_param,mcp_tool,request_schema,output_fields)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
         params![reg.name.trim(),reg.description.trim(),url,reg.method,reg.input_field.trim(),
-            reg.result_pointer.unwrap_or_default(),reg.requires_token,reg.body_template,reg.path_param,reg.mcp_tool,reg.request_schema.map(|s|s.to_string()).unwrap_or_default()],
+            reg.result_pointer.unwrap_or_default(),reg.requires_token,reg.body_template,reg.path_param,reg.mcp_tool,reg.request_schema.map(|s|s.to_string()).unwrap_or_default(),
+            serde_json::to_string(&reg.output_fields)?],
         |row|row.get(0),
     )?;
     lookup(db, &id)
@@ -483,6 +515,9 @@ pub async fn create(State(app): State<App>, Json(mut reg): Json<Registration>) -
     validate_token(&token)?;
     if !reg.requires_token && !token.is_empty() {
         return Err(anyhow!("请先启用 Bearer 鉴权").into());
+    }
+    if !token.is_empty() && reg.output_fields.iter().any(|f| f.contains(&token)) {
+        return Err(anyhow!("请勿在输出字段中填写令牌").into());
     }
     if !token.is_empty()
         && reg
@@ -798,6 +833,9 @@ pub async fn invoke(
     run_id: Option<i64>,
 ) -> Result<String> {
     let (tool, token) = resolved(app, id, method).await?;
+    if let Some(result) = crate::practice::invoke(&tool, input, run_id) {
+        return result;
+    }
     send(&tool, input, run_id, token.as_deref()).await
 }
 
@@ -824,6 +862,7 @@ mod tests {
             mcp_tool: String::new(),
             request_schema: None,
             result_pointer: None,
+            output_fields: vec![],
             requires_token: false,
             token: None,
         }
@@ -843,11 +882,13 @@ mod tests {
         let tool = lookup(&db, "legacy")?;
         assert!(tool.body_template.is_empty() && !tool.path_param && tool.mcp_tool.is_empty());
         assert!(tool.request_schema.is_none() && tool.input_example.is_none());
+        assert!(tool.output_fields.is_empty());
         let mut value = json!(tool);
         for key in ["body_template", "path_param", "mcp_tool"] {
             value.as_object_mut().unwrap().remove(key);
         }
         let old: Tool = serde_json::from_value(value)?;
+        assert!(old.output_fields.is_empty());
         assert_eq!(preview(&tool, "test")?, preview(&old, "test")?);
         assert_eq!(prepare(&tool, "test")?.body.unwrap(), r#"{"title":"test"}"#);
         Ok(())
@@ -1095,8 +1136,16 @@ mod tests {
         let make = || Registration {
             requires_token: true,
             token: Some("private-example".into()),
+            output_fields: vec!["/data/a~0~1b".into()],
             ..registration("http://127.0.0.1:3333/query", "GET")
         };
+        let mut unsafe_fields = make();
+        unsafe_fields.output_fields.push("/private-example".into());
+        assert!(
+            create(State(app.clone()), Json(unsafe_fields))
+                .await
+                .is_err()
+        );
         let mut unsafe_template = make();
         unsafe_template.body_template =
             r#"{"value":"private-\u0065xample","text":"{{input}}"}"#.into();
@@ -1115,6 +1164,10 @@ mod tests {
         assert_eq!(reply["has_token"], true);
         assert!(!reply.to_string().contains("private-example"));
         assert!(!lookup(&db, id)?.has_token);
+        let tools = catalog(&db)?;
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].output_fields, ["/data/a~0~1b"]);
+        assert!(!tools[0].has_token && !json!(tools).to_string().contains("private-example"));
         assert!(resolve(&app, id, "POST").await.is_err());
         let clear = set_token(
             State(app.clone()),

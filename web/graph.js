@@ -3,10 +3,12 @@ window.GraphCanvas = (() => {
   const ops = {
     contains: "当前文本包含",
     equals: "当前文本等于",
+    less_than: window.fmLang === "en" ? "Number less than" : "数值小于",
+    greater_than: window.fmLang === "en" ? "Number greater than" : "数值大于",
     has_hits: "检索有结果",
     not_empty: "当前文本非空",
   };
-  const compares = (op) => op === "contains" || op === "equals";
+  const compares = (op) => ["contains", "equals", "less_than", "greater_than"].includes(op);
   const allNodes = (flow) => [
     { id: "input", kind: "input", start: flow.graph.start },
     ...flow.graph.nodes,

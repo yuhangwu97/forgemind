@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta
       name="description"
-      content="Connect OpenAPI, MCP and documents in a self-hosted Rust workflow editor. Review the exact request before a tool writes to a business system."
+      content="Describe a task in one sentence. ForgeMind Studio builds an editable AI workflow from your registered APIs and MCP tools, with field mappings and human approval."
     />
     <meta name="theme-color" content="#fafbf9" />
-    <title>ForgeMind Studio — AI workflows for your own APIs</title>
+    <title>ForgeMind Studio — Generate AI workflows from one sentence</title>
     <link rel="stylesheet" href="./site.css" />
     <script defer src="./site.js"></script>
   </head>
@@ -39,88 +39,98 @@
         <div class="intro">
           <a
             class="version mono"
-            href="https://github.com/yuhangwu97/forgemind/releases/tag/v0.6.0"
-            ><i></i> V0.6.0 &nbsp; / &nbsp; RELEASE NOTES ↗</a
+            href="https://github.com/yuhangwu97/forgemind/releases/tag/v0.7.0"
+            ><i></i> V0.7.0 &nbsp; / &nbsp; RELEASE NOTES ↗</a
           >
-          <h1>Build AI workflows<br />around <em>your APIs.</em></h1>
+          <h1>
+            Turn one sentence<br />
+            <em>into a workflow.</em>
+          </h1>
           <p>
-            Connect documents, OpenAPI endpoints and MCP tools in a visual
-            editor. Let agents look up records and ask a person to approve
-            changes.
+            ForgeMind Studio uses AI to select your APIs and MCP tools, map
+            their fields and add an approval step before writing data.
           </p>
           <div class="actions">
             <a class="cta" href="#install"
               >Get started <span aria-hidden="true">→</span></a
             >
-            <a href="https://github.com/yuhangwu97/forgemind/tree/main/examples"
-              >Browse examples ↗</a
+            <a href="http://127.0.0.1:18788/#designer"
+              >Open local Studio <span aria-hidden="true">↗</span></a
             >
           </div>
         </div>
-        <div class="demo" aria-label="Interactive workflow example">
-          <div class="demo-header mono">
-            <span>01 &nbsp; / &nbsp; ORDER SUPPORT</span><span>LOCAL DEMO</span>
+        <div class="demo" role="region" aria-label="Offline workflow examples">
+          <div class="demo-header">
+            <span class="mono">01 &nbsp; / &nbsp; OFFLINE DEMO</span>
+            <span>Preset examples. No AI calls or data sent.</span>
           </div>
-          <ol class="trace">
-            <li>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 4h16v13H9l-5 4zM8 9h8M8 12h4" />
-              </svg>
-              <div>
-                <h3>Look up order</h3>
-                <code>GET /orders?q=FM1024</code>
+          <noscript
+            >Enable JavaScript to explore these offline examples.</noscript
+          >
+          <div id="preview" hidden>
+            <div
+              class="examples"
+              role="group"
+              aria-label="Choose a sample request"
+            >
+              <button
+                type="button"
+                data-example="order"
+                aria-pressed="true"
+                aria-controls="workflow"
+              >
+                Order support
+              </button>
+              <button
+                type="button"
+                data-example="sales"
+                aria-pressed="false"
+                aria-controls="workflow"
+              >
+                Sales intake
+              </button>
+              <button
+                type="button"
+                data-example="stock"
+                aria-pressed="false"
+                aria-controls="workflow"
+              >
+                Stock report
+              </button>
+            </div>
+            <div id="workflow" role="group" aria-labelledby="request">
+              <h2 id="request" aria-live="polite"></h2>
+              <ol
+                class="trace"
+                id="trace"
+                aria-label="Selected tools and field mappings"
+              ></ol>
+              <div class="decision">
+                <button type="button" id="approve">Approve</button>
+                <button type="button" id="decline">Decline</button>
               </div>
-              <samp>SKU-7</samp>
-            </li>
-            <li>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7 5l10 5"
-                />
-              </svg>
-              <div>
-                <h3>Check inventory</h3>
-                <code>GET /inventory/SKU-7</code>
-              </div>
-              <samp>12 in stock</samp>
-            </li>
-            <li id="review">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8 11l3 3 5-5" />
-              </svg>
-              <div>
-                <h3>Review support ticket</h3>
-                <code>POST /tickets</code>
-                <p>“Reserve a replacement for order FM1024.”</p>
-                <div class="decision">
-                  <button type="button" id="approve">Approve</button>
-                  <button type="button" id="decline">Decline</button>
-                </div>
-                <button type="button" id="reset" hidden>Run again ↻</button>
-              </div>
-            </li>
-          </ol>
-          <div id="outcome" role="status">
-            Choose an action to simulate a decision. No data is sent.
+              <button type="button" id="reset" hidden>Run again ↻</button>
+              <div id="outcome" role="status" aria-live="polite"></div>
+            </div>
           </div>
         </div>
       </section>
       <section id="features">
         <div class="caption mono">02 &nbsp; / &nbsp; HOW IT WORKS</div>
         <div class="details">
-          <h2>From a request<br />to a reviewed result.</h2>
+          <h2>See what happens<br />before you run it.</h2>
           <dl>
-            <dt>Connect your services</dt>
+            <dt>Register your tools</dt>
             <dd>
               Import OpenAPI or Swagger, map nested JSON and discover remote MCP
               tools. Try the included order and inventory service with sample
               data.
             </dd>
-            <dt>Give the agent context</dt>
+            <dt>Inspect the draft</dt>
             <dd>
-              Search your documents, inspect citations and continue a
-              conversation. Limit the agent to approved read tools and set a
-              call budget.
+              Describe the input and the result you want. Check each tool,
+              adjust its input fields and follow the connections on the canvas.
+              Generating a draft never runs the selected tools.
             </dd>
             <dt>Control what changes</dt>
             <dd>
@@ -137,8 +147,11 @@
           <div>
             <h2>Run it locally.</h2>
             <p>
-              Rust with SQLite and an embedded web interface. Try the customer
-              data template without a model or API key.
+              ForgeMind runs on Rust and SQLite with a built-in web editor.
+              Start with a
+              <a href="http://127.0.0.1:18788/#templates">template</a>
+              without a model or API key, or connect a model to draft your own
+              workflow.
             </p>
           </div>
           <div>
@@ -160,9 +173,13 @@ docker compose up -d --build</code></pre>
               <code>docker compose exec studio cat /data/admin.token</code>.
             </p>
             <p>
-              Open
-              <a href="http://127.0.0.1:18788/#templates">127.0.0.1:18788</a>.
-              Select English in the sidebar, then open Templates.
+              Open <a href="http://127.0.0.1:18788/">Studio</a> and select
+              English in the sidebar. Configure a model, register your tools or
+              <a
+                href="https://github.com/yuhangwu97/forgemind/tree/main/examples"
+                >import the sample APIs</a
+              >, then
+              <a href="http://127.0.0.1:18788/#designer">describe your task</a>.
             </p>
           </div>
         </div>

@@ -560,7 +560,7 @@ impl Run {
                     value,
                     otherwise,
                 } => {
-                    let yes = op.matches(&frame.text, !self.hits.is_empty(), value.as_deref());
+                    let yes = op.matches(&frame.text, !self.hits.is_empty(), value.as_deref())?;
                     if !yes {
                         current = otherwise
                     }

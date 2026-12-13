@@ -1,6 +1,8 @@
 "use strict";
 document.getElementById("startup")?.remove();
 const icons = {
+  spark:
+    '<path fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.8" d="m10 3 1.6 5.2a4 4 0 0 0 2.4 2.5l5 1.8-5 1.8a4 4 0 0 0-2.4 2.5L10 22l-1.6-5.2A4 4 0 0 0 6 14.3l-5-1.8 5-1.8a4 4 0 0 0 2.4-2.5ZM19 2v6m-3-3h6"/>',
   bot: '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2m16 0h2m-7-1v2m-6-2v2"/></g>',
   workflow:
     '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></g>',
@@ -149,12 +151,43 @@ function fit() {
     y2 = Math.max(...ys) + 105;
   scale =
     Math.max(
-      0.23,
+      0.08,
       Math.min(1.11, (w - 42) / (x2 - x1), (h - 147) / (y2 - y1)),
     ) * z;
   $("graph").style.transform =
     `translate(${(w - (x1 + x2) * scale) / 2 + dx}px,${(h - (y1 + y2) * scale) / 2 + dy}px) scale(${scale})`;
-  $("zoom").textContent = Math.round(z * 100) + "%";
+  $("zoom").textContent = Math.round(scale * 100) + "%";
+}
+function focusStart() {
+  const canvas = $("canvas");
+  if (!canvas || scale >= 0.7 || !pos.length) return;
+  z = 0.92 / scale;
+  fit();
+  const box = q("#graph .node").getBoundingClientRect(),
+    area = canvas.getBoundingClientRect();
+  dx += area.left + (area.width - box.width) / 2 - box.left;
+  dy += area.top + 84 - box.top;
+  fit();
+}
+document.addEventListener(
+  "wheel",
+  (e) => {
+    if (!e.target.closest("#canvas") || e.ctrlKey || e.metaKey || drag) return;
+    e.preventDefault();
+    const distance = e.deltaMode === 1 ? 16 : 1;
+    dx -= distance * e.deltaX;
+    dy -= distance * e.deltaY;
+    fit();
+  },
+  { passive: false },
+);
+function zoomGraph(direction) {
+  const next = Math.min(2.8, Math.max(0.08, scale + direction * 0.12));
+  const ratio = next / scale;
+  dx *= ratio;
+  dy *= ratio;
+  z *= ratio;
+  fit();
 }
 let undoStack = [],
   redoStack = [],
@@ -468,7 +501,7 @@ function drawGraph() {
 function board() {
   $("surface").innerHTML =
     `<div class="toolbar"><div class="tool">${btn("画布", "workflow", "graph", mode === "graph" ? "chosen" : "")}${btn("YAML", "code-xml", "yaml", mode === "yaml" ? "chosen" : "")}</div>
- ${mode === "graph" ? `<div class="tool desktop">${ib("undo-2", "undo", "撤销移动")}${ib("redo-2", "redo", "重做移动")}</div>` : ""}<span class="grow"></span><div class="tool">${btn("模板", "layers", "templates")}${btn("编排", "settings-2", "config")}${f.graph && mode === "graph" ? `<button id="saveGraph" data-do="save" class="primary" ${dirty ? "" : "hidden"}>保存</button>` : ""}</div></div>` +
+ ${mode === "graph" ? `<div class="tool desktop">${ib("undo-2", "undo", "撤销移动")}${ib("redo-2", "redo", "重做移动")}</div>` : ""}<span class="grow"></span><div class="tool">${btn(ui("AI 生成", "AI design"), "spark", "designer", "design-cta")}${btn("模板", "layers", "templates")}${btn("编排", "settings-2", "config")}${f.graph && mode === "graph" ? `<button id="saveGraph" data-do="save" class="primary" ${dirty ? "" : "hidden"}>保存</button>` : ""}</div></div>` +
     (mode === "graph"
       ? `<div class="canvas" id="canvas"><div id="graph"></div></div><div class="toolbar low"><div class="tool">${ib("minus", "minus", "缩小")}<button id="zoom" data-do="reset" title="恢复缩放">100%</button>${ib("plus", "plus", "放大")}<div class="sep"></div>${ib("maximize", "fit", "居中显示")}${ib("layout-dashboard", "align", "自动布局")}</div><span class="grow"></span><button class="tool" id="mini" data-do="fit" aria-label="居中显示画布"></button></div>`
       : `<div class="yaml"><small>retrieval 可选 keyword、semantic、hybrid。document_ids 填写本机文档 ID 列表，[] 表示全部文档。保留这两个字段可避免误改范围。</small><textarea aria-label="工作流配置" id="code" spellcheck="false">${esc(entry.yaml)}</textarea><div class="spread">${btn("下载 YAML", "code-xml", "download", "border")}${btn("保存版本", "check", "saveYaml", "primary")}</div></div>`);
@@ -728,6 +761,16 @@ function toolNotice(flow) {
     );
   const review = flowUses(flow, "approval");
   if (!bound.length && !review) return "";
+  if (
+    bound.length &&
+    bound.every((n) =>
+      registeredTool(n.tool_id)?.url.startsWith(
+        "https://practice.forgemind.invalid/",
+      ),
+    )
+  ) {
+    return `<div class="tool-notice"><b>${ui("本地练习", "Local practice")}</b><p>${ui("订单、库存和工单均为模拟数据。审批通过后也不会向外部系统写入。", "Simulated orders, inventory and tickets. Approval will not write to external systems.")}</p>${bound.some((n) => registeredTool(n.tool_id).input_field === "order") ? `<small>${ui("FM2048 库存为 2，FM1024 库存为 12。", "FM2048 has 2 units. FM1024 has 12.")}</small>` : ""}</div>`;
+  }
   return `<div class="tool-notice"><b>${bound.length ? "运行会调用实际业务接口" : "此流程含人工审批"}</b>${bound
     .map((n) => {
       const t = registeredTool(n.tool_id);
@@ -1371,6 +1414,7 @@ async function action(a) {
     pages();
     showSide("");
   }
+  if (await designerAction(a)) return;
   if (await workspaceAction(a)) return;
   if (await automationAction(a)) return;
   if (await toolAction(a)) {
@@ -1568,8 +1612,7 @@ async function action(a) {
       break;
     case "plus":
     case "minus":
-      z = Math.max(0.45, Math.min(2.8, z + (key === "plus" ? 0.15 : -0.15)));
-      fit();
+      zoomGraph(key === "plus" ? 1 : -1);
       break;
     case "fit":
     case "reset":
@@ -1796,7 +1839,10 @@ async function action(a) {
 }
 let pending = false;
 async function dispatch(a) {
-  if (pending) return;
+  if (pending) {
+    if (a === "close" && $("design-request")) $("dialog").close();
+    return;
+  }
   pending = true;
   try {
     await action(a);
@@ -1944,6 +1990,7 @@ async function updateQueue() {
 }
 function openTemplatesLink() {
   const target = {
+    "#designer": "designer",
     "#templates": "templates",
     "#tools": "nav:6",
     "#automations": "nav:8",
