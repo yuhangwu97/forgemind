@@ -9,8 +9,10 @@ use serde_json::{Value, json};
 
 mod designer;
 mod edit;
+mod structure;
 pub use designer::design;
 pub use edit::{Edit, edit};
+pub use structure::structure;
 
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 

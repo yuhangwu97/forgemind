@@ -163,59 +163,99 @@ impl Surface {
         );
         Ok(flow)
     }
+}
 
-    // Calculate the diff from two validated definitions, not from the model's
-    // prose or even the individual edits. Reverted changes disappear.
-    pub fn diff(&self, base: &Flow, next: &Flow) -> Vec<Value> {
-        let mut diff = vec![];
-        let mut add = |op: &str, node: &str, field: &str, a: Value, b: Value| {
-            if a != b {
-                diff.push(json!({"op":op,"node_id":node,"field":field,"before":a,"after":b}));
-            }
-        };
-        add("rename", "", "name", json!(base.name), json!(next.name));
-        add("top_k", "", "top_k", json!(base.top_k), json!(next.top_k));
-        add(
-            "temperature",
-            "",
-            "temperature",
-            json!(base.temperature),
-            json!(next.temperature),
-        );
-        if let (Some(g), Some(h)) = (&base.graph, &next.graph) {
-            for b in &self.branches {
-                if let (
-                    Action::Branch { op, value, .. },
-                    Action::Branch {
-                        op: new_op,
-                        value: new_value,
-                        ..
-                    },
-                ) = (&g.nodes[b.index].action, &h.nodes[b.index].action)
-                {
-                    add("compare", &b.id, &b.field, json!(op), json!(new_op));
-                    add("threshold", &b.id, &b.field, json!(value), json!(new_value));
-                }
-            }
-            if let Some(i) = self.approval
-                && let (
-                    Action::Approval { notify, prompt },
-                    Action::Approval {
-                        notify: to,
-                        prompt: updated,
-                    },
-                ) = (&g.nodes[i].action, &h.nodes[i].action)
-            {
-                add(
-                    "review",
-                    &g.nodes[i].id,
-                    "prompt",
-                    json!(prompt),
-                    json!(updated),
-                );
-                add("notify", &g.nodes[i].id, "notify", json!(notify), json!(to));
-            }
+// The endpoints, node order and branch aliases can all change between turns.
+// Compare persistent IDs, never positions, and report the net changes only.
+pub(super) fn diff(base: &Flow, next: &Flow) -> Vec<Value> {
+    let mut diff = vec![];
+    let mut add = |op: &str, node: &str, field: &str, a: Value, b: Value| {
+        if a != b {
+            diff.push(json!({"op":op,"node_id":node,"field":field,"before":a,"after":b}));
         }
-        diff
+    };
+    add("rename", "", "name", json!(base.name), json!(next.name));
+    add("top_k", "", "top_k", json!(base.top_k), json!(next.top_k));
+    add(
+        "temperature",
+        "",
+        "temperature",
+        json!(base.temperature),
+        json!(next.temperature),
+    );
+    let Some(after) = &next.graph else {
+        return diff;
+    };
+    let Ok(before) = super::topology::graph_of(base) else {
+        return diff;
+    };
+    add(
+        "rewire",
+        "input",
+        "next",
+        json!(before.start),
+        json!(after.start),
+    );
+    for n in &before.nodes {
+        let id = &n.id;
+        let Some(m) = after.nodes.iter().find(|a| a.id == *id) else {
+            add("delete_node", id, n.action.step(), json!(n), Value::Null);
+            continue;
+        };
+        match (&n.action, &m.action) {
+            (
+                Action::Branch {
+                    op,
+                    value,
+                    otherwise,
+                },
+                Action::Branch {
+                    op: new_op,
+                    value: new_value,
+                    otherwise: no,
+                },
+            ) => {
+                if numeric(op) && numeric(new_op) {
+                    let field = variable(&before, n);
+                    add("compare", id, &field, json!(op), json!(new_op));
+                    add("threshold", id, &field, json!(value), json!(new_value));
+                } else {
+                    add(
+                        "condition",
+                        id,
+                        "condition",
+                        json!({"op":op,"value":value}),
+                        json!({"op":new_op,"value":new_value}),
+                    );
+                }
+                add("rewire", id, "otherwise", json!(otherwise), json!(no));
+            }
+            (
+                Action::Approval { notify, prompt },
+                Action::Approval {
+                    notify: to,
+                    prompt: updated,
+                },
+            ) => {
+                add("review", id, "prompt", json!(prompt), json!(updated));
+                add("notify", id, "notify", json!(notify), json!(to));
+            }
+            (Action::Map { fields: a }, Action::Map { fields: b }) => {
+                add("mapping", id, "fields", json!(a), json!(b))
+            }
+            _ if json!(n.action) != json!(m.action) => {
+                add("delete_node", id, n.action.step(), json!(n), Value::Null);
+                add("add_node", id, m.action.step(), Value::Null, json!(m));
+                continue;
+            }
+            _ => (),
+        }
+        add("rewire", id, "next", json!(n.next), json!(m.next));
     }
+    for m in &after.nodes {
+        if !before.nodes.iter().any(|n| n.id == m.id) {
+            add("add_node", &m.id, m.action.step(), Value::Null, json!(m));
+        }
+    }
+    diff
 }

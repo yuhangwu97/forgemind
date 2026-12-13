@@ -18,7 +18,7 @@ fn make(op: &str, target: &str, value: &str) -> Edit {
     }
 }
 
-fn number(text: &str) -> Result<Option<&str>> {
+pub(super) fn number(text: &str) -> Result<Option<&str>> {
     let mut numbers = vec![];
     for (start, _) in text.match_indices(|c: char| c.is_ascii_digit()) {
         if text[..start].ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_')) {

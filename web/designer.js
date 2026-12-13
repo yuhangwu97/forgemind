@@ -8,6 +8,7 @@ const designerAction = (() => {
       "输入订单号，查订单，再按商品编号查库存。库存低于 5 时，经人工审批创建客服工单，否则返回库存。",
       "Look up the order, then check stock using its SKU. If stock is below 5, create a support ticket after human approval. Otherwise return the stock level.",
     ),
+    starter: ui("输入订单号，查询订单。", "Look up an order by order number."),
     search: ui(
       "检索知识库，提炼与问题相关的资料并总结答案，交给人工审核。",
       "Search the knowledge base, summarize the answer and request human review.",
@@ -99,6 +100,7 @@ const designerAction = (() => {
         <label for="design-request">${ui("你想自动完成什么？", "What should this workflow do?")}</label>
         <textarea id="design-request" rows="4" maxlength="1000" placeholder="${esc(ui("例如，查询订单后按商品编号查库存，库存低于 5 时经审批创建工单。", "Example: Find an order, check stock by SKU, and request approval to create a ticket if stock is below 5."))}"></textarea>
         <div class="design-examples">
+          ${practice ? btn(ui("试用对话修改", "Try AI editing"), "spark", "design-starter", "blue") : ""}
           ${practice ? btn(ui("试用订单流程", "Try order flow"), "play", "design-practice", "blue") : ""}
           ${btn(ui("知识库问答", "Knowledge base"), "book-open", "design-search", "blue")}
           ${tools.length ? btn(ui("查订单与库存", "Stock lookup"), "search", "design-stock", "blue") : ""}
@@ -289,7 +291,7 @@ const designerAction = (() => {
     q('[data-do="design-save"]').hidden = false;
     $("design-result").scrollIntoView({ block: "nearest" });
   }
-  async function design() {
+  async function design(starter = false) {
     const form = $("design-form"),
       ids = selected();
     const requirement = $("design-request").value.trim();
@@ -320,7 +322,13 @@ const designerAction = (() => {
         tool_ids: ids,
         pointers,
       });
-      if ($("dialog").open && form.isConnected) render(result);
+      if ($("dialog").open && form.isConnected) {
+        if (starter) result.sample = "FM4096";
+        render({ ...result, starter });
+        q('[data-do="design-save"]').textContent = starter
+          ? ui("保存草稿并开始对话", "Save draft & start editing")
+          : ui("保存草稿并打开画布", "Save draft & edit");
+      }
     } catch (error) {
       if (form.isConnected && $("dialog").open) {
         if (
@@ -348,6 +356,7 @@ const designerAction = (() => {
   }
   async function save() {
     if (!preview) return;
+    const starter = preview.starter;
     const flow = structuredClone(preview.flow),
       sample = $("design-sample").value.trim();
     flow.name = $("design-name").value.trim();
@@ -372,6 +381,10 @@ const designerAction = (() => {
     await refresh(saved.id);
     await navigate(1);
     focusStart();
+    if (starter) {
+      await workflowEdits.action("edit-flow");
+      return;
+    }
     if (innerWidth <= 880) showSide("chat");
     notify(
       ui(
@@ -387,13 +400,30 @@ const designerAction = (() => {
       await open();
       showStatus();
     }
-    if (action === "design-practice") {
+    if (action === "design-practice" || action === "design-starter") {
       const items =
         state.me.role === "admin"
           ? await api("/designer/practice", "POST", {})
           : tools.filter(demo);
       tools = await api("/tools");
-      if ($("design-request")) setExample("practice", items);
+      if (!$("design-request")) return true;
+      if (action === "design-starter") {
+        const start = items.find((t) => t.input_field === "order" && demo(t));
+        if (!start)
+          throw Error(
+            ui(
+              "请管理员安装练习工具。",
+              "Ask an administrator to add the practice tools.",
+            ),
+          );
+        $("design-mode").value = "local";
+        setExample("starter", [start]);
+        $("design-help").textContent = ui(
+          "先用本地规则预览订单查询。保存后，在对话里添加库存查询和低库存审批。",
+          "Preview a local order lookup. Save it, then add a stock check and approval in conversation.",
+        );
+        await design(true);
+      } else setExample("practice", items);
     }
     if (action === "design-search") setExample("search", []);
     if (action === "design-stock")

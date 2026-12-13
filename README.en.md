@@ -1,8 +1,22 @@
-# ForgeMind Studio 0.8.0
+# ForgeMind Studio 0.9.0
 
 [Website](https://yuhangwu97.github.io/forgemind/) · [中文文档](README.md) · [Examples](examples) · [Release history](https://github.com/yuhangwu97/forgemind/releases)
 
 Describe a task in a sentence. ForgeMind selects registered tools and builds an editable workflow with field mappings and approval steps. Import OpenAPI and Swagger, connect remote MCP tools, search documents and inspect proposed writes before approval. Rust serves the visual editor and stores workflows, runs and conversations in SQLite. The interface supports English and Simplified Chinese.
+
+## Add a stock check and an approval branch
+
+Open [AI design](http://127.0.0.1:18788/#designer), choose **Try AI editing**, review the order lookup and click **Save draft & start editing**. The starter uses local rules and simulated tools. Pick each suggested edit in turn and choose **Preview edit**.
+
+> Add tool "练习 · 库存查询" after n1
+>
+> After n6 add a condition: if stock is below 10 require approval, otherwise output.
+
+![A stock lookup, mapped SKU and conditional human review in one draft](docs/topology-en.png)
+
+ForgeMind maps `/data/sku` to the stock lookup and compares `/available` to 10. Try **Swap branches of n10** and undo the last turn. Compare **Preview** with **Original**, inspect the diff and choose **Confirm & save**. Try `FM4096` for review, `FM1024` for direct output and `FM404` for a missing order. On other workflows use the step IDs shown in your editor.
+
+[Try the offline simulation](https://yuhangwu97.github.io/forgemind/#flow-demo) · [Graph editing API](docs/editing.md#api)
 
 ## Edit a workflow in two turns
 
@@ -106,6 +120,6 @@ Set `FORGEMIND_FEISHU_WEBHOOK`, `FORGEMIND_DINGTALK_WEBHOOK` or `FORGEMIND_WECOM
 - Personal mode trusts local processes. Keep native apps on loopback. Models and business tools can receive data even during test runs. Only enable automated access for verified read-only tools.
 - Published workflows use the current contents of their document scope. Inputs, snapshots and source passages may persist after deleting the original files. Back up the entire stopped workspace before upgrading. Tool credentials stay in memory and must be restored after a restart.
 - Writes require an approval immediately before the tool. If an accepted write times out or a process stops, verify the external state before resubmitting.
-- Run `sh scripts/test.sh` with Python 3 and Cargo. With Chrome and Playwright, run `node tests/editing.cjs`, `node tests/designer.cjs`, `node tests/workspace.cjs` and `node tests/automation.cjs` after building. The optional model suite also requires a local chat endpoint.
+- Run `sh scripts/test.sh` with Python 3 and Cargo. With Chrome and Playwright, run `node tests/topology.cjs`, `node tests/editing.cjs`, `node tests/designer.cjs`, `node tests/workspace.cjs` and `node tests/automation.cjs` after building. The optional model suite also requires a local chat endpoint.
 
 Source is public. No project license has been added. Third-party notices remain with their respective components.

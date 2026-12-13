@@ -1,6 +1,6 @@
 //! Plan against a bounded snapshot of registrations. Only the model request
 //! may leave this endpoint. Saving and executing use their usual separate APIs.
-mod compiler;
+pub(crate) mod compiler;
 mod intent;
 
 use crate::{
@@ -95,7 +95,7 @@ fn inputs(t: &Tool) -> Vec<&str> {
     names
 }
 
-fn outputs(t: &Tool) -> Vec<&str> {
+pub(crate) fn outputs(t: &Tool) -> Vec<&str> {
     t.output_fields
         .iter()
         .filter_map(|p| {

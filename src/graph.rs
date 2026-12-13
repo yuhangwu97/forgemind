@@ -446,6 +446,16 @@ fn parse(mut template: &str) -> Result<Vec<Piece<'_>>> {
     Ok(pieces)
 }
 
+/// Use the same parser for static workflow edits and runtime rendering.
+pub(crate) fn references(template: &str) -> Result<impl Iterator<Item = &str>> {
+    Ok(parse(template)?
+        .into_iter()
+        .filter_map(|piece| match piece {
+            Piece::Variable(name) => Some(name),
+            _ => None,
+        }))
+}
+
 pub struct Inputs<'a> {
     pub question: &'a str,
     pub text: &'a str,

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta
       name="description"
-      content="Build and edit AI workflows in conversation. ForgeMind Studio connects your APIs and MCP tools, previews each change and waits for your confirmation before saving."
+      content="Ask AI to add steps, remove nodes or reconnect branches. ForgeMind Studio maps fields between your tools and previews changes before you confirm."
     />
     <meta name="theme-color" content="#fafbf9" />
     <title>ForgeMind Studio — Build and edit workflows in conversation</title>
@@ -39,17 +39,17 @@
         <div class="intro">
           <a
             class="version mono"
-            href="https://github.com/yuhangwu97/forgemind/releases/tag/v0.8.0"
-            ><i></i> V0.8.0 &nbsp; / &nbsp; RELEASE NOTES ↗</a
+            href="https://github.com/yuhangwu97/forgemind/releases/tag/v0.9.0"
+            ><i></i> V0.9.0 &nbsp; / &nbsp; RELEASE NOTES ↗</a
           >
           <h1>
             Edit workflows<br />
             <em>in your own words.</em>
           </h1>
           <p>
-            ForgeMind uses AI to build workflows from your APIs and MCP tools.
-            Ask for changes, compare the draft with your saved version and
-            confirm when you're ready.
+            Ask AI to add a step, remove one or reroute a branch. ForgeMind maps
+            fields between your tools and shows you what will change before you
+            save.
           </p>
           <div class="actions">
             <a class="cta" href="#install"
@@ -62,8 +62,10 @@
         </div>
         <div class="demo" role="region" aria-label="Offline workflow examples">
           <div class="demo-header">
-            <span class="mono">01 &nbsp; / &nbsp; OFFLINE DEMO</span>
-            <span>Presets only. No AI calls or messages sent.</span>
+            <a class="mono" href="#preview"
+              >01 &nbsp; / &nbsp; OFFLINE DEMO ↓</a
+            >
+            <span>Local simulation. No AI calls or messages.</span>
           </div>
           <noscript
             >Enable JavaScript to explore these offline examples.</noscript
@@ -76,11 +78,19 @@
             >
               <button
                 type="button"
-                data-example="edit"
+                data-example="flow"
                 aria-pressed="true"
+                aria-controls="flow-demo"
+              >
+                Flow<span> editor</span>
+              </button>
+              <button
+                type="button"
+                data-example="edit"
+                aria-pressed="false"
                 aria-controls="edit-demo"
               >
-                Edit<span> a flow</span>
+                Fields
               </button>
               <button
                 type="button"
@@ -88,7 +98,7 @@
                 aria-pressed="false"
                 aria-controls="workflow"
               >
-                Order<span> support</span>
+                Orders
               </button>
               <button
                 type="button"
@@ -96,7 +106,7 @@
                 aria-pressed="false"
                 aria-controls="workflow"
               >
-                Sales<span> intake</span>
+                Sales
               </button>
               <button
                 type="button"
@@ -104,10 +114,45 @@
                 aria-pressed="false"
                 aria-controls="workflow"
               >
-                Stock<span> report</span>
+                Stock
               </button>
             </div>
-            <div id="edit-demo" role="group" aria-labelledby="edit-title">
+            <div id="flow-demo" role="group" aria-labelledby="flow-title">
+              <div class="edit-title">
+                <h2 id="flow-title">Order review</h2>
+                <samp id="flow-version"></samp>
+                <button
+                  id="compare-flow"
+                  type="button"
+                  aria-controls="flow-graph"
+                  hidden
+                >
+                  Show saved
+                </button>
+              </div>
+              <div id="flow-graph" role="img"></div>
+              <p id="flow-result" aria-live="polite"></p>
+              <div
+                id="flow-requests"
+                class="edit-prompts"
+                role="group"
+                aria-label="Choose a request to preview"
+              ></div>
+              <div class="edit-controls">
+                <button type="button" id="save-flow" disabled>
+                  Confirm &amp; save
+                </button>
+                <button type="button" id="undo-flow" disabled>Undo</button>
+                <button type="button" id="reset-flow">Reset</button>
+              </div>
+              <p id="flow-status" role="status" aria-live="polite"></p>
+            </div>
+            <div
+              id="edit-demo"
+              role="group"
+              aria-labelledby="edit-title"
+              hidden
+            >
               <div class="edit-title">
                 <h2 id="edit-title">Low-stock tickets</h2>
                 <samp id="edit-version">Draft v1</samp>
@@ -198,16 +243,18 @@
             </dd>
             <dt>Refine the draft in conversation</dt>
             <dd>
-              Save the order draft, then
-              <a href="http://127.0.0.1:18788/#edit">ask for an edit</a>. Change
-              the stock threshold, then ask for a Feishu notification. Review
-              both changes together before saving the next version.
+              Save a draft, then
+              <a href="http://127.0.0.1:18788/#edit">ask for an edit</a>. Add an
+              inventory lookup after the order lookup. ForgeMind can pass the
+              SKU from one tool to the next. Ask for approval only when stock is
+              below 10.
             </dd>
             <dt>Control what changes</dt>
             <dd>
-              Saving a draft leaves the published version unchanged. Configure a
-              group bot for notifications. When you run the workflow, review the
-              outgoing request before approving the write.
+              Compare the old and new paths, check variable mappings and undo
+              any turn. Confirm once to save a new draft. The published version
+              stays live. Writes still require human approval when the workflow
+              runs.
             </dd>
           </dl>
         </div>

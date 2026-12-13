@@ -49,16 +49,16 @@ impl Builder {
 fn leaf(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or_default()
 }
-fn key(s: &str) -> String {
+pub(crate) fn key(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
 }
-fn variable(s: &str) -> String {
+pub(crate) fn variable(s: &str) -> String {
     format!("{{{{vars.{s}}}}}")
 }
-fn text_input(t: &Tool) -> bool {
+pub(crate) fn text_input(t: &Tool) -> bool {
     t.method != "GET"
         && t.request_schema.is_none()
         && matches!(
@@ -110,7 +110,7 @@ fn unique<'a>(paths: &[&'a str], field: &str) -> Result<Option<&'a str>> {
     Ok(hit)
 }
 
-fn required(t: &Tool) -> Result<Vec<&str>> {
+pub(crate) fn required(t: &Tool) -> Result<Vec<&str>> {
     let Some(schema) = &t.request_schema else {
         return Ok(inputs(t));
     };

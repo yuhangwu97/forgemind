@@ -186,7 +186,8 @@ fn tool_label(tool: &tools::Tool) -> String {
     }
 }
 
-const NO_HITS: &str = "知识库中未找到匹配的资料。请检查已导入的文档，或尝试更具体的关键词。";
+pub(crate) const NO_HITS: &str =
+    "知识库中未找到匹配的资料。请检查已导入的文档，或尝试更具体的关键词。";
 
 // Track the currently executing step so errors belong to the node that failed.
 struct Active {

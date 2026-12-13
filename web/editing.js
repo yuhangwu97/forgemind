@@ -6,6 +6,11 @@ const workflowEdits = (() => {
   const latest = () => session.turns.at(-1)?.result;
   const label = (op) =>
     ({
+      add_node: ui("新增节点", "Add node"),
+      delete_node: ui("删除节点", "Delete node"),
+      rewire: ui("重新连线", "Reconnect"),
+      mapping: ui("变量映射", "Variable mapping"),
+      condition: ui("条件分支", "Condition"),
       threshold: ui("数值阈值", "Threshold"),
       compare: ui("比较方式", "Comparison"),
       notify: ui("审批通过后通知", "Notify on approval"),
@@ -14,7 +19,87 @@ const workflowEdits = (() => {
       top_k: ui("检索条数", "Retrieval count"),
       temperature: ui("生成温度", "Temperature"),
     })[op];
+  // Equivalent routes used by the server when a linear workflow receives
+  // its first structural edit. Never mutate the saved workflow in place.
+  function routes(flow) {
+    if (flow.graph) return flow.graph;
+    if (flow.steps.includes("plan")) return null;
+    if (flow.steps.length === 1 && flow.steps[0] === "retrieve")
+      return {
+        start: "n1",
+        nodes: [
+          { id: "n1", kind: "retrieve", next: "n2" },
+          {
+            id: "n2",
+            kind: "branch",
+            op: "has_hits",
+            next: "n3",
+            otherwise: "n4",
+          },
+          { id: "n3", kind: "template", text: "{{context}}", next: "output" },
+          {
+            id: "n4",
+            kind: "template",
+            text: ui("未命中提示", "No matches message"),
+            next: "output",
+          },
+        ],
+      };
+    return {
+      start: "n1",
+      nodes: flow.steps.map((kind, i) => ({
+        id: "n" + (i + 1),
+        kind,
+        next: flow.steps[i + 1] ? "n" + (i + 2) : "output",
+      })),
+    };
+  }
+  const targets = (n) =>
+    n.kind === "branch"
+      ? `${ui("是", "Yes")} → ${n.next}\n${ui("否", "No")} → ${n.otherwise}`
+      : "→ " + n.next;
+  const kindName = (n) => fmText(nodes[n.kind][0]);
+  const fieldsText = (fields) =>
+    fields
+      .map(
+        (f) =>
+          (f.pointer === "" ? "/" : (f.pointer ?? f.value)) + " → " + f.name,
+      )
+      .join("\n");
+  const conditionText = (n) =>
+    [
+      {
+        less_than: "<",
+        greater_than: ">",
+        contains: ui("包含", "Contains"),
+        equals: "=",
+        has_hits: ui("检索有结果", "Has matches"),
+        not_empty: ui("非空", "Not empty"),
+      }[n.op],
+      n.value,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  function detail(n) {
+    if (n.kind === "branch") return conditionText(n);
+    if (n.kind === "approval")
+      return [n.prompt, fmBotName(n.notify)].filter(Boolean).join(" · ");
+    if (n.tool_id)
+      return (
+        n.method +
+        " · " +
+        (registeredTool(n.tool_id)?.name || ui("工具缺失", "Missing tool"))
+      );
+    if (n.tool_ids)
+      return n.tool_ids
+        .map((id) => registeredTool(id)?.name || ui("工具缺失", "Missing tool"))
+        .join(" · ");
+    if (n.fields) return fieldsText(n.fields);
+    return n.text || "";
+  }
   function display(op, value) {
+    if (op === "mapping") return fieldsText(value);
+    if (op === "condition") return conditionText(value);
     if (op === "notify") return fmBotName(value) || ui("不通知", "Off");
     if (op === "compare")
       return value === "less_than"
@@ -23,6 +108,15 @@ const workflowEdits = (() => {
     return String(value);
   }
   function title(item) {
+    if (item.op === "rewire") {
+      if (item.field === "otherwise") return ui("否分支", "No branch");
+      if (
+        routes(latest()?.flow || session.base)?.nodes.some(
+          (n) => n.id === item.node_id && n.kind === "branch",
+        )
+      )
+        return ui("是分支", "Yes branch");
+    }
     if (
       item.op === "threshold" &&
       /available|stock|inventory/i.test(item.field)
@@ -95,6 +189,234 @@ const workflowEdits = (() => {
     return { examples, settings, gate, conditions };
   }
 
+  // Shortcuts only compose text. They cannot request or save a change.
+  const templateAfter = (id) =>
+    ui(
+      `在 ${id} 后添加模板“结果：{{text}}”`,
+      `Add template "Result: {{text}}" after ${id}`,
+    );
+  const deleteNode = (id) => ui(`删除节点 ${id}`, `Delete node ${id}`);
+  const swap = (id) => ui(`交换 ${id} 的是和否分支`, `Swap branches of ${id}`);
+  const approvalBefore = (id) =>
+    ui(`在 ${id} 前增加人工审批`, `Add an approval before ${id}`);
+  const toolAfter = (id, t) =>
+    ui(`在 ${id} 后添加工具“${t.name}”`, `Add tool "${t.name}" after ${id}`);
+  const hasStock = (n) =>
+    n.fields?.some((f) => /stock|available|inventory/i.test(f.name)) ||
+    registeredTool(n.tool_id)?.output_fields?.some((f) =>
+      /stock|available|inventory/i.test(f),
+    );
+  const reviewStock = (id) =>
+    ui(
+      `在 ${id} 后添加条件，库存低于 10 时进入人工审批，否则直接输出`,
+      `After ${id} add a condition: if stock is below 10 require approval, otherwise output.`,
+    );
+  function compose(text) {
+    $("edit-message").value = text;
+    $("edit-message").focus();
+    buttons();
+    message("");
+  }
+  function shortcuts(flow, examples) {
+    const graph = routes(flow);
+    $("edit-shortcuts").hidden = !graph;
+    if (graph) {
+      const list = graph.nodes;
+      const added = latest()?.changes.findLast(
+        (item) =>
+          item.op === "add_node" &&
+          (["generate", "retrieve"].includes(item.after.kind) ||
+            (item.after.kind === "template" &&
+              item.after.next === "output" &&
+              item.after.text.includes("{{text}}"))),
+      );
+      const branch =
+        list.find(
+          (n) =>
+            n.kind === "branch" &&
+            n.next !== n.otherwise &&
+            ["greater_than", "less_than"].includes(n.op),
+        ) || list.find((n) => n.kind === "branch" && n.next !== n.otherwise);
+      const terminal =
+        list.find((n) => n.next === "output" && n.kind !== "branch") || list[0];
+      const canReview = !list.some((n) => n.kind === "approval");
+      const stock =
+        canReview && list.find((n) => n.kind === "tool" && hasStock(n));
+      const order = list.find(
+        (n) =>
+          registeredTool(n.tool_id)?.url ===
+          "https://practice.forgemind.invalid/orders",
+      );
+      const lookup =
+        order &&
+        !list.some(hasStock) &&
+        tools.find(
+          (t) => t.url === "https://practice.forgemind.invalid/inventory",
+        );
+      const suggested =
+        added?.after || stock || (lookup && order) || branch || terminal;
+      const current = list.find((n) => n.id === session.selected) || suggested;
+      if (added) examples.unshift(deleteNode(added.node_id));
+      else if (stock) examples.unshift(reviewStock(stock.id));
+      else if (lookup) examples.unshift(toolAfter(order.id, lookup));
+      else if (branch) examples.unshift(swap(branch.id));
+      else examples.unshift(templateAfter(terminal.id));
+      if (canReview && !added && !stock)
+        examples.splice(1, 0, approvalBefore(terminal.id));
+      $("edit-shortcuts").innerHTML =
+        select(
+          "edit-node",
+          list.map((n) => [
+            n.id,
+            n.id + " · " + (registeredTool(n.tool_id)?.name || kindName(n)),
+          ]),
+          current.id,
+        ) + '<div id="edit-operations"></div>';
+      const control = $("edit-node");
+      control.setAttribute(
+        "aria-label",
+        ui("选择要修改的节点", "Select a step"),
+      );
+      control.onchange = () => {
+        session.selected = control.value;
+        operations(graph);
+      };
+      operations(graph);
+    }
+    session.examples = examples.slice(0, 3);
+    $("edit-suggestions").innerHTML = session.examples
+      .map((ex, i) => btn(esc(ex), "", "edit-example:" + i, "blue"))
+      .join("");
+  }
+  function operations(graph) {
+    const list = graph.nodes,
+      id = $("edit-node").value,
+      n = list.find((v) => v.id === id);
+    const branch = n.kind === "branch",
+      gate = list.some((v) => v.kind === "approval");
+    const inputs = (target) =>
+      Number(target === graph.start) +
+      list.reduce(
+        (sum, v) =>
+          sum + Number(v.next === target) + Number(v.otherwise === target),
+        0,
+      );
+    const canDetach = (target) => target === "output" || inputs(target) > 1;
+    const upstream = new Set([id]);
+    for (let size = 0; size !== upstream.size; ) {
+      size = upstream.size;
+      for (const v of list)
+        if (upstream.has(v.next) || upstream.has(v.otherwise))
+          upstream.add(v.id);
+    }
+    const options = [];
+    const add = (title, phrase) => options.push([title, phrase]);
+    const reconnect = (dest, alt) =>
+      ui(
+        `将 ${id}${branch ? (alt ? " 的否分支" : " 的是分支") : ""} 连接到 ${dest}`,
+        `Connect ${id}${alt ? " otherwise" : ""} to ${dest}`,
+      );
+    if (branch) {
+      if (n.next !== n.otherwise)
+        add(ui("交换是与否", "Swap branches"), swap(id));
+      add(
+        ui("否分支加模板", "Add template on No"),
+        ui(
+          `在 ${id} 的否分支添加模板“结果：{{text}}”`,
+          `Add template "Result: {{text}}" on ${id} otherwise`,
+        ),
+      );
+    }
+    if (!gate && inputs(id) === 1)
+      add(ui("前置人工审批", "Add review before"), approvalBefore(id));
+    const guardsWrite =
+      n.kind === "approval" && writesData(list.find((o) => o.id === n.next));
+    if (!guardsWrite) {
+      if (!gate && list.some((v) => upstream.has(v.id) && hasStock(v)))
+        add(ui("库存不足时审批", "Review low stock"), reviewStock(id));
+      if (n.next !== "output")
+        add(
+          ui("添加非空条件", "Check for empty text"),
+          ui(
+            `在 ${id} 后添加条件，当前文本非空时继续，否则到 output`,
+            `After ${id} add a condition: if text is not empty continue, otherwise output.`,
+          ),
+        );
+      add(ui("添加文本模板", "Add template"), templateAfter(id));
+      add(
+        ui("添加生成节点", "Add generation"),
+        ui(`在 ${id} 后添加生成节点`, `Add a generate node after ${id}`),
+      );
+      add(
+        ui("添加检索节点", "Add retrieval"),
+        ui(`在 ${id} 后添加检索节点`, `Add a retrieval node after ${id}`),
+      );
+      for (const t of tools) {
+        if ((gate && t.method !== "GET") || /[“”"\r\n]/.test(t.name)) continue;
+        add(`+ ${t.method} · ${t.name}`, toolAfter(id, t));
+      }
+    }
+    // Limit suggestions to destinations that are downstream or on a
+    // parallel path. The server also checks reachability and data bindings.
+    for (const alt of guardsWrite ? [] : branch ? [false, true] : [false]) {
+      const port = alt ? n.otherwise : n.next;
+      if (!canDetach(port)) continue;
+      const label = branch
+        ? alt
+          ? ui("否", "No")
+          : ui("是", "Yes")
+        : ui("连接", "Connect");
+      for (const dest of [...list, { id: "output" }]) {
+        if (dest.id === port || writesData(dest) || upstream.has(dest.id))
+          continue;
+        add(label + " → " + dest.id, reconnect(dest.id, alt));
+      }
+    }
+    if (list.length > 1 && !guardsWrite) {
+      if (!branch) add(ui("删除节点", "Delete node"), deleteNode(id));
+      else {
+        if (canDetach(n.otherwise))
+          add(
+            ui("删除条件，保留是分支", "Delete and keep Yes"),
+            ui(
+              `删除节点 ${id}，保留是分支`,
+              `Delete node ${id}, keep yes branch`,
+            ),
+          );
+        if (canDetach(n.next))
+          add(
+            ui("删除条件，保留否分支", "Delete and keep No"),
+            ui(
+              `删除节点 ${id}，保留否分支`,
+              `Delete node ${id}, keep no branch`,
+            ),
+          );
+      }
+    }
+    if (n.kind === "approval")
+      add(
+        ui("修改通知", "Change notice"),
+        n.notify
+          ? ui("关闭审批通知", "Turn off approval notifications.")
+          : ui("审批通过后通知飞书", "Notify Feishu after approval."),
+      );
+    $("edit-operations").innerHTML = select(
+      "edit-operation",
+      [
+        ["", ui("选择修改方式…", "Choose edit…")],
+        ...options.map(([label], i) => [String(i), label]),
+      ],
+      "",
+    );
+    const action = $("edit-operation");
+    action.setAttribute("aria-label", ui("选择修改方式", "Choose an edit"));
+    action.disabled = !options.length;
+    action.onchange = () => {
+      if (action.value !== "") compose(options[Number(action.value)][1]);
+      action.value = "";
+    };
+  }
+
   function open() {
     if (dirty)
       throw Error(
@@ -119,6 +441,7 @@ const workflowEdits = (() => {
       <section class="edit-conversation">
         <div class="edit-context">${I("workflow", "blue")}<strong>${esc(entry.flow.name)}</strong><span>v${entry.version}</span></div>
         <div id="edit-chat" role="log" aria-live="polite"></div>
+        <div id="edit-shortcuts"></div>
         <div id="edit-suggestions"></div>
         <div id="edit-compose">
           <textarea id="edit-message" aria-label="${ui("修改要求", "Edit instruction")}" rows="3" maxlength="1000" placeholder="${ui("描述你想修改的内容…", "What would you like to change?")}"></textarea>
@@ -164,8 +487,8 @@ const workflowEdits = (() => {
     $("edit-privacy").textContent =
       $("edit-mode").value === "ai"
         ? ui(
-            "指令及可修改的条件、变量名与通知设置将发送到 ",
-            "Instructions, conditions, variable names and notice settings go to ",
+            "指令、节点类型、条件、变量名及通知设置会发送到 ",
+            "Instructions, step types, conditions, variable names and notice settings go to ",
           ) + state.provider.base
         : ui(
             "使用本地规则解析指令，不会请求模型。",
@@ -182,6 +505,7 @@ const workflowEdits = (() => {
     q("[data-do=edit-confirm]").disabled = pending || unsent || !hasChanges();
     q("#dialog [data-do=close]").disabled = session.saving;
     $("edit-suggestions").inert = pending;
+    $("edit-shortcuts").inert = pending;
   }
   function message(text, error = false) {
     const el = $("edit-status");
@@ -190,13 +514,122 @@ const workflowEdits = (() => {
       ui("确认前不会改动工作流。", "Nothing changes until you confirm.");
     el.classList.toggle("error", error);
   }
+  function changeBrief(item) {
+    const node = item.after || item.before;
+    const prefix = item.node_id ? esc(item.node_id) + " · " : "";
+    const name = prefix + esc(title(item));
+    if (["add_node", "delete_node"].includes(item.op))
+      return `${name}　<b>${esc(kindName(node))}</b> ${esc(targets(node).replace("\n", " · "))}`;
+    if (item.op === "mapping")
+      return `${name}　<b>${esc(fieldsText(item.after))}</b>`;
+    return `${name}　${esc(display(item.op, item.before))} → <b>${esc(display(item.op, item.after))}</b>`;
+  }
+  // Summarize generated helpers in the conversation. The diff still shows
+  // every node, field and endpoint, including the exact request template.
+  function describeTurn(changes) {
+    const added = changes
+      .filter((c) => c.op === "add_node")
+      .map((c) => c.after);
+    const tool = added.find((n) => n.kind === "tool");
+    const test = added.find(
+      (n) =>
+        n.kind === "branch" && ["less_than", "greater_than"].includes(n.op),
+    );
+    const gate = added.find((n) => n.kind === "approval");
+    const mapped = added
+      .filter((n) => n.kind === "map")
+      .flatMap((n) => n.fields)
+      .concat(
+        changes
+          .filter((c) => c.op === "mapping")
+          .flatMap((c) =>
+            c.after.filter((f) => !c.before.some((x) => x.name === f.name)),
+          ),
+      );
+    if (tool || test) {
+      const lines = [];
+      if (tool) lines.push(ui("新增工具 ", "Add tool ") + esc(detail(tool)));
+      if (test)
+        lines.push(
+          esc(test.id) +
+            " · <b>" +
+            esc(conditionText(test)) +
+            "</b>　" +
+            esc(targets(test).replace("\n", " · ")),
+        );
+      if (mapped.length)
+        lines.push(esc(fieldsText(mapped)).replaceAll("\n", "<br>"));
+      if (gate)
+        lines.push(esc(gate.id) + " · " + ui("人工审批", "Human approval"));
+      return lines.map((line) => "<div>" + line + "</div>").join("");
+    }
+    return changes
+      .map((item) => "<div>" + changeBrief(item) + "</div>")
+      .join("");
+  }
+  function routeList(flow, saved) {
+    const graph = routes(flow);
+    if (!graph) return "";
+    const affected = new Set(latest()?.changes.map((c) => c.node_id));
+    const byID = new Map(graph.nodes.map((n) => [n.id, n]));
+    const ordered = [];
+    // The storage order is not execution order after inserting a node.
+    function visit(id) {
+      const n = byID.get(id);
+      if (!n) return;
+      byID.delete(id);
+      ordered.push(n);
+      visit(n.next);
+      if (n.otherwise) visit(n.otherwise);
+    }
+    visit(graph.start);
+    return `<div class="edit-routes" data-routes="${saved ? "saved" : "draft"}">
+      <div class="edit-route-key"><span>${ui("节点编号", "Step ID")}</span><span>${ui("类型与配置", "Type & settings")}</span><span>${ui("下一步", "Next")}</span></div>
+      ${[{ id: "input", kind: "input", next: graph.start }, ...ordered]
+        .map((n) => {
+          const content =
+            n.kind === "retrieve"
+              ? "Top K · " + flow.top_k
+              : n.kind === "generate"
+                ? state.provider.model +
+                  " · " +
+                  ui("温度 ", "Temperature ") +
+                  flow.temperature
+                : detail(n);
+          const [name, icon] = nodes[n.kind];
+          const interactive = !saved && n.id !== "input";
+          const row = `<code>${esc(n.id)}</code><span><b>${I(icon)} ${esc(fmText(name))}</b>${content ? `<small>${esc(content)}</small>` : ""}</span><span class="edit-dest">${esc(targets(n))}</span>`;
+          const attrs = `class="edit-route${affected.has(n.id) ? " modified" : ""}" data-node="${esc(n.id)}"`;
+          return interactive
+            ? `<button ${attrs} data-do="edit-select:${esc(n.id)}">${row}</button>`
+            : `<div ${attrs}>${row}</div>`;
+        })
+        .join("")}
+      ${!flow.graph ? `<p>${ui("首次修改连线或节点时，固定流程将转换成可编辑的节点图。", "The first structural edit converts this fixed workflow into an editable graph.")}</p>` : ""}
+    </div>`;
+  }
+  function switchView(view) {
+    for (const tab of all("#edit-inspect [data-do^='edit-view:']"))
+      tab.setAttribute(
+        "aria-pressed",
+        String(tab.dataset.do === "edit-view:" + view),
+      );
+    for (const pane of all("#edit-inspect [data-pane]"))
+      pane.hidden = pane.dataset.pane !== view;
+    $("edit-inspect").scrollTop = 0;
+  }
+  function changeRow(item) {
+    const label = `<th>${esc(title(item))}${locationLabel(item)}</th>`;
+    if (["add_node", "delete_node"].includes(item.op)) {
+      const n = item.after || item.before;
+      const tag = item.after ? "ins" : "del";
+      const data = detail(n);
+      return `<tr data-op="${item.op}">${label}<td colspan="2"><${tag}>${esc(kindName(n))}</${tag}><span class="edit-route-target">${esc(targets(n).replace("\n", " · "))}</span>${data ? `<small>${esc(data)}</small>` : ""}</td></tr>`;
+    }
+    return `<tr data-op="${item.op}">${label}<td><del>${esc(display(item.op, item.before))}</del></td><td><ins>${esc(display(item.op, item.after))}</ins></td></tr>`;
+  }
   function changeTable(list) {
-    return `<table id="edit-diff"><thead><tr><th>${ui("设置", "Setting")}</th><th>${ui("原值", "Before")}</th><th>${ui("修改后", "After")}</th></tr></thead><tbody>${list
-      .map(
-        (item) => `<tr data-op="${item.op}">
-    <th>${esc(title(item))}${locationLabel(item)}</th><td><del>${esc(display(item.op, item.before))}</del></td><td><ins>${esc(display(item.op, item.after))}</ins></td></tr>`,
-      )
-      .join("")}</tbody></table>`;
+    return `<table id="edit-diff"><thead><tr><th>${ui("设置", "Setting")}</th><th>${ui("原值", "Before")}</th><th>${ui("修改后", "After")}</th></tr></thead><tbody>${list.map(changeRow).join("")}</tbody></table>`;
   }
   function locationLabel(item) {
     return item.node_id
@@ -206,32 +639,41 @@ const workflowEdits = (() => {
   // Compare only the outgoing paths. No step or tool is executed.
   function comparePaths(change, flow) {
     const current = flow.graph.nodes.find((n) => n.id === change.node_id);
-    const before = session.base.graph.nodes.find(
-      (n) => n.id === change.node_id,
-    );
-    const a = Number(before.value),
+    const baseline = routes(session.base);
+    const before =
+      change.op === "add_node"
+        ? null
+        : baseline.nodes.find((n) => n.id === change.node_id);
+    const a = Number(before?.value),
       b = Number(current.value);
     const middle = a / 2 + b / 2;
-    const sample =
-      a === b
+    const sample = !before
+      ? b +
+        (current.op === "less_than" ? -1 : 1) *
+          Math.max(1, Math.round(Math.abs(b) / 5))
+      : a === b
         ? a + 1
         : Number.isInteger(a) && Number.isInteger(b) && Math.abs(a - b) > 1
           ? Math.round(middle)
           : +middle.toPrecision(10);
-    const title = /stock|inventory|available/i.test(change.field)
+    const source =
+      flow.graph.nodes.find(
+        (n) => n.kind === "template" && n.next === change.node_id,
+      )?.text || "";
+    const title = /stock|inventory|available/i.test(change.field + " " + source)
       ? ui("试填库存", "Stock level")
       : ui("试填数值", "Test value");
     const input = document.createElement("div");
     input.className = "edit-compare";
     input.innerHTML = `<label>${title}<input type="number" step="any" value="${sample}" aria-label="${title}"></label><output aria-live="polite"></output>`;
-    function path(node, value) {
+    function path(graph, node, value) {
       const yes =
         node.op === "less_than"
           ? value < Number(node.value)
           : value > Number(node.value);
       let next = yes ? node.next : node.otherwise;
       while (next !== "output") {
-        const dest = flow.graph.nodes.find((n) => n.id === next);
+        const dest = graph.nodes.find((n) => n.id === next);
         if (!dest || !["map", "template", "json"].includes(dest.kind)) {
           if (dest?.kind === "approval") return ui("进入审批", "Review");
           return ui("转到 ", "Go to ") + next;
@@ -248,8 +690,17 @@ const workflowEdits = (() => {
         output.textContent = ui("请填写数字", "Enter a number");
         return;
       }
-      const original = path(before, value),
-        modified = path(current, value);
+      if (!before) {
+        output.textContent =
+          current.id +
+          " · " +
+          conditionText(current) +
+          "　→　" +
+          path(flow.graph, current, value);
+        return;
+      }
+      const original = path(baseline, before, value),
+        modified = path(flow.graph, current, value);
       output.innerHTML = `<span>${ui("原流程", "Before")} · ${esc(original)}</span><b>${ui("修改后", "After")} · ${esc(modified)}</b>`;
     };
     field.oninput();
@@ -259,38 +710,56 @@ const workflowEdits = (() => {
     const previous = latest(),
       flow = previous?.flow || session.base;
     const { examples, settings, conditions, gate } = describe(flow);
-    session.examples = examples;
+
     const intro = ui("想修改哪一步？", "What needs to change?");
     $("edit-chat").innerHTML = session.turns.length
       ? session.turns
           .map(
             ({ text, result: r }) =>
-              `<div class="edit-user">${esc(text)}</div><div class="edit-reply">${I("spark", "blue")}<div>${r.last_changes
-                .map(
-                  (item) =>
-                    `<div>${esc(title(item))}　${esc(display(item.op, item.before))} → <b>${esc(display(item.op, item.after))}</b></div>`,
-                )
-                .join("")}
+              `<div class="edit-user">${esc(text)}</div><div class="edit-reply">${I("spark", "blue")}<div>${describeTurn(r.last_changes)}
         <small>${r.source === "ai" ? "AI" : ui("本地规则", "Local rules")} · ${ui("第 " + r.turn + " 轮", "Turn " + r.turn)}</small></div></div>`,
           )
           .join("")
-      : `<h3>${intro}</h3><p>${ui("可以连续提出要求。预览会合并每一轮修改，最后一次确认保存。", "Make several edits. Review the combined diff and save them together.")}</p>`;
+      : `<h3>${intro}</h3><p>${ui("说出节点编号和修改要求，或选择下方操作填入示例。可多轮预览，最后一次确认保存。", "Use a step ID or choose an edit below. Preview each turn and save all changes together.")}</p>`;
     $("edit-chat").scrollTop = $("edit-chat").scrollHeight;
-    $("edit-suggestions").innerHTML = examples
-      .slice(0, 3)
-      .map((ex, i) => btn(esc(ex), "", "edit-example:" + i, "blue"))
-      .join("");
+    shortcuts(flow, examples);
     const changed = hasChanges();
-    const summary = changed
-      ? ui("待确认的修改", "Proposed changes")
-      : ui("当前设置", "Current settings");
-    let info = `<div class="spread"><h3>${summary}</h3><small>v${session.version}${changed ? " → v" + (session.version + 1) : ""}</small></div>`;
-    if (changed) info += changeTable(previous.changes);
-    else {
+    const graph = routes(flow);
+    const views = [];
+    if (changed) views.push(["diff", ui("待确认的修改", "Changes")]);
+    if (graph)
+      views.push([
+        "routes",
+        changed ? ui("修改后", "Preview") : ui("节点与连线", "Steps & routes"),
+      ]);
+    if (graph && changed) views.push(["saved", ui("原流程", "Original")]);
+    if (!changed) views.push(["settings", ui("当前设置", "Settings")]);
+    let info = `<div class="edit-view">
+      ${views.map(([key, label]) => btn(label, "", "edit-view:" + key)).join("")}
+      <small>v${session.version}${changed ? " → v" + (session.version + 1) : ""}</small></div>`;
+    if (graph)
+      info += `<div data-pane="routes">${routeList(flow, false)}</div>`;
+    if (graph && changed)
+      info += `<div data-pane="saved">${routeList(session.base, true)}</div>`;
+    info += `<div data-pane="${changed ? "diff" : "settings"}">`;
+    if (changed) {
+      const write = graph?.nodes.find(writesData);
+      const structural = previous.changes.some((c) =>
+        ["add_node", "delete_node", "rewire", "condition", "mapping"].includes(
+          c.op,
+        ),
+      );
+      if (write && structural)
+        info += `<p class="edit-risk">${I("circle-check")}<span>${esc(detail(write))} · ${ui("写入前需人工审批。请核对分支与请求参数。", "Requires review before writing. Check paths and input fields.")}</span></p>`;
+      info += changeTable(previous.changes);
+    } else {
       info += `<dl class="edit-baseline">${settings.map((item) => `<div><dt>${esc(title(item))}${locationLabel(item)}</dt><dd>${esc(display(item.op, item.before))}</dd></div>`).join("")}</dl>`;
       if (!conditions.length && !gate && !previous)
         info += `<div class="edit-tip">${ui("要体验库存阈值和审批通知，先用订单示例生成一份草稿。", "For thresholds and approval notices, create an order flow first.")}${btn(ui("打开生成器", "Open designer"), "chevron-right", "edit-designer", "blue")}</div>`;
     }
+    info += "</div>";
+    if (!changed && !graph)
+      info += `<p class="edit-tip">${ui("带检索决策的固定流程只支持修改设置。", "Retrieval decision workflows support settings edits only.")}</p>`;
     if (previous?.notification) {
       const { channel, ready } = previous.notification;
       info += `<div class="edit-notice ${ready ? "" : "edit-warning"}"><b>${fmBotName(channel)} · ${ready ? ui("机器人已配置", "Bot configured") : ui("机器人未配置", "Bot not configured")}</b>
@@ -303,13 +772,30 @@ const workflowEdits = (() => {
     if (changed)
       info += `<div class="edit-impact">${I("layers")}<span>${ui("保存为同一工作流的新草稿版本，不会运行或发布。", "Save a new draft version of this workflow. No execution or publication.")}${session.published ? ui(" 已发布的 v" + session.published + " 保持不变。", " Published v" + session.published + " stays live.") : ""}</span></div>`;
     $("edit-inspect").innerHTML = info;
+    switchView(views[0][0]);
     if (changed) {
       const seen = new Set();
       let anchor = $("edit-diff");
       for (const item of previous.changes) {
         if (
-          !["threshold", "compare"].includes(item.op) ||
-          seen.has(item.node_id)
+          item.op === "add_node" &&
+          item.after.kind === "branch" &&
+          ["less_than", "greater_than"].includes(item.after.op)
+        ) {
+          $("edit-diff").before(comparePaths(item, flow));
+          continue;
+        }
+        if (
+          !["threshold", "compare", "rewire", "condition"].includes(item.op) ||
+          seen.has(item.node_id) ||
+          ![routes(session.base), graph].every((g) =>
+            g?.nodes.some(
+              (n) =>
+                n.id === item.node_id &&
+                n.kind === "branch" &&
+                ["less_than", "greater_than"].includes(n.op),
+            ),
+          )
         )
           continue;
         seen.add(item.node_id);
@@ -381,6 +867,7 @@ const workflowEdits = (() => {
       );
       if (session !== s) return;
       s.turns.push({ text, result });
+      s.selected = null;
       box.value = "";
       render();
       if (innerWidth <= 760)
@@ -396,6 +883,7 @@ const workflowEdits = (() => {
   function undo() {
     if (!session.turns.length) return;
     session.turns.pop();
+    session.selected = null;
     $("edit-message").value = "";
     render();
   }
@@ -450,11 +938,16 @@ const workflowEdits = (() => {
         case "close":
           close();
           break;
+        case "edit-view":
+          switchView(arg);
+          break;
+        case "edit-select":
+          $("edit-node").value = arg;
+          $("edit-node").dispatchEvent(new Event("change"));
+          $("edit-operation").focus();
+          break;
         case "edit-example":
-          $("edit-message").value = session.examples[Number(arg)];
-          $("edit-message").focus();
-          buttons();
-          message("");
+          compose(session.examples[Number(arg)]);
           break;
         case "edit-send":
           await send();

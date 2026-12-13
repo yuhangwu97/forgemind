@@ -168,6 +168,7 @@ dd {
 }
 .cta,
 #save-edit,
+#save-flow,
 #approve {
   background: #3052dc;
   color: white;
@@ -182,6 +183,7 @@ dd {
 }
 .cta:hover,
 #save-edit:enabled:hover,
+#save-flow:enabled:hover,
 #approve:hover {
   background: #1b3ab8;
   color: white;
@@ -218,11 +220,11 @@ samp {
   padding: 0 2%;
   min-width: 0;
 }
-.demo:before {
+.demo:not(:has(#flow-demo:not([hidden]))):before {
   content: "";
   position: absolute;
   z-index: -1;
-  inset: -16px;
+  inset: -16px 0;
   background: radial-gradient(var(--dots) 0.9px, transparent 1px) 0 0/16px 16px;
   mask-image: radial-gradient(ellipse at center, #000 35%, transparent 76%);
 }
@@ -257,7 +259,8 @@ samp {
   background: transparent;
 }
 #request,
-#edit-title {
+#edit-title,
+#flow-title {
   font-size: clamp(18px, 1.5vw, 22px);
   line-height: 1.4;
   text-wrap: pretty;
@@ -271,6 +274,8 @@ samp {
   align-items: center;
   gap: 10px;
 }
+#flow-version,
+#reset-flow,
 #edit-version,
 #restart-edit {
   margin-left: auto;
@@ -305,7 +310,7 @@ samp {
   content: "↗";
   color: var(--blue);
 }
-.edit-prompts button:hover[aria-disabled="false"] {
+.edit-prompts button:hover:not([aria-disabled="true"]) {
   color: var(--blue);
   border-color: currentColor;
 }
@@ -351,16 +356,218 @@ samp {
   background: var(--soft);
   font-weight: 650;
 }
-.edit-controls button:disabled {
+.edit-controls button:disabled,
+#flow-requests button:disabled {
   pointer-events: none;
   opacity: 0.5;
 }
-#restart-edit {
+#restart-edit,
+#reset-flow {
   border-color: transparent;
 }
-#edit-status {
+#edit-status,
+#flow-status {
   font-size: 14px;
   margin-top: 11px;
+}
+/* A two-lane flow. All connectors stay attached as labels resize. */
+#flow-graph {
+  --node: 37%;
+  --wire: color-mix(in srgb, var(--blue) 45%, var(--line));
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  margin: 10px 0;
+  background: radial-gradient(var(--dots) 0.9px, transparent 1px) 0 0/16px 16px
+    var(--bg);
+  min-height: 214px;
+}
+.pipeline,
+.paths {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  position: relative;
+}
+.flow-node {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-size: 14px;
+  line-height: 1.35;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  box-shadow: 0 3px 8px #071f5410;
+  width: var(--node);
+}
+.flow-node.new {
+  border-color: var(--green);
+  color: var(--green);
+}
+.flow-node svg {
+  width: 21px;
+  aspect-ratio: 1;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.flow-node code {
+  display: block;
+  color: var(--muted);
+  margin-top: 1px;
+}
+.handoff {
+  position: relative;
+  flex: 1;
+  color: var(--green);
+  text-align: center;
+  border-bottom: 2px solid var(--wire);
+  margin-top: -24px;
+  padding-bottom: 3px;
+}
+.handoff::after {
+  content: "";
+  position: absolute;
+  bottom: -5px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  transform: rotate(45deg);
+  border-top: 2px solid var(--wire);
+  border-right: 2px solid var(--wire);
+}
+.rule,
+.next {
+  display: flex;
+  justify-content: center;
+  position: relative;
+  width: 100%;
+  padding-top: 26px;
+}
+.rule > .flow-node {
+  width: auto;
+  padding-inline: 16px;
+}
+.rule::before,
+.next::before,
+.paths::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  right: calc(var(--node) / 2);
+  height: 12px;
+  border: solid var(--wire);
+  border-width: 0 2px 2px 0;
+  border-radius: 0 0 9px;
+}
+.rule::after,
+.next::after {
+  content: "";
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  height: 14px;
+  border-left: 2px solid var(--wire);
+}
+.paths {
+  margin-top: 10px;
+  padding-top: 29px;
+}
+.paths::before {
+  top: 0;
+  left: calc(var(--node) / 2);
+  height: 28px;
+  border-width: 2px 2px 0;
+  border-radius: 8px 8px 0 0;
+}
+.paths::after {
+  content: "";
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  height: 10px;
+  border-left: 2px solid var(--wire);
+}
+.paths > div {
+  width: var(--node);
+  position: relative;
+  text-align: center;
+}
+.paths .flow-node {
+  width: 100%;
+}
+.paths span {
+  position: absolute;
+  top: -27px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding-inline: 4px;
+  background: var(--bg);
+  color: var(--muted);
+  font: 12px/2 var(--mono);
+}
+.paths .taken span,
+.paths .taken .flow-node {
+  color: var(--blue);
+  font-weight: 600;
+}
+.paths .taken .flow-node {
+  background: var(--soft);
+  border-color: var(--blue);
+}
+#flow-graph[data-route="order"] {
+  --node: 49%;
+}
+[data-route="order"] .pipeline {
+  justify-content: center;
+}
+[data-route="order"] .next {
+  padding-top: 50px;
+}
+[data-route="order"] .next::before {
+  display: none;
+}
+[data-route="order"] .next::after {
+  top: 0;
+  height: 50px;
+}
+#flow-result {
+  font-size: 14px;
+  text-align: center;
+  margin: 0 0 16px;
+}
+#flow-demo .edit-title {
+  min-height: 34px;
+}
+#compare-flow {
+  border: none;
+  font-size: 13px;
+  padding: 0 8px;
+  min-height: 34px;
+  color: var(--blue);
+  background: var(--soft);
+}
+#flow-requests button:enabled {
+  border-color: color-mix(in srgb, var(--blue) 28%, var(--line));
+}
+#flow-requests button:enabled:hover {
+  border-color: var(--blue);
+  background: var(--soft);
+}
+#flow-demo .edit-controls {
+  margin-top: 15px;
+}
+#flow-status {
+  min-height: 23px;
 }
 #workflow {
   --size: 41px;
@@ -671,9 +878,53 @@ footer span {
     width: 100%;
   }
 }
-@media (max-width: 420px) {
+@media (max-width: 980px) and (min-width: 941px), (max-width: 474px) {
+  #flow-graph {
+    --node: 39%;
+  }
+  #flow-graph[data-route="order"] {
+    --node: 60%;
+  }
+  .flow-node {
+    padding: 7px 4px;
+    gap: 5px;
+    font-size: 13px;
+  }
+  .flow-node svg {
+    width: 17px;
+  }
+  .flow-node code,
+  .handoff {
+    font-size: 12px;
+  }
+}
+@media (max-width: 374px) {
+  .flow-node svg {
+    display: none;
+  }
   .examples button {
-    padding: 0 8px;
+    padding-inline: 1px;
+  }
+}
+@media (max-width: 420px) {
+  .demo-header .mono {
+    color: var(--blue);
+  }
+  #flow-demo .edit-title {
+    gap: 3px;
+  }
+  #flow-graph[data-route="order"] {
+    min-height: 156px;
+  }
+  #flow-version {
+    font-size: 11px;
+  }
+  #compare-flow {
+    padding-inline: 5px;
+    font-size: 12px;
+  }
+  .examples button {
+    padding: 0 3px;
   }
   .examples button span {
     display: none;

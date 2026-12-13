@@ -1,8 +1,24 @@
-# ForgeMind Studio 0.8.0
+# ForgeMind Studio 0.9.0
 
-用一句话生成工作流，接着用对话修改。ForgeMind 展示每项修改的原值、新值和条件分支走向，确认后才保存草稿。Rust 程序内嵌网页，以 SQLite 保存文档、工作流和运行记录。可以在个人电脑使用，也可用 Docker 部署一个带角色权限的团队工作区。
+用一句话生成工作流，再通过对话增删节点、调整条件和重新连线。ForgeMind 根据已注册的接口映射参数，展示修改前后的差异，确认后才保存草稿。Rust 程序内嵌网页，以 SQLite 保存文档、工作流和运行记录。可以在个人电脑使用，也可用 Docker 部署一个带角色权限的团队工作区。
 
 [English](README.en.md) · [官网](https://yuhangwu97.github.io/forgemind/) · [Docker 与成员权限](docs/team.md) · [业务模板](#业务模板库) · [快速试用](#不装模型也能试的第一个工作流) · [接入业务 API](#试跑业务-api-和人工审批) · [源码构建](#从源码构建) · [验证](#验证)
+
+## 从查订单到低库存审批
+
+打开[本机生成器](http://127.0.0.1:18788/#designer)，点「试用对话修改」。预览单步订单查询后，点「保存草稿并开始对话」。在新草稿中依次选择两条建议，每次点「预览修改」。
+
+> 在 n1 后添加工具“练习 · 库存查询”
+>
+> 在 n6 后添加条件，库存低于 10 时进入人工审批，否则直接输出
+
+![两轮对话自动提取订单 SKU、查询库存并添加审批分支](docs/topology.png)
+
+程序把 `/data/sku` 传给库存查询，再从 `/available` 提取库存数。试填 `8` 和 `10` 比较去向。切换「修改后」与「原流程」检查连线，点击节点可选择下一项操作。还可以说「交换 n10 的是和否分支」，再点「撤销上轮」。其他工作流请使用界面列出的实际节点编号。
+
+点「确认并保存」后再试运行。`FM4096` 库存 8，进入审批。`FM1024` 库存 12，直接输出。`FM404` 找不到订单，提前结束。练习使用模拟数据，无需业务凭据。没有模型时，可选「本地规则」。
+
+[英文官网交互演示](https://yuhangwu97.github.io/forgemind/#flow-demo) · [增删、重连与自动映射规则](docs/editing.md#修改节点与连线)
 
 ## 用两句话修改现有工作流
 
@@ -288,7 +304,9 @@ cargo clippy --locked --all-targets -- -D warnings
 
 单元测试与 Python 标准库集成测试无需真实模型。集成测试使用临时库、本地协议测试服务，覆盖文档替换、模板预览、节点图校验、两种分支、重启、发布隔离、MCP 调用和运行快照。`tests/connectors.py` 用临时服务核对 OpenAPI、Swagger、MCP、连续查询、变量保型与审批恢复。`tests/tools.py` 另外验证审批并发、重启续跑、失效申请、模拟写入、中断恢复与令牌隔离。
 
-`tests/editing.py`、`tests/approval_notify.py`、`tests/designer.py`、`tests/parameters.py`、`tests/team.py`、`tests/conversation.py` 和 `tests/automation.py` 已纳入默认测试。安装 Playwright 和 Chrome 后，可运行 `node tests/editing.cjs` 检查桌面和手机上的多轮修改、撤销与确认保存，运行 `node tests/designer.cjs` 验证中英文生成、预览、草稿和审批路径，再运行 `node tests/automation.cjs` 和 `node tests/workspace.cjs` 验证触发器、团队权限与会话恢复。
+`tests/topology.py`、`tests/editing.py`、`tests/approval_notify.py`、`tests/designer.py`、`tests/parameters.py`、`tests/team.py`、`tests/conversation.py` 和 `tests/automation.py` 已纳入默认测试。安装 Playwright 和 Chrome 后，可运行 `node tests/topology.cjs` 验证工具插入、映射、审批、重连和删除，运行 `node tests/editing.cjs` 检查桌面和手机上的多轮修改、撤销与确认保存，运行 `node tests/designer.cjs` 验证中英文生成、预览、草稿和审批路径，再运行 `node tests/automation.cjs` 和 `node tests/workspace.cjs` 验证触发器、团队权限与会话恢复。
+
+本地对话模型运行在 18789 时，可执行 `FORGEMIND_TEST_AI=1 python3 -B tests/topology.py` 与 `FORGEMIND_TEST_AI=1 node tests/topology.cjs`。前者验证本机 OpenAPI 练习服务收到的工单与审批预览一致，后者验证工作台五轮对话。
 
 可选的完整浏览器回归需要本机 Chrome、可由 Node 加载的 Playwright，以及上述地址可用的 qwen-local 模型。运行 `FORGEMIND_BIN=target/release/forgemind node tests/browser.cjs`。该脚本使用临时数据目录，验证导入、真实模型、工作流配置、引用、HTTP 和 MCP 答案，具体结果受模型能力影响。
 
@@ -303,5 +321,5 @@ cargo clippy --locked --all-targets -- -D warnings
 ```sh
 RUSTFLAGS="--remap-path-prefix=$HOME=/local" CFLAGS="-ffile-prefix-map=$HOME=/local" cargo build --release --locked
 python3 -B scripts/package-macos.py
-(cd dist && shasum -a 256 -c forgemind-0.8.0-SHA256SUMS)
+(cd dist && shasum -a 256 -c forgemind-0.9.0-SHA256SUMS)
 ```
