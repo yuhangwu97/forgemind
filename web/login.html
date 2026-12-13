@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>ForgeMind · 登录</title>
+    <link rel="stylesheet" href="/team.css" />
+    <script defer src="/i18n.js"></script>
+    <script defer src="/team.js"></script>
+  </head>
+  <body class="team-shell">
+    <header>
+      <strong>ForgeMind</strong
+      ><button data-language type="button">English</button>
+    </header>
+    <main class="sign-in">
+      <p class="kicker">FORGEMIND STUDIO</p>
+      <h1>登录团队工作区</h1>
+      <p>使用管理员分配的个人访问令牌。请勿将令牌发给其他人。</p>
+      <form id="signin">
+        <label for="accessKey">访问令牌</label>
+        <input
+          type="password"
+          maxlength="256"
+          id="accessKey"
+          required
+          autocomplete="current-password"
+          autofocus
+        />
+        <button type="submit" class="primary">登录</button>
+      </form>
+      <p id="error" role="alert"></p>
+    </main>
+  </body>
+</html>

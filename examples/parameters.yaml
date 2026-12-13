@@ -1,0 +1,62 @@
+openapi: 3.1.0
+info:
+  title: 仓库库存与订单变更
+  version: 1.0.0
+servers:
+  - url: http://127.0.0.1:18793
+paths:
+  /stock/{warehouse}:
+    get:
+      operationId: lookupWarehouseStock
+      summary: 查询仓库库存
+      description: 按仓库、商品编号和多个标签查询可用库存。示例仓库 east，商品编号 42。
+      parameters:
+        - {in: path, name: warehouse, required: true, schema: {type: string}}
+        - {in: query, name: id, required: true, schema: {type: integer, minimum: 1}}
+        - in: query
+          name: labels
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: {type: string}
+      responses:
+        '200': {description: 仓库、商品编号、标签和可用库存}
+  /accounts/{account}/orders/{order}:
+    parameters:
+      - {in: path, name: account, required: true, schema: {type: string}}
+      - {in: path, name: order, required: true, schema: {type: integer}}
+    patch:
+      operationId: updateOrder
+      summary: 修改订单
+      description: 传入客户代号、订单号、收件人和商品明细。示例服务只在内存中保存变更，不对外发送通知。
+      parameters:
+        - {in: query, name: notify, schema: {type: boolean, default: false}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recipient, items]
+              properties:
+                recipient: {$ref: '#/components/schemas/Recipient'}
+                items: {type: array, items: {$ref: '#/components/schemas/Item'}}
+      responses:
+        '200': {description: 变更编号、订单信息和接收到的请求体}
+components:
+  schemas:
+    Recipient:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
+        note: {type: [string, 'null']}
+    Item:
+      type: object
+      properties:
+        sku: {type: string}
+        qty: {type: integer, minimum: 1}
+        status: {type: string, enum: [new, ready], default: new}
+        id: {type: integer, readOnly: true}
+      required: [sku, qty]

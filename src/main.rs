@@ -1,4 +1,7 @@
 mod approvals;
+mod auth;
+mod automation;
+mod conversation;
 mod embedding;
 mod graph;
 mod mcp;
@@ -77,6 +80,9 @@ fn init() -> Result<App> {
  CREATE TABLE IF NOT EXISTS workflows(id INTEGER PRIMARY KEY AUTOINCREMENT,version INTEGER DEFAULT 1,flow TEXT NOT NULL, published TEXT);
  CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT,created INTEGER DEFAULT (unixepoch()),workflow INTEGER,version INTEGER,source TEXT,data TEXT NOT NULL);")?;
     db.execute_batch("CREATE INDEX IF NOT EXISTS pending_runs ON runs(json_extract(data,'$.status')) WHERE json_extract(data,'$.status')='waiting'")?;
+    auth::init(&db)?;
+    automation::init(&db)?;
+    conversation::init(&db)?;
     tools::init(&db)?;
     rag::init(&db)?;
     retrieval::init(&db)?;
@@ -152,6 +158,7 @@ async fn state(State(app): State<App>) -> Reply {
         None => false,
     };
     let p = app.provider.read().await;
+    let viewer = auth::current();
     let mut data = app
         .db(move |db| {
             let mut stmt = db.prepare(
@@ -179,8 +186,8 @@ async fn state(State(app): State<App>) -> Reply {
             let tx = db.unchecked_transaction()?;
             let counts = retrieval::stats(&tx)?;
             let waiting: i64 = tx.query_row(
-                "SELECT count(*) FROM runs WHERE json_extract(data,'$.status')='waiting'",
-                [],
+                "SELECT count(*) FROM runs WHERE json_extract(data,'$.status')='waiting' AND (?1 IS NULL OR owner=?1)",
+                [(viewer.role=="editor").then_some(viewer.name)],
                 |r| r.get(0),
             )?;
             let mut docs = vec![];
@@ -207,7 +214,10 @@ async fn state(State(app): State<App>) -> Reply {
     data["version"] = json!(env!("CARGO_PKG_VERSION"));
     data["embedding"]["running"] = json!(app.index.running());
     data["embedding"]["error"] = json!(*app.index.error.read().await);
-    data["executable"] = json!(std::env::current_exe().context("无法获取运行路径")?);
+    data["me"] = json!(auth::current());
+    if auth::current().role == "admin" {
+        data["executable"] = json!(std::env::current_exe().context("无法获取运行路径")?);
+    }
     data["provider"] = json!(p.0);
     data["has_key"] = json!(!p.1.is_empty());
     Ok(Json(data))
@@ -583,6 +593,7 @@ async fn search(State(app): State<App>, Json(input): Json<Search>) -> Reply {
 }
 #[derive(Deserialize)]
 struct Question {
+    conversation_id: Option<String>,
     expected_provider: Option<Provider>,
     question: String,
     version: Option<i64>,
@@ -645,16 +656,31 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
             "模型配置已更改，请核对后重新发布".into(),
         ));
     }
-    let run = runtime::run(&app, flow, question, provider, &key).await;
     let source = if live { "api" } else { "studio" };
+    let owner = auth::principal();
+    let turn = conversation::begin(
+        &app,
+        q.conversation_id,
+        id,
+        version,
+        source,
+        release.as_deref(),
+        &provider,
+    )
+    .await?;
+    let run = runtime::run_with_history(&app, flow, question, provider, &key, turn.history()).await;
     let raw = approvals::stored(&run, &release);
     let rid = app
         .db(move |db| {
-            db.execute(
-                "INSERT INTO runs(workflow,version,source,data) VALUES(?,?,?,?)",
-                params![id, version, source, raw],
+            let tx = db.transaction()?;
+            tx.execute(
+                "INSERT INTO runs(workflow,version,source,data,owner) VALUES(?,?,?,?,?)",
+                params![id, version, source, raw, owner],
             )?;
-            Ok(db.last_insert_rowid())
+            let rid = tx.last_insert_rowid();
+            turn.finish(&tx, rid)?;
+            tx.commit()?;
+            Ok(rid)
         })
         .await?;
     let mut result = json!(run);
@@ -663,7 +689,7 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
     if live && let Some(error) = run.error {
         return Err(Error(StatusCode::BAD_GATEWAY, error));
     }
-    if live && run.approval.is_some() {
+    if live && (run.approval.is_some() || auth::current().role == "runner") {
         return Ok(Json(approvals::receipt(&result)));
     }
     if run.approval.is_some() {
@@ -678,23 +704,24 @@ struct HistoryFilter {
     approvals: bool,
 }
 async fn history(State(app): State<App>, Query(filter): Query<HistoryFilter>) -> Reply {
-    let data = app
-        .db(move |db| {
+    let viewer = auth::current();
+    let data=app.db(move |db| {
             let columns = "SELECT id,created,workflow,version,source,json_extract(data,'$.flow.name'),
                substr(json_extract(data,'$.question'),1,128),json_extract(data,'$.ms'),
                json_extract(data,'$.tokens'),json_extract(data,'$.error') IS NOT NULL,
-               coalesce(json_extract(data,'$.status'), CASE WHEN json_extract(data,'$.error') IS NULL THEN 'succeeded' ELSE 'failed' END)
-             FROM runs";
-            let suffix = if filter.approvals {
-                "WHERE json_type(data,'$.approval')='object'
+               coalesce(json_extract(data,'$.status'), CASE WHEN json_extract(data,'$.error') IS NULL THEN 'succeeded' ELSE 'failed' END), owner, reviewer
+             FROM runs WHERE (?1 IS NULL OR owner=?1)";
+            let suffix = if filter.approvals || viewer.role=="reviewer" {
+                "AND json_type(data,'$.approval')='object'
                  ORDER BY CASE json_extract(data,'$.status') WHEN 'waiting' THEN 0 WHEN 'processing' THEN 1 ELSE 2 END, id DESC
                  LIMIT 200 + (SELECT count(*) FROM runs WHERE json_extract(data,'$.status') IN ('waiting','processing'))"
             } else {
                 "ORDER BY id DESC LIMIT 200"
             };
             let mut stmt = db.prepare(&format!("{columns} {suffix}"))?;
-            let rows = stmt.query_map([], |r| {
+            let rows = stmt.query_map([ (viewer.role=="editor").then_some(viewer.name) ], |r| {
                 Ok(json!({
+                   "owner":r.get::<_,String>(11)?,"reviewer":r.get::<_,Option<String>>(12)?,
                    "id": r.get::<_,i64>(0)?, "created": r.get::<_,i64>(1)?,
                    "workflow": r.get::<_,i64>(2)?, "version": r.get::<_,i64>(3)?,
                    "source": r.get::<_,String>(4)?, "name": r.get::<_,String>(5)?,
@@ -708,31 +735,22 @@ async fn history(State(app): State<App>, Query(filter): Query<HistoryFilter>) ->
     Ok(Json(json!(data)))
 }
 async fn record(State(app): State<App>, Path(id): Path<i64>) -> Reply {
-    let (data, v, source, workflow) = app
-        .db(move |db| {
-            Ok(db
-                .query_row(
-                    "SELECT data,version,source,workflow FROM runs WHERE id=?",
-                    [id],
-                    |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, i64>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, i64>(3)?,
-                        ))
-                    },
-                )
-                .optional()?)
-        })
-        .await?
-        .ok_or_else(missing)?;
+    let viewer = auth::current();
+    let (data, v, source, workflow, owner, reviewer) = app.db(move|db|{
+        Ok(db.query_row("SELECT data,version,source,workflow,owner,reviewer FROM runs WHERE id=? AND (? IS NULL OR owner=?) AND (?=0 OR json_type(data,'$.approval')='object')",
+            params![id,(viewer.role=="editor").then_some(&viewer.name),viewer.name,viewer.role=="reviewer"],
+            |r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?, r.get::<_,i64>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?))).optional()?)
+    }).await?.ok_or_else(missing)?;
     let mut r: Value = serde_json::from_str(&data).context("历史记录解析失败")?;
     if let Some(obj) = r.as_object_mut() {
         obj.remove("release");
     }
     r["id"] = json!(id);
     r["version"] = json!(v);
+    if owner != "local" || auth::current().team {
+        r["owner"] = json!(owner);
+        r["reviewer"] = json!(reviewer);
+    }
     if r["approval"].is_object() {
         r["source"] = json!(source);
         r["workflow"] = json!(workflow);
@@ -760,18 +778,33 @@ async fn remove_run(State(app): State<App>, Path(id): Path<i64>) -> Reply {
     Ok(Json(json!({"deleted":true})))
 }
 
-async fn local_only(State(port): State<u16>, req: Request, next: Next) -> Response {
+async fn local_only(
+    State((port, origin)): State<(u16, Option<String>)>,
+    req: Request,
+    next: Next,
+) -> Response {
     let h = req.headers();
     let host = h
         .get("host")
         .and_then(|x| x.to_str().ok())
         .unwrap_or_default();
-    if ![format!("localhost:{port}"), format!("127.0.0.1:{port}")]
-        .iter()
-        .any(|v| v == host)
-        || h.get("origin")
-            .is_some_and(|v| v != format!("http://{host}").as_str())
-        || (req.uri().path().starts_with("/api/")
+    let expected = if origin
+        .as_deref()
+        .is_some_and(|s| s.strip_prefix("https://") == Some(host))
+    {
+        format!("https://{host}")
+    } else if host == format!("localhost:{port}") || host == format!("127.0.0.1:{port}") {
+        format!("http://{host}")
+    } else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let matched = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|p| p.as_str())
+        .unwrap_or("");
+    if h.get("origin").is_some_and(|v| v != expected.as_str())
+        || ((matched.starts_with("/api/") || req.uri().path().starts_with("/api/"))
             && !h.get("x-forgemind").is_some_and(|v| v == "1"))
     {
         return StatusCode::FORBIDDEN.into_response();
@@ -789,8 +822,45 @@ async fn local_only(State(port): State<u16>, req: Request, next: Next) -> Respon
     }
     r
 }
-fn router(app: App, port: u16) -> Router {
+fn ui_assets() -> Router<App> {
+    let mut routes = Router::new();
+    macro_rules! assets {
+  ($mime:literal, $($name:literal),+)=>{$(
+    routes=routes.route(concat!("/",$name),get(||async{([("content-type",concat!($mime,"; charset=utf-8"))],include_str!(concat!("../web/",$name)))}));
+  )+};
+ }
+    assets!(
+        "text/javascript",
+        "app.js",
+        "graph.js",
+        "workflow.js",
+        "published.js",
+        "connectors.js",
+        "tools.js",
+        "team.js",
+        "i18n.js",
+        "tools-en.js",
+        "graph-en.js",
+        "workspace.js"
+    );
+    assets!(
+        "text/css",
+        "graph.css",
+        "tools.css",
+        "team.css",
+        "workspace.css"
+    );
+    routes
+}
+fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> Router {
     Router::new()
+        .merge(auth::routes())
+        .merge(automation::routes())
+        .merge(conversation::router())
+        .route(
+            "/health",
+            get(|| async { Json(json!({"status":"ok","version":env!("CARGO_PKG_VERSION")})) }),
+        )
         .route(
             "/",
             get(|| async { Html(include_str!("../web/index.html")) }),
@@ -799,81 +869,10 @@ fn router(app: App, port: u16) -> Router {
             "/app/{id}",
             get(|| async { Html(include_str!("../web/published.html")) }),
         )
-        .route(
-            "/published.js",
-            get(|| async {
-                (
-                    [("content-type", "text/javascript; charset=utf-8")],
-                    include_str!("../web/published.js"),
-                )
-            }),
-        )
-        .route(
-            "/graph.css",
-            get(|| async {
-                (
-                    [("content-type", "text/css; charset=utf-8")],
-                    include_str!("../web/graph.css"),
-                )
-            }),
-        )
-        .route(
-            "/graph.js",
-            get(|| async {
-                (
-                    [("content-type", "text/javascript; charset=utf-8")],
-                    include_str!("../web/graph.js"),
-                )
-            }),
-        )
-        .route(
-            "/workflow.js",
-            get(|| async {
-                (
-                    [("content-type", "text/javascript; charset=utf-8")],
-                    include_str!("../web/workflow.js"),
-                )
-            }),
-        )
-        .route(
-            "/app.js",
-            get(|| async {
-                (
-                    [("content-type", "text/javascript; charset=utf-8")],
-                    include_str!("../web/app.js"),
-                )
-            }),
-        )
+        .merge(ui_assets())
         .route(
             "/guide.md",
             get(|| async { include_str!("../examples/入门指南.md") }),
-        )
-        .route(
-            "/connectors.js",
-            get(|| async {
-                (
-                    [("content-type", "text/javascript; charset=utf-8")],
-                    include_str!("../web/connectors.js"),
-                )
-            }),
-        )
-        .route(
-            "/tools.js",
-            get(|| async {
-                (
-                    [("content-type", "text/javascript; charset=utf-8")],
-                    include_str!("../web/tools.js"),
-                )
-            }),
-        )
-        .route(
-            "/tools.css",
-            get(|| async {
-                (
-                    [("content-type", "text/css; charset=utf-8")],
-                    include_str!("../web/tools.css"),
-                )
-            }),
         )
         .route("/api/state", get(state))
         .route(
@@ -914,7 +913,8 @@ fn router(app: App, port: u16) -> Router {
         .route("/api/approvals/waiting", get(approvals::waiting))
         .route("/api/runs", get(history))
         .route("/api/runs/{id}", get(record).delete(remove_run))
-        .layer(middleware::from_fn_with_state(port, local_only))
+        .layer(middleware::from_fn_with_state(access, auth::check))
+        .layer(middleware::from_fn_with_state((port, origin), local_only))
         .with_state(app)
 }
 #[tokio::main]
@@ -925,14 +925,46 @@ async fn main() -> Result<()> {
     ensure!(port > 0, "FORGEMIND_PORT 不能为 0");
     match env::args().nth(1).as_deref() {
         Some("mcp") => return mcp::serve(port).await,
+        Some("health") => {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(std::time::Duration::from_secs(3))
+                .build()?;
+            client
+                .get(format!("http://127.0.0.1:{port}/health"))
+                .send()
+                .await?
+                .error_for_status()?;
+            return Ok(());
+        }
         None | Some("start") => {}
-        _ => anyhow::bail!("Usage: forgemind [start|mcp]"),
+        _ => anyhow::bail!("Usage: forgemind [start|mcp|health]"),
     }
     let app = init()?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+    let bind = env::var("FORGEMIND_BIND").unwrap_or_else(|_| "127.0.0.1".into());
+    let origin = env::var("FORGEMIND_ORIGIN").ok().filter(|s| !s.is_empty());
+    if let Some(s) = &origin {
+        let url = reqwest::Url::parse(s)?;
+        ensure!(
+            url.scheme() == "https" && url.origin().ascii_serialization() == *s,
+            "FORGEMIND_ORIGIN 需要完整 HTTPS 来源，不含路径"
+        );
+    }
+    let team = auth::Access::requested()?;
+    ensure!(
+        matches!(bind.as_str(), "127.0.0.1" | "0.0.0.0"),
+        "FORGEMIND_BIND 仅支持 127.0.0.1 或 0.0.0.0"
+    );
+    ensure!(
+        team || (bind == "127.0.0.1" && origin.is_none()),
+        "对外监听必须开启团队模式"
+    );
+    let listener = tokio::net::TcpListener::bind((bind.as_str(), port))
         .await
         .context("端口被占用，请检查已有服务或设置 FORGEMIND_PORT")?;
-    let _workspace = approvals::recover(&app)?;
+    let _workspace = approvals::recover(&app, team)?;
+    let access = auth::Access::new(&app, origin.is_some(), team)?;
+    tokio::spawn(automation::worker(app.clone()));
     eprintln!(
         "ForgeMind Studio  http://127.0.0.1:{port}  ·  {}",
         app.path.display()
@@ -941,6 +973,6 @@ async fn main() -> Result<()> {
         tokio::spawn(retrieval::Index::worker(app.clone()));
         app.index.notify();
     }
-    axum::serve(listener, router(app, port)).await?;
+    axum::serve(listener, router(app, port, origin, access)).await?;
     Ok(())
 }

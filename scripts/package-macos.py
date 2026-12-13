@@ -12,13 +12,15 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 BIN = ROOT / "target/release/forgemind"
-BASE = ["README.md", "README.en.md", "docs/*.png", "安装本地模型.command", "启动 ForgeMind.command", "examples/*.yaml", "examples/business-api.py",
+BASE = ["README.md", "README.en.md", "docs/*.png", "docs/*.md", "安装本地模型.command",
+        "启动 ForgeMind.command", "examples/*.yaml", "examples/business-api.py",
         "scripts/setup-models-macos.sh", "scripts/macos/*/run.sh", "scripts/macos/*/SOURCES.md"]
-SOURCE = BASE + [".gitignore", "Cargo.lock", "Cargo.toml", "package.json", "src/*.rs",
-                 "web/index.html", "web/app.js", "web/graph.js", "web/graph.css",
-                 "web/connectors.js", "web/tools.js", "web/tools.css", "web/workflow.js", "web/published.html", "web/published.js",
-                 "examples/*.md", "tests/*.py",
-                 "tests/*.cjs", "scripts/test.sh", "scripts/dev.sh", "scripts/package-macos.py"]
+SOURCE = BASE + [".gitignore", ".dockerignore", "Dockerfile", "compose.yaml",
+                 "Cargo.lock", "Cargo.toml", "package.json", "src/**/*.rs",
+                 "web/*.html", "web/*.js", "web/*.css", "docs/.nojekyll",
+                 "docs/index.html", "docs/site.css", "docs/site.js", "examples/*.md",
+                 "tests/*.py", "tests/*.cjs", "scripts/test.sh", "scripts/dev.sh",
+                 "scripts/package-macos.py"]
 
 
 def notices(packages):

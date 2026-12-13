@@ -1,6 +1,6 @@
 //! Local OpenAPI preview. This module never opens sockets, fetches references,
 //! or submits examples. The client selects the resulting registrations.
-use crate::{Reply, tools};
+use crate::{Reply, tools, tools::parameters as mapping};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use axum::Json;
 use serde::Deserialize;
@@ -148,88 +148,246 @@ fn parameters<'a>(doc: &'a Value, path: &'a Value, op: &'a Value) -> Result<Vec<
     Ok(map.into_values().collect())
 }
 
-fn body_fields(doc: &Value, schema: &Value) -> Result<(String, String)> {
-    let schema = deref(doc, schema)?;
-    ensure!(
-        schema.get("type").is_none() || schema["type"] == "object",
-        "请求体必须为 JSON 对象"
-    );
-    let fields = schema["properties"]
-        .as_object()
-        .context("缺少 JSON 对象字段定义")?;
-    ensure!(fields.len() <= 64, "请求体字段超过 64 个");
-    let required = match schema.get("required") {
-        Some(v) => v.as_array().context("required 应为字段名数组")?.as_slice(),
-        None => &[],
-    };
-    ensure!(
-        required.len() <= 64
-            && required
-                .iter()
-                .all(|k| k.as_str().is_some_and(|k| fields.contains_key(k))),
-        "必填字段定义不完整"
-    );
-    let mut body = Map::new();
-    let mut candidates = Vec::new();
-    let mut with_defaults = Vec::new();
-    for (name, raw) in fields {
+// Resolve references into a bounded, portable subset. Never persist arbitrary
+// OpenAPI extensions, examples or remote links in a tool.
+struct Expand<'a> {
+    doc: &'a Value,
+    nodes: usize,
+    bytes: usize,
+}
+
+impl Expand<'_> {
+    fn node(&mut self, raw: &Value, depth: usize) -> Result<Value> {
+        self.nodes += 1;
         ensure!(
-            name.len() <= 128 && !name.trim().is_empty() && name.trim() == name,
-            "请求字段名无效"
+            self.nodes <= mapping::MAX_NODES && depth <= mapping::MAX_DEPTH,
+            "参数定义过深、过大或含循环引用"
         );
-        let field = deref(doc, raw)?;
-        if field["readOnly"] == true {
-            continue;
+        let src = deref(self.doc, raw)?;
+        ensure!(
+            src.is_object()
+                && !["not", "if", "then", "else"]
+                    .iter()
+                    .any(|k| src.get(k).is_some()),
+            "参数需有明确的单一结构，暂不支持条件和联合类型"
+        );
+        ensure!(
+            !matches!(src["format"].as_str(), Some("password" | "binary" | "byte")),
+            "不能导入凭据或文件参数"
+        );
+        // Some generators use anyOf: [T, null] for optional properties.
+        // Accept only that unambiguous combination, without guessing a branch.
+        if let Some(union) = src.get("anyOf").or_else(|| src.get("oneOf")) {
+            let pair = union
+                .as_array()
+                .filter(|a| a.len() == 2)
+                .context("仅支持单一类型或可空类型")?;
+            let member = match (pair[0]["type"] == "null", pair[1]["type"] == "null") {
+                (true, false) => &pair[1],
+                (false, true) => &pair[0],
+                _ => bail!("仅支持单一类型或可空类型"),
+            };
+            let mut inner = self.node(member, depth + 1)?;
+            inner["nullable"] = json!(true);
+            if let Some(v) = src.get("default").filter(|v| !v.is_null()) {
+                ensure!(
+                    !v.is_array() && !v.is_object() && v.as_str().is_none_or(|s| s.len() <= 2048),
+                    "仅支持标量默认值"
+                );
+                inner["default"] = v.clone();
+            }
+            return Ok(inner);
         }
-        let mandatory = required.iter().any(|k| k == name);
-        ensure!(
-            !tools::auth_key(name) && field["format"] != "password",
-            "含鉴权或凭据字段，不能自动导入"
-        );
-        let fixed = field.get("const").or_else(|| {
-            field["enum"]
+        let mut nullable = src["nullable"] == true;
+        let kind = if let Some(types) = src["type"].as_array() {
+            ensure!(
+                types.len() == 2 && types.iter().any(|v| v == "null"),
+                "仅支持单一类型或可空类型"
+            );
+            nullable = true;
+            types.iter().find(|v| *v != "null").and_then(Value::as_str)
+        } else {
+            src["type"].as_str()
+        }
+        .or_else(|| {
+            if src.get("properties").is_some() || src.get("allOf").is_some() {
+                Some("object")
+            } else if src.get("items").is_some() {
+                Some("array")
+            } else {
+                match src.get("const").unwrap_or(&src["enum"][0]) {
+                    Value::String(_) => Some("string"),
+                    Value::Number(n) if n.is_i64() || n.is_u64() => Some("integer"),
+                    Value::Number(_) => Some("number"),
+                    Value::Bool(_) => Some("boolean"),
+                    _ => None,
+                }
+            }
+        })
+        .context("参数缺少类型")?;
+        let mut node = json!({"type":kind});
+        if nullable {
+            node["nullable"] = json!(true);
+        }
+        match kind {
+            "object" => {
+                let mut props = Map::new();
+                let mut required = Vec::new();
+                if let Some(all) = src.get("allOf") {
+                    let parts = all.as_array().context("allOf 应为数组")?;
+                    ensure!(parts.len() <= 16, "组合结构超过 16 项");
+                    for part in parts {
+                        let mut group = self.node(part, depth + 1)?;
+                        let Value::Object(fields) = group["properties"].take() else {
+                            bail!("仅支持合并对象类型的 allOf")
+                        };
+                        for (name, value) in fields {
+                            ensure!(props.insert(name, value).is_none(), "allOf 包含重复字段");
+                        }
+                        if let Some(names) = group["required"].as_array() {
+                            required.extend_from_slice(names);
+                        }
+                    }
+                }
+                let mut readonly = Vec::new();
+                if let Some(fields) = src.get("properties") {
+                    let fields = fields.as_object().context("properties 应为对象")?;
+                    ensure!(fields.len() <= 64, "对象字段超过 64 个");
+                    for (name, child) in fields {
+                        if deref(self.doc, child)?["readOnly"] == true {
+                            readonly.push(name.as_str());
+                            continue;
+                        }
+                        mapping::field_name(name)?;
+                        ensure!(
+                            props
+                                .insert(name.clone(), self.node(child, depth + 1)?)
+                                .is_none(),
+                            "对象包含重复字段"
+                        );
+                    }
+                }
+                if let Some(names) = src.get("required") {
+                    let names = names.as_array().context("required 应为字段名数组")?;
+                    ensure!(names.len() <= 64, "必填字段过多");
+                    for key in names {
+                        let k = key.as_str().context("必填字段名称无效")?;
+                        if readonly.contains(&k) {
+                            continue;
+                        }
+                        ensure!(props.contains_key(k), "缺少必填字段定义");
+                        if !required.contains(key) {
+                            required.push(key.clone());
+                        }
+                    }
+                }
+                ensure!(!props.is_empty(), "对象缺少可写的命名字段");
+                node["properties"] = Value::Object(props);
+                if !required.is_empty() {
+                    node["required"] = Value::Array(required);
+                }
+            }
+            "array" => node["items"] = self.node(&src["items"], depth + 1)?,
+            "string" | "integer" | "number" | "boolean" => {
+                for key in [
+                    "const",
+                    "default",
+                    "enum",
+                    "minimum",
+                    "maximum",
+                    "minLength",
+                    "maxLength",
+                ] {
+                    if let Some(v) = src.get(key) {
+                        if nullable && key == "default" && v.is_null() {
+                            continue;
+                        }
+                        ensure!(
+                            !v.is_object() && (!v.is_array() || key == "enum"),
+                            "仅支持标量默认值"
+                        );
+                        if key == "enum" {
+                            ensure!(
+                                v.as_array().is_some_and(|a| a.len() <= 64
+                                    && a.iter().all(|i| !i.is_array() && !i.is_object())),
+                                "枚举值无效或过多"
+                            );
+                        }
+                        self.bytes += v.to_string().len();
+                        ensure!(self.bytes <= mapping::MAX_SCHEMA, "参数映射超过 24 KiB");
+                        node[key] = if nullable && key == "enum" {
+                            Value::Array(
+                                v.as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .filter(|v| !v.is_null())
+                                    .cloned()
+                                    .collect(),
+                            )
+                        } else {
+                            v.clone()
+                        };
+                    }
+                }
+            }
+            _ => bail!("不支持该参数类型"),
+        }
+        Ok(node)
+    }
+}
+
+// Keep v0.5's plain-text input only when it loses no dynamic fields.
+fn legacy(groups: &Map<String, Value>) -> Option<(String, String, bool)> {
+    if groups.len() != 1 {
+        return None;
+    }
+    let (location, group) = groups.iter().next()?;
+    let fields = group.get("properties")?.as_object()?;
+    if location != "body" {
+        let (name, spec) = fields.iter().next()?;
+        if fields.len() == 1
+            && spec.as_object()?.len() == 1
+            && matches!(
+                spec["type"].as_str(),
+                Some("string" | "integer" | "number" | "boolean")
+            )
+        {
+            return Some((name.clone(), String::new(), location == "path"));
+        }
+        return None;
+    }
+    if group["nullable"] == true {
+        return None;
+    }
+    let mut dynamic = None;
+    let mut constants = Map::new();
+    for (name, spec) in fields {
+        let fixed = spec.get("const").or_else(|| {
+            spec["enum"]
                 .as_array()
                 .filter(|a| a.len() == 1)
                 .map(|a| &a[0])
         });
-        let text_field = field["type"] == "string" && field["format"] != "binary";
-        if let Some(v) = fixed.or_else(|| field.get("default")) {
-            ensure!(
-                !v.is_array()
-                    && !v.is_object()
-                    && v.as_str()
-                        .is_none_or(|s| s.len() <= 2048 && !s.contains("{{") && !s.contains("}}")),
-                "仅支持简单标量默认值"
-            );
-            if fixed.is_none() && text_field {
-                with_defaults.push((name, mandatory));
+        if spec["type"] == "string"
+            && fixed.is_none()
+            && (spec.as_object()?.len() == 1
+                || (fields.len() == 1
+                    && spec.get("default").is_some()
+                    && spec.as_object()?.len() == 2))
+        {
+            if dynamic.replace(name).is_some() {
+                return None;
             }
-            body.insert(name.clone(), v.clone());
-        } else if text_field {
-            candidates.push((name, mandatory));
-        } else if mandatory {
-            bail!("必填字段需要静态默认值或字符串输入");
+        } else {
+            constants.insert(name.clone(), fixed.or_else(|| spec.get("default"))?.clone());
         }
     }
-    // Generators often set default: "" on the sole input. A default can
-    // be overridden, unlike a const or a singleton enum.
-    if candidates.is_empty() {
-        candidates = with_defaults;
+    let name = dynamic?;
+    if constants.is_empty() {
+        return Some((name.clone(), String::new(), false));
     }
-    if candidates.iter().any(|(_, required)| *required) {
-        candidates.retain(|(_, required)| *required);
-    }
-    ensure!(
-        candidates.len() == 1,
-        "需有一个明确的字符串输入字段，其他必填字段需有固定值"
-    );
-    let name = candidates[0].0;
-    body.remove(name);
-    if body.is_empty() {
-        return Ok((name.clone(), String::new()));
-    }
-    body.insert(name.clone(), Value::String("{{input}}".into()));
-    Ok((String::new(), Value::Object(body).to_string()))
+    constants.insert(name.clone(), json!("{{input}}"));
+    Some((String::new(), Value::Object(constants).to_string(), false))
 }
 
 struct ContextSpec<'a> {
@@ -264,65 +422,98 @@ impl ContextSpec<'_> {
         };
         ensure!(!server.is_empty(), "请填写完整的服务器前缀");
         let params = parameters(doc, item, op)?;
-        let mut path_param = false;
-        let (field, template) = if method == "GET" {
-            ensure!(
-                op.get("requestBody").is_none() && params.len() == 1,
-                "GET 需要单个查询或路径参数"
-            );
-            let p = params[0];
-            path_param = p["in"] == "path";
-            ensure!(path_param || p["in"] == "query", "GET 只支持查询或路径参数");
-            let style = if path_param { "simple" } else { "form" };
-            ensure!(
-                p.get("style").is_none_or(|s| s == style),
-                "不支持该 GET 参数的序列化方式"
-            );
-            let schema = if self.swagger {
-                p
-            } else {
-                deref(doc, &p["schema"])?
-            };
-            ensure!(
-                matches!(
-                    schema["type"].as_str(),
-                    Some("string" | "number" | "integer" | "boolean")
-                ),
-                "GET 只支持简单参数"
-            );
-            let name = p["name"].as_str().context("缺少字段名")?;
-            ensure!(
-                !tools::auth_key(name) && schema["format"] != "password",
-                "不能将凭据作为 GET 参数"
-            );
-            (name.to_owned(), String::new())
-        } else {
-            let schema = if self.swagger {
+        let mut expand = Expand {
+            doc,
+            nodes: 0,
+            bytes: 0,
+        };
+        let mut groups = Map::new();
+        let mut body = None;
+        for p in params {
+            let location = p["in"].as_str().context("参数位置无效")?;
+            if self.swagger && location == "body" {
                 ensure!(
-                    params.len() == 1 && params[0]["in"] == "body",
+                    body.replace(&p["schema"]).is_none(),
                     "写入只支持一个 JSON 请求体"
                 );
-                if let Some(consumes) = op.get("consumes").or_else(|| doc.get("consumes")) {
-                    ensure!(
-                        consumes
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(|m| m == "application/json")),
-                        "该操作不接受 application/json"
-                    );
-                }
-                &params[0]["schema"]
-            } else {
-                ensure!(params.is_empty(), "写入不支持额外的查询、路径或请求头参数");
-                let body = deref(doc, &op["requestBody"])?;
-                body["content"]["application/json"]
+                continue;
+            }
+            ensure!(
+                matches!(location, "query" | "path"),
+                "仅支持路径、查询和 JSON 请求体参数，不能导入请求头或 Cookie"
+            );
+            let name = p["name"].as_str().context("缺少参数名")?;
+            mapping::field_name(name)?;
+            let style = if location == "path" { "simple" } else { "form" };
+            ensure!(
+                p.get("style").is_none_or(|s| s == style),
+                "不支持该参数的序列化方式"
+            );
+            let mut spec = expand.node(if self.swagger { p } else { &p["schema"] }, 2)?;
+            // Absent optional query values are omitted on the wire. HTTP
+            // query parameters have no portable representation for JSON null.
+            if location == "query" {
+                spec.as_object_mut().unwrap().remove("nullable");
+            }
+            if spec["type"] == "array" {
+                ensure!(location == "query", "路径参数必须是标量");
+                let explode = if self.swagger {
+                    match p["collectionFormat"].as_str().unwrap_or("csv") {
+                        "multi" => true,
+                        "csv" => false,
+                        _ => bail!("查询数组仅支持 multi 或 csv"),
+                    }
+                } else {
+                    p["explode"].as_bool().unwrap_or(true)
+                };
+                spec["explode"] = json!(explode);
+            }
+            let section = groups
+                .entry(location)
+                .or_insert_with(|| json!({"type":"object","properties":{},"required":[]}));
+            section["properties"][name] = spec;
+            if location == "path" || p["required"] == true {
+                section["required"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(name));
+            }
+        }
+        if self.swagger {
+            if body.is_some()
+                && let Some(consumes) = op.get("consumes").or_else(|| doc.get("consumes"))
+            {
+                ensure!(
+                    consumes
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|m| m == "application/json")),
+                    "该操作不接受 application/json"
+                );
+            }
+        } else if let Some(raw) = op.get("requestBody") {
+            let request = deref(doc, raw)?;
+            body = Some(
+                request["content"]["application/json"]
                     .get("schema")
-                    .context("缺少 application/json 请求体定义")?
-            };
-            body_fields(doc, schema)?
-        };
-        let mut reg = json!({"method":method,"url":format!("{server}{path}"),"input_field":field,
-            "body_template":template,"path_param":path_param,"result_pointer":"",
-            "requires_token":auth(doc,op,self.swagger)?,"mcp_tool":""});
+                    .context("缺少 application/json 请求体定义")?,
+            );
+        }
+        if let Some(schema) = body {
+            ensure!(method != "GET", "GET 不能使用 JSON 请求体");
+            groups.insert("body".into(), expand.node(schema, 1)?);
+        }
+        ensure!(!groups.is_empty(), "请声明路径、查询或 JSON 请求体参数");
+        let mut reg = json!({"method":method,"url":format!("{server}{path}"),"input_field":"","body_template":"",
+            "path_param":false,"result_pointer":"","requires_token":auth(doc,op,self.swagger)?,"mcp_tool":""});
+        let mapped = Value::Object(groups);
+        mapping::validate(&mapped, reg["url"].as_str().unwrap(), method)?;
+        if let Some((field, template, path_param)) = legacy(mapped.as_object().unwrap()) {
+            reg["input_field"] = json!(field);
+            reg["body_template"] = json!(template);
+            reg["path_param"] = json!(path_param);
+        } else {
+            reg["request_schema"] = mapped;
+        }
         // The same validation runs again in the import transaction.
         let (name, description) = labels(op, path, method);
         reg["name"] = json!(name);
@@ -397,7 +588,8 @@ fn inspect(input: Spec) -> Result<Value> {
                 Ok(v) => (v, String::new()),
                 Err(e) => (Value::Null, e.to_string()),
             };
-            ops.push(json!({"method":method,"path":path,"name":name,"description":description,"reason":reason,"registration":registration}));
+            let example = registration.get("request_schema").map(mapping::example);
+            ops.push(json!({"method":method,"path":path,"name":name,"description":description,"reason":reason,"registration":registration,"input_example":example}));
             ensure!(ops.len() <= 500, "操作数量超过 500");
         }
     }
@@ -471,7 +663,6 @@ paths:
                 "schemas":{
                     "Ticket":{"type":"object","required":["title","project"],"properties":{
                         "title":{"type":"string","example":"do-not-copy"},
-                        "note":{"type":"string"},
                         "project":{"type":"string","const":"ops"},
                         "priority":{"type":"integer","default":2}
                     }}
@@ -571,5 +762,73 @@ paths:
         assert!(inspect_text(&"x".repeat(1024 * 1024 + 1), None).is_err());
         assert!(parse("x: &node [1]\ny: *node").is_err());
         assert!(parse("description: |\n  **Bold** docs, accepts */*").is_ok());
+    }
+
+    #[test]
+    fn generated_nullable_unions_keep_their_type() -> Result<()> {
+        let src = json!({"type":"object","properties":{
+            "count":{"anyOf":[{"type":"integer","minimum":1},{"type":"null"}],"default":2},
+            "note":{"oneOf":[{"type":"null"},{"type":"string"}]}
+        }});
+        let mut expand = Expand {
+            doc: &src,
+            nodes: 0,
+            bytes: 0,
+        };
+        let body = expand.node(&src, 1)?;
+        assert_eq!(
+            body["properties"]["count"],
+            json!({"type":"integer","minimum":1,"nullable":true,"default":2})
+        );
+        assert_eq!(
+            body["properties"]["note"],
+            json!({"type":"string","nullable":true})
+        );
+        assert!(
+            expand
+                .node(&json!({"anyOf":[{"type":"number"},{"type":"string"}]}), 1)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn swagger_body_and_openapi_nested_ref_limits() -> Result<()> {
+        let spec = r#"
+swagger: '2.0'
+paths:
+  /items/{id}:
+    put:
+      parameters:
+        - {name: id, in: path, type: integer, required: true}
+        - {name: flags, in: query, type: array, items: {type: integer}}
+        - {name: data, in: body, schema: {$ref: '#/definitions/Order'}}
+definitions:
+  Order:
+    allOf:
+      - {type: object, properties: {region: {type: string}}}
+      - {type: object, properties: {count: {type: integer}, items: {type: array, items: {type: boolean}}}}
+"#;
+        let doc = inspect_text(spec, Some("https://example.invalid"))?;
+        let op = &doc["operations"][0];
+        assert_eq!(op["reason"], "");
+        let schema = &op["registration"]["request_schema"];
+        assert_eq!(schema["query"]["properties"]["flags"]["explode"], false);
+        let sample: Value = serde_json::from_str(op["input_example"].as_str().unwrap())?;
+        assert_eq!(
+            sample["body"],
+            json!({"region":"text","count":1,"items":[false]})
+        );
+        for change in [
+            "{$ref: '#/definitions/Order'}",
+            "{type: object, properties: {apiKey: {type: string}}}",
+            "{$ref: 'https://example.invalid/external'}",
+        ] {
+            let problematic = spec.replace("{type: boolean}", change);
+            let result = inspect_text(&problematic, Some("https://example.invalid"))?;
+            let row = &result["operations"][0];
+            assert!(row["registration"].is_null() && row["reason"] != "");
+        }
+        Ok(())
     }
 }

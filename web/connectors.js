@@ -137,7 +137,7 @@ window.connectorAction = (() => {
   function operationRow(op, i) {
     const reg = op.registration;
     const title =
-      "<span><b>" +
+      '<span><b translate="no">' +
       esc(op.name) +
       "</b><code>" +
       esc(op.method) +
@@ -152,7 +152,9 @@ window.connectorAction = (() => {
         esc(op.reason || "此操作暂不支持导入。") +
         "</p></div>"
       );
-    const fields = reg.body_template
+    const fields = reg.request_schema
+      ? mappingInfo(reg.request_schema, op.input_example)
+      : reg.body_template
       ? field(
           "JSON 模板",
           '<textarea class="api-body mono" spellcheck="false" rows="4">' +
@@ -212,7 +214,7 @@ window.connectorAction = (() => {
       const name = value("name"),
         input_field = value("input"),
         body_template = value("body");
-      if (!name || (!input_field && !body_template))
+      if (!name || (!input_field && !body_template && !reg.request_schema))
         throw Error("第 " + (i + 1) + " 项缺少名称、输入字段或请求模板。");
       return {
         name,
@@ -221,6 +223,7 @@ window.connectorAction = (() => {
         description: value("description"),
         input_field,
         body_template,
+        request_schema: reg.request_schema,
         path_param: reg.path_param,
         result_pointer: value("pointer"),
         requires_token: row.querySelector(".api-auth").checked,
@@ -261,8 +264,8 @@ window.connectorAction = (() => {
       data.tools
         .map((t, i) =>
           item(
-            esc(t.name),
-            esc(t.description || "无说明"),
+            '<span translate="no">' + esc(t.name) + "</span>",
+            t.description ? '<span translate="no">' + esc(t.description) + "</span>" : "无说明",
             "plug",
             "chooseMcp:" + i,
           ),
@@ -278,7 +281,7 @@ window.connectorAction = (() => {
     const first =
       schema.required?.[0] || Object.keys(schema.properties || {})[0] || "";
     $("connectorEdit").innerHTML =
-      "<h3>" +
+      '<h3 translate="no">' +
       esc(t.name) +
       "</h3><code>" +
       esc(draft.url) +

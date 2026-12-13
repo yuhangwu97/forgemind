@@ -1,0 +1,68 @@
+.auto-line {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding: 16px 0;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.auto-line p,
+.auto-help p {
+  color: var(--muted);
+  margin-top: 6px;
+  font-size: 13px;
+}
+.auto-line details {
+  padding: 5px 0;
+  border: 0;
+  font-size: 13px;
+}
+.auto-line summary,
+.auto-help summary {
+  color: var(--blue);
+}
+.auto-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.auto-help {
+  margin: 0 0 25px;
+  overflow-wrap: anywhere;
+}
+.automation .spread {
+  margin-bottom: 12px;
+}
+.automation small.error {
+  display: block;
+  min-width: 125px;
+  max-width: 245px;
+  margin-top: 4px;
+}
+.automation td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.automation td:first-child {
+  min-width: 112px;
+}
+#autoHookHint {
+  margin: -8px 0 16px;
+  font-size: 13px;
+  color: var(--muted);
+}
+#hookSecret {
+  font-family: var(--mono);
+}
+dialog:has(#autoName),
+dialog:has(#hookSecret) {
+  width: min(560px, 94vw);
+}
+@media (max-width: 930px) {
+  .auto-line {
+    display: block;
+  }
+  .auto-controls {
+    margin-top: 8px;
+  }
+}

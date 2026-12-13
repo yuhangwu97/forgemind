@@ -8,6 +8,45 @@ const thread = $("thread");
 const dialog = document.querySelector("dialog");
 let app;
 let busy = false;
+let conversation = null;
+const textFor = (cn, en) => window.fmLang === "en" ? en : cn;
+if (window.fmLang === "en") {
+  document.documentElement.lang = "en";
+  const copy = {
+    "#appName": "App", "#clear": "Clear page", "#newSession": "+ New chat",
+    "#deleteSession": "Delete", "#title": "Opening app…", "#session option": "Single question",
+    "#intro p": "Describe what you need and include any relevant details.",
+    "#refresh": "Reload app", ".key": "Enter to send · Shift + Enter for a new line",
+    "#send span": "Send", "#privacy": "Clearing this page keeps your run history.",
+  };
+  for (const [selector, label] of Object.entries(copy)) document.querySelector(selector).textContent = label;
+  for (const [selector, label] of Object.entries({
+    ".brand": "Home", "#theme": "Change theme", "#sessions": "Conversations", "#session": "Choose a conversation",
+    "#syncSession": "Refresh conversations", "#thread": "Messages", "#close": "Close", "#question": "Your question",
+  })) {
+    const node = document.querySelector(selector);
+    node.setAttribute("aria-label", label);
+    if (node.title) node.title = label;
+  }
+  input.placeholder = "Ask a question…";
+  document.title = "ForgeMind · Chat";
+}
+
+function localMessage(message) {
+  if (window.fmLang !== "en" || !message) return message;
+  const translations = {
+    "会话正在执行，请稍后刷新": "A turn is in progress. Refresh in a moment.",
+    "请先处理当前会话的审批并确认结果，勿重复提交": "Check the pending review before submitting another request.",
+    "当前会话已满 40 轮，请新建会话": "40 turns reached. Start a new conversation.",
+    "当前版本已有 50 个会话，请先清理旧会话": "This version has 50 conversations. Delete an old one to continue.",
+    "模型配置已更改，请新建会话": "Model settings changed. Start a new conversation.",
+    "本次运行已被拒绝。": "This request was rejected.",
+  };
+  return translations[message] || message;
+}
+
+const paused = () => ["waiting", "processing", "running"].includes(conversation?.status);
+const full = () => conversation?.count >= 40;
 
 function element(tag, text = "", cls = "") {
   const node = document.createElement(tag);
@@ -43,10 +82,10 @@ $("theme").onclick = () => {
   try { localStorage.setItem("theme", dark ? "dark" : ""); } catch {}
 };
 
-async function request(body, runId) {
-  if (!id) throw new Error("请检查应用链接。");
+async function request(body, runId, chatPath, method) {
+  if (!id) throw new Error(textFor("请检查应用链接。", "Check the application link."));
   const headers = { "X-ForgeMind": "1" };
-  const options = { headers, cache: "no-store", redirect: "error" };
+  const options = { headers, cache: "no-store", redirect: "error", method: method || "GET" };
   if (body) {
     headers["Content-Type"] = "application/json";
     options.method = "POST";
@@ -54,22 +93,32 @@ async function request(body, runId) {
   }
   let response;
   try {
-    response = await fetch("/api/published/" + id + (runId ? "/runs/" + runId : body ? "/run" : ""), options);
+    response = await fetch("/api/published/" + id + (chatPath ?? (runId ? "/runs/" + runId : body ? "/run" : "")), options);
   } catch {
-    throw new Error("连接已中断，请检查本机 ForgeMind 是否正在运行。");
+    throw new Error(textFor("连接已中断，请检查本机 ForgeMind 是否正在运行。", "Connection lost. Check whether ForgeMind is running."));
   }
   const result = await response.json().catch(() => null);
   const status = response.status;
-  if (runId && status === 404) throw new Error("找不到此申请，可能已删除或原发布已失效。");
+  if (status === 401) {
+    const message = textFor("登录已失效，请刷新页面重新登录。", "Session expired. Reload the page to sign in.");
+    unavailable(message);
+    throw new Error(message);
+  }
+  if (runId && status === 404) throw new Error(textFor("找不到此申请，可能已删除或原发布已失效。", "The request or its original release is no longer available."));
+  if ((chatPath || body?.conversation_id) && (status === 404 || status === 409)) {
+    throw new Error(status === 404
+      ? textFor("会话或原发布已失效，请刷新页面。", "This conversation or release is unavailable. Reload the page.")
+      : localMessage(result?.error) || textFor("会话状态有变，请刷新。", "Refresh this conversation."));
+  }
   if (status === 404 || status === 409) {
-    const message = status === 404 ? "应用已撤回或链接无效。"
-      : result?.error?.includes("模型") ? "模型配置已更改，请联系发布者重新发布。"
-      : "应用版本已更新，请重新加载后再发送。";
+    const message = status === 404 ? textFor("应用已撤回或链接无效。", "This app was withdrawn or its link is invalid.")
+      : result?.error?.includes("模型") ? textFor("模型配置已更改，请联系发布者重新发布。", "The model settings changed. Ask the publisher to publish again.")
+      : textFor("应用版本已更新，请重新加载后再发送。", "A new version is available. Reload the app before sending.");
     unavailable(message);
     throw new Error(message);
   }
   if (!response.ok || !result || (!runId && result.error)) {
-    throw new Error(result?.error || "服务暂时不可用，请稍后重试。");
+    throw new Error(localMessage(result?.error) || textFor("服务暂时不可用，请稍后重试。", "The service is temporarily unavailable."));
   }
   return result;
 }
@@ -77,7 +126,7 @@ function unavailable(message) {
   app = null;
   $("problem").textContent = message;
   $("notice").hidden = false;
-  $("title").textContent = "暂时无法提问";
+  $("title").textContent = textFor("暂时无法提问", "This app is unavailable");
   $("version").textContent = "";
 }
 function controls() {
@@ -86,20 +135,106 @@ function controls() {
   $("counter").textContent = length + " / 4000";
   $("counter").classList.toggle("error", length > 4000);
   input.disabled = !app;
-  $("send").disabled = !app || busy || !length || length > 4000;
-  $("clear").disabled = busy || (!thread.childElementCount && !input.value);
+  $("send").disabled = !app || busy || paused() || full() || !length || length > 4000;
+  $("clear").disabled = busy || (!conversation && !thread.childElementCount && !input.value);
   $("refresh").disabled = busy;
+  for (const id of ["session", "newSession", "syncSession"]) $(id).disabled = busy || !app;
+  $("deleteSession").hidden = !conversation;
+  $("deleteSession").disabled = !app || busy || paused();
+  $("sessionStatus").hidden = !conversation;
+  if (conversation) {
+    $("sessionStatus").textContent = paused()
+      ? textFor("本轮尚未结束。请刷新会话查看进度，勿重复提交。", "Turn pending. Refresh to check its status without resubmitting.")
+      : full() ? textFor("已满 40 轮，请新建会话。", "40 turns reached. Start a new conversation.")
+      : textFor(`已用 ${conversation.count} / 40 轮 · 模型可参考最近 8 轮成功问答，最多 6000 字。`,
+          `${conversation.count} / 40 turns · Models use up to 8 recent successful turns, capped at 6,000 characters.`);
+  }
+  if (app) {
+    $("privacy").textContent = (app.notice || "") + (conversation
+      ? textFor("会话保存在服务端。清空本页会退出会话，删除会话仍会保留运行记录。",
+                "Conversations are saved on the server. Clearing leaves this conversation. Deleting keeps run records.")
+      : textFor("每次提问独立处理。新建会话可连续追问。", "Each question is independent. Start a conversation for follow-ups."));
+  }
   for (const edit of thread.querySelectorAll(".edit")) edit.disabled = !app || busy;
 }
+const chats = (suffix = "", body, method) => request(body, null, "/conversations" + suffix, method);
+
+async function refreshList() {
+  const items = await chats();
+  const select = $("session");
+  const options = [new Option(textFor("单次提问", "Single question"), "")];
+  for (const item of items) {
+    const title = item.count ? item.title : textFor("新会话", "New conversation");
+    const status = item.status === "waiting" ? textFor(" · 待审批", " · Pending review") : "";
+    options.push(new Option(title + status + " · " + item.count, item.id));
+  }
+  select.replaceChildren(...options);
+  select.value = conversation?.id || "";
+}
+
+function switchTo(chat) {
+  conversation = chat;
+  $("session").value = chat?.id || "";
+  thread.replaceChildren();
+  for (const item of chat?.messages || []) {
+    const { article, host } = appendTurn(item.question);
+    showReceipt(article, item.question, host, item);
+  }
+  $("intro").hidden = !!thread.childElementCount;
+  thread.scrollTop = thread.scrollHeight;
+}
+
+async function manage(action) {
+  if (busy || !app) return;
+  busy = true;
+  controls();
+  $("feedback").textContent = "";
+  try {
+    await action();
+  } catch (error) {
+    $("feedback").textContent = error.message;
+  } finally {
+    $("session").value = conversation?.id || "";
+    busy = false;
+    controls();
+  }
+}
+
+$("session").onchange = () => manage(async () => {
+  const selected = $("session").value;
+  switchTo(selected ? await chats("/" + selected) : null);
+});
+$("newSession").onclick = () => manage(async () => {
+  const chat = await chats("", { version: app.version });
+  switchTo(chat);
+  await refreshList();
+  input.focus();
+});
+$("syncSession").onclick = () => manage(async () => {
+  await refreshList();
+  if (conversation) switchTo(await chats("/" + conversation.id));
+});
+$("deleteSession").onclick = () => manage(async () => {
+  if (!conversation || paused() || !confirm(textFor(
+    "删除当前会话和对话记忆？运行记录会继续保留。", "Delete this conversation and its memory? Run records will remain."))) return;
+  await chats("/" + conversation.id, null, "DELETE");
+  switchTo(null);
+  await refreshList();
+});
 async function load() {
   busy = true;
   controls();
   try {
     const data = await request();
     if (!data.name || !Number.isSafeInteger(data.version) || data.version <= 0)
-      throw new Error("未能读取应用信息。");
+      throw new Error(textFor("未能读取应用信息。", "Could not load application details."));
     app = data;
-    $("privacy").textContent = (app.notice || "每次提问独立处理。") + "清空本页会保留本机运行记录。";
+    if (window.fmLang === "en" && app.notice) {
+      app.notice = app.notice.replace("输入可能发送给业务接口。", "Input may go to an external API. ")
+        .replace("等待审批时请勿重复提交。", "Do not resubmit pending requests. ");
+    }
+    if (conversation) switchTo(null);
+    await refreshList();
     document.title = app.name + " · ForgeMind";
     $("appName").textContent = $("title").textContent = app.name;
     $("version").textContent = "v" + app.version;
@@ -113,20 +248,20 @@ async function load() {
 }
 
 function source(hit, number, inline = false) {
-  const title = "[" + number + "] " + hit.name + " · 第 " + hit.chunk + " 段";
+  const title = "[" + number + "] " + hit.name + textFor(" · 第 " + hit.chunk + " 段", " · Passage " + hit.chunk);
   const action = button(inline ? number : title, () => {
     $("sourceTitle").textContent = title;
     $("excerpt").textContent = hit.text;
     dialog.showModal();
     $("excerpt").scrollTop = 0;
   }, inline ? "ref" : "doc");
-  action.setAttribute("aria-label", "查看原文 " + title);
+  action.setAttribute("aria-label", textFor("查看原文 ", "View source ") + title);
   action.title = title;
   return action;
 }
 function renderAnswer(host, result) {
   const { answer, hits = [] } = result;
-  if (typeof answer !== "string" || !answer.trim()) throw new Error("没有返回答案，请重新提问。");
+  if (typeof answer !== "string" || !answer.trim()) throw new Error(textFor("没有返回答案，请重新提问。", "No answer was returned."));
   host.className = "answer";
   host.replaceChildren();
   if (result.structured_output) {
@@ -143,7 +278,7 @@ function renderAnswer(host, result) {
   host.append(answer.slice(cursor));
   if (hits.length) {
     const list = element("details");
-    list.append(element("summary", "检索原文 · " + hits.length + " 个片段"));
+    list.append(element("summary", textFor("检索原文 · " + hits.length + " 个片段", "Sources · " + hits.length + " passages")));
     hits.forEach((hit, i) => list.append(source(hit, i + 1)));
     host.after(list);
   }
@@ -151,26 +286,26 @@ function renderAnswer(host, result) {
 async function copy(answer, host, target) {
   try {
     await navigator.clipboard.writeText(answer);
-    target.lastChild.textContent = "已复制";
-    setTimeout(() => { target.lastChild.textContent = "复制答案"; }, 1800);
+    target.lastChild.textContent = textFor("已复制", "Copied");
+    setTimeout(() => { target.lastChild.textContent = textFor("复制答案", "Copy answer"); }, 1800);
   } catch {
     window.getSelection().selectAllChildren(host);
-    $("feedback").textContent = "浏览器未允许复制，请复制已选中的文字。";
+    $("feedback").textContent = textFor("浏览器未允许复制，请复制已选中的文字。", "Copy the selected text manually.");
   }
 }
 function actions(article, question, host, result) {
   const row = element("div", "", "row actions");
   const meta = [];
-  if (result?.id) meta.push("运行 #" + result.id);
-  if (Number.isFinite(result?.ms)) meta.push((result.ms / 1000).toFixed(2) + " 秒");
+  if (result?.id) meta.push(textFor("运行 #", "Run #") + result.id);
+  if (Number.isFinite(result?.ms)) meta.push((result.ms / 1000).toFixed(2) + textFor(" 秒", " s"));
   row.append(element("small", meta.join(" · ")));
   if (result?.answer) {
-    const copyButton = button("复制答案", () => copy(result.answer, host, copyButton));
+    const copyButton = button(textFor("复制答案", "Copy answer"), () => copy(result.answer, host, copyButton));
     copyButton.prepend(icon("copy"));
     row.append(copyButton);
   }
-  const edit = button("再次提问", () => {
-    if (input.value.trim() && input.value !== question && !confirm("替换当前尚未发送的内容？")) return;
+  const edit = button(textFor("再次提问", "Ask again"), () => {
+    if (input.value.trim() && input.value !== question && !confirm(textFor("替换当前尚未发送的内容？", "Replace your unsent message?"))) return;
     input.value = question;
     resize();
     controls();
@@ -187,61 +322,86 @@ function showReceipt(article, question, host, result) {
   if (!["waiting", "processing"].includes(result.status)) {
     if (result.error) {
       host.className = "error";
-      host.textContent = result.error + " 请核对实际执行结果，勿重复提交。";
+      host.textContent = result.error + textFor(" 请核对实际执行结果，勿重复提交。", " Check the result before you submit another request.");
     } else {
-      renderAnswer(host, result);
+      renderAnswer(host, result.status === "rejected" ? { ...result, answer: localMessage(result.answer) } : result);
     }
     actions(article, question, host, result);
     return;
   }
   host.textContent = result.status === "waiting" ?
-    "等待人工审批。请在审批完成后查看结果，无需再次发送。" :
-    "审批已通过，正在处理。请勿重复发送。";
+    textFor("等待人工审批。请在审批完成后查看结果，无需再次发送。", "Waiting for review. Check the result here after approval without sending again.") :
+    textFor("审批已通过，正在处理。请勿重复发送。", "Approved and processing. Do not send again.");
   const row = element("div", "", "row actions");
-  const check = button("查看进度", async () => {
+  const check = button(textFor("查看进度", "Check progress"), async () => {
     check.disabled = true;
     try {
       const latest = await request(null, result.id);
       if (!article.isConnected) return;
+      if (conversation?.last_run_id === result.id) conversation.status = latest.status;
       row.remove();
       showReceipt(article, question, host, latest);
+      controls();
     } catch (error) {
       host.textContent = error.message;
     } finally {
       check.disabled = false;
     }
   }, "progress");
-  row.append(element("small", "运行 #" + result.id), check);
+  row.append(element("small", textFor("运行 #", "Run #") + result.id), check);
   article.append(row);
+}
+
+function appendTurn(question) {
+  const { name, version } = app;
+  const article = element("article");
+  const identity = element("div", "", "row identity");
+  identity.append(icon("assistant"), element("span", name), element("small", "v" + version));
+  const host = element("div", textFor("正在回答…", "Working\u2026"), "answer");
+  host.setAttribute("role", "status");
+  article.append(element("p", question, "ask"), identity, host);
+  thread.append(article);
+  return { article, host };
 }
 
 async function submit(event) {
   event.preventDefault();
   if ($("send").disabled) return;
   const question = input.value.trim();
-  const { name, version } = app;
   busy = true;
   input.value = "";
   resize();
   controls();
   $("feedback").textContent = "";
   $("intro").hidden = true;
-  const article = element("article");
-  const identity = element("div", "", "row identity");
-  identity.append(icon("assistant"), element("span", name), element("small", "v" + version));
-  const host = element("div", "正在回答…", "answer");
-  host.setAttribute("role", "status");
-  article.append(element("p", question, "ask"), identity, host);
-  thread.append(article);
+  const { article, host } = appendTurn(question);
   thread.scrollTop = thread.scrollHeight;
   try {
-    const result = await request({ question, version });
+    const result = await request({ question, version: app.version, conversation_id: conversation?.id });
+    if (conversation) {
+      conversation.count++;
+      conversation.last_run_id = result.id;
+      conversation.status = result.status;
+    }
     showReceipt(article, question, host, result);
+    if (conversation) {
+      await refreshList().catch((e) => { $("feedback").textContent = e.message; });
+    }
   } catch (error) {
-    host.textContent = app ? error.message : "未完成本次提问。";
+    host.textContent = app ? error.message : textFor("未完成本次提问。", "The request was not completed.");
     host.className = "error";
-    actions(article, question, host);
-    if (!input.value) input.value = question;
+    if (conversation && app) {
+      // A lost HTTP reply can hide a successful turn. Recover its receipt,
+      // never automatically repeat a workflow or replay an approval.
+      const current = await chats("/" + conversation.id).catch(() => null);
+      if (current && current.count > conversation.count) switchTo(current);
+      else if (current) conversation = current;
+      else conversation.status = "running";
+      $("feedback").textContent = error.message;
+    } else {
+      actions(article, question, host);
+      if (!input.value) input.value = question;
+    }
     resize();
   } finally {
     busy = false;
@@ -255,8 +415,7 @@ function resize() {
 $("refresh").onclick = load;
 $("close").onclick = () => dialog.close();
 $("clear").onclick = () => {
-  thread.replaceChildren();
-  $("intro").hidden = false;
+  switchTo(null);
   $("feedback").textContent = "";
   input.value = "";
   resize();

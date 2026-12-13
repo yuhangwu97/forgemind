@@ -1,0 +1,31 @@
+services:
+  studio:
+    image: forgemind:local
+    init: true
+    build: .
+    ports:
+      - "127.0.0.1:${FORGEMIND_PORT:-18788}:${FORGEMIND_PORT:-18788}"
+    environment:
+      FORGEMIND_PORT: "${FORGEMIND_PORT:-18788}"
+      FORGEMIND_ORIGIN: "${FORGEMIND_ORIGIN:-}"
+      FORGEMIND_FEISHU_WEBHOOK: "${FORGEMIND_FEISHU_WEBHOOK:-}"
+      FORGEMIND_FEISHU_SECRET: "${FORGEMIND_FEISHU_SECRET:-}"
+      FORGEMIND_DINGTALK_WEBHOOK: "${FORGEMIND_DINGTALK_WEBHOOK:-}"
+      FORGEMIND_DINGTALK_SECRET: "${FORGEMIND_DINGTALK_SECRET:-}"
+      FORGEMIND_WECOM_WEBHOOK: "${FORGEMIND_WECOM_WEBHOOK:-}"
+    volumes:
+      - studio-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "forgemind", "health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+volumes:
+  studio-data:

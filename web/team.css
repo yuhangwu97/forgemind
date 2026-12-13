@@ -1,0 +1,149 @@
+.team-shell {
+  --ink: #182239;
+  --muted: #56637a;
+  --blue: #354fce;
+  --line: #dce2ed;
+  --bg: #fff;
+  --wash: #eff3ff;
+  --red: #ac252b;
+  background: var(--bg);
+  color: var(--ink);
+  font:
+    16px/1.6 system-ui,
+    sans-serif;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+@media (prefers-color-scheme: dark) {
+  .team-shell {
+    color-scheme: dark;
+    --ink: #eaeffa;
+    --muted: #abb9d2;
+    --blue: #b0beff;
+    --line: #353f54;
+    --bg: #151b27;
+    --wash: #222c45;
+    --red: #ff9e9e;
+  }
+}
+.team-shell * {
+  box-sizing: border-box;
+}
+.team-shell header,
+.team-shell main {
+  width: min(92%, 920px);
+  margin: auto;
+}
+.team-shell header,
+.team-shell footer,
+.team-shell .entry {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.team-shell header {
+  min-height: 80px;
+  border-bottom: 1px solid var(--line);
+}
+.team-shell strong {
+  font-size: 21px;
+  letter-spacing: -0.7px;
+  margin-right: auto;
+}
+.team-shell main {
+  padding: 7vh 0;
+}
+.team-shell .sign-in {
+  max-width: 440px;
+  padding-top: 14vh;
+}
+.team-shell h1 {
+  letter-spacing: -1px;
+  font-size: clamp(26px, 5vw, 38px);
+  line-height: 1.2;
+  margin: 8px 0;
+}
+.team-shell p {
+  color: var(--muted);
+  margin: 12px 0 26px;
+}
+.team-shell .kicker {
+  font: 600 13px monospace;
+  letter-spacing: 2px;
+  color: var(--blue);
+}
+.team-shell button,
+.team-shell input,
+.team-shell textarea {
+  background: var(--bg);
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  min-height: 44px;
+  padding: 6px 15px;
+  font: inherit;
+}
+.team-shell input,
+.team-shell textarea {
+  display: block;
+  width: 100%;
+  margin: 6px 0 18px;
+}
+.team-shell button {
+  cursor: pointer;
+  font-weight: 550;
+}
+.team-shell button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.team-shell a {
+  color: var(--blue);
+  font-size: 18px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+.team-shell button:hover {
+  background: var(--wash);
+}
+.team-shell button.primary {
+  background: #354fce;
+  color: white;
+  border-color: #354fce;
+}
+.team-shell button.primary:hover {
+  background: #283fa8;
+}
+.team-shell #signin button {
+  width: 100%;
+}
+.team-shell [role="alert"] {
+  color: var(--red);
+}
+.team-shell .entry {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+  justify-content: space-between;
+}
+.team-shell dialog {
+  width: min(94%, 680px);
+  border: 1px solid var(--line);
+  padding: 24px;
+  max-height: 90dvh;
+  background: var(--bg);
+  color: inherit;
+  border-radius: 10px;
+}
+.team-shell dialog::backdrop {
+  background: #09153577;
+}
+.team-shell pre {
+  white-space: pre-wrap;
+  background: var(--wash);
+  padding: 12px;
+}
+.team-shell footer {
+  justify-content: flex-end;
+}

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 // Each live Studio instance holds a shared lock on this workspace. Only
 // when no other instance is active can an unfinished claim be classified
 // as interrupted. Never replay it, even when the outcome is unknown.
-pub fn recover(app: &App) -> Result<std::fs::File> {
+pub fn recover(app: &App, exclusive: bool) -> Result<std::fs::File> {
     let guard = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -25,25 +25,40 @@ pub fn recover(app: &App) -> Result<std::fs::File> {
         Ok(()) => {
             let db = Connection::open(app.path.as_path())?;
             db.execute(
+                "UPDATE conversations SET reservation=NULL WHERE reservation IS NOT NULL",
+                [],
+            )?;
+            db.execute(
                 "UPDATE runs SET data=json_set(data,'$.status','failed','$.error',?)
                  WHERE json_extract(data,'$.status')='processing'",
                 ["审批通过后运行中断，执行结果未知。请核对外部系统，勿重复提交。"],
             )?;
+            crate::automation::recover(&db)?;
+            // Hold the lock for the lifetime of a team server. In particular,
+            // never enable team mode alongside an unauthenticated process.
+            if exclusive {
+                return Ok(guard);
+            }
             guard.unlock()?;
         }
-        Err(std::fs::TryLockError::WouldBlock) => (),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            ensure!(!exclusive, "启用团队模式前请先关闭此工作区的其他实例")
+        }
         Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
     }
-    guard.lock_shared()?;
+    guard
+        .try_lock_shared()
+        .map_err(|_| anyhow!("工作区正在启动或已启用团队模式"))?;
     Ok(guard)
 }
 
 pub async fn waiting(State(app): State<App>) -> Reply {
+    let user = crate::auth::current();
     let summary = app
-        .db(|db| {
+        .db(move |db| {
             Ok(db.query_row(
-                "SELECT count(*),max(id) FROM runs WHERE json_extract(data,'$.status')='waiting'",
-                [],
+                "SELECT count(*),max(id) FROM runs WHERE json_extract(data,'$.status')='waiting' AND (?1 IS NULL OR owner=?1)",
+                [(user.role=="editor").then_some(user.name)],
                 |r| Ok(json!({"count":r.get::<_,i64>(0)?,"latest":r.get::<_,Option<i64>>(1)?})),
             )?)
         })
@@ -91,14 +106,15 @@ pub fn receipt(result: &Value) -> Value {
 }
 
 pub async fn status(State(app): State<App>, Path((flow, id)): Path<(i64, i64)>) -> Reply {
+    let owner = crate::auth::principal();
     let (raw, version) = app
         .db(move |db| {
             Ok(db
                 .query_row(
                     "SELECT r.data,r.version FROM runs r JOIN workflows w ON r.workflow=w.id
-             WHERE w.id=? AND r.id=? AND r.source='api'
+             WHERE w.id=? AND r.id=? AND r.source='api' AND r.owner=?
              AND json_extract(w.published,'$.release')=json_extract(r.data,'$.release')",
-                    [flow, id],
+                    params![flow, id, owner],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
                 )
                 .optional()?)
@@ -174,6 +190,8 @@ pub async fn decision(
         None
     };
     // Once the transaction commits, finish even if a browser tab is closed.
+    let reviewer = crate::auth::principal();
+    let account_app = app.clone();
     tokio::spawn(async move {
         let _slot = slot;
         let (provider, key) = app.provider.read().await.clone();
@@ -198,9 +216,10 @@ pub async fn decision(
                 check_bindings(&tx,&run.flow)?;
                 retrieval::check_scope(&tx,&run.flow.document_ids)?;
                 ready(&tx,&run,&keys)?;
+                run.history=crate::conversation::for_resume(&tx,id)?;
             }
             run.decide(approve,note)?;
-            tx.execute("UPDATE runs SET data=? WHERE id=?",params![stored(&run,&release),id])?;
+            tx.execute("UPDATE runs SET data=?,reviewer=? WHERE id=?",params![stored(&run,&release),reviewer,id])?;
             tx.commit()?;
             Ok(Some((run,release)))
         }).await?;
@@ -216,6 +235,8 @@ pub async fn decision(
                 Ok(())
             }).await?;
         }
-        crate::record(State(app),Path(id)).await
-    }).await.context("审批任务中断，请核实外部系统，勿重复提交")?
+        Ok(())
+    }).await.context("审批任务中断，请核实外部系统，勿重复提交")??;
+    // The caller's task-local identity is available on this task.
+    crate::record(State(account_app), Path(id)).await
 }

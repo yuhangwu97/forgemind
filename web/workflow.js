@@ -247,7 +247,7 @@ function removeNode(index) {
 let catalog = [],
   proposed;
 async function templatesDialog() {
-  catalog = await api("/templates");
+  catalog = (await api("/templates")).map(builtinRecipe);
   const copy = f.graph
     ? item("复制当前工作流", "保留节点、连线和工作流设置", "copy", "cloneFlow")
     : !flowUses(f, "plan")

@@ -12,7 +12,9 @@ const toolLabel = (t) => toolMethod(t) + " · " + t.name;
 const toolAuth = (t) =>
   t.requires_token ? (t.has_token ? "已授权" : "待授权") : "无需令牌";
 const toolPrompt = (t) =>
-  "请核对提交给「" + t.name + "」的请求内容，确认后再执行。";
+  window.fmLang === "en"
+    ? "Review the request for “" + t.name + "” before running it."
+    : "请核对提交给「" + t.name + "」的请求内容，确认后再执行。";
 const reviewLabels = {
   waiting: "待审批",
   processing: "处理中",
@@ -21,11 +23,47 @@ const reviewLabels = {
   failed: "执行失败",
 };
 
+// Both the importer and the registered-tool inspector show the sample built
+// by the runtime. Only tool schemas are displayed, never a saved user input.
+function mappingInfo(schema, example) {
+  const groups = {
+    path: "路径参数",
+    query: "查询参数",
+    body: "JSON 请求体",
+  };
+  const fields = (s, path = "", required = true) => {
+    const label = required ? "必填" : "可选";
+    const type = s.type + (s.nullable ? " | null" : "");
+    const row = path
+      ? "<small><code>" + esc(path) + "</code> · " + esc(type) + " · " + label + "</small>"
+      : "";
+    if (s.type === "array") return row + fields(s.items, path + "[]", required);
+    if (s.type !== "object") return row;
+    return row + Object.entries(s.properties).map(([k, child]) =>
+      fields(child, path ? path + "." + k : k, s.required?.includes(k) || false),
+    ).join("");
+  };
+  const parts = Object.entries(schema).map(([key, group]) =>
+    "<p><b>" + groups[key] + "</b></p>" +
+      fields(key === "path" ? { ...group, required: Object.keys(group.properties) } : group),
+  );
+  return '<div class="tool-info"><b>多参数映射</b>' +
+    '<p class="sm">按样例传入 JSON 文本。仅发送已声明的字段，缺省值会自动补齐。</p>' +
+    (parts.length > 1
+      ? '<p class="sm">按 path、query、body 分组。字段名不重复时也可直接传入各字段。</p>'
+      : "") +
+    '<p>输入样例</p><pre class="mapped-example">' + esc(example) + "</pre>" +
+    "<details><summary>查看字段与类型</summary>" + parts.join("") +
+    '<details><summary>查看完整映射</summary><pre>' +
+    esc(JSON.stringify(schema, null, 2)) + "</pre></details></details></div>";
+}
 function toolInfo(t, preview = false) {
   if (!t) return '<p class="error">找不到绑定的工具，请选择已注册工具。</p>';
-  const request = t.body_template
-    ? "多字段 JSON 模板"
-    : (t.mcp_tool
+  const request = t.request_schema
+    ? "多参数映射"
+    : t.body_template
+      ? "多字段 JSON 模板"
+      : (t.mcp_tool
         ? "调用参数 "
         : t.path_param
           ? "路径参数 "
@@ -37,7 +75,8 @@ function toolInfo(t, preview = false) {
   ${t.mcp_tool ? "<small>远端工具名　<code>" + esc(t.mcp_tool) + "</code></small>" : ""}
   <small>${request} · ${t.result_pointer ? "提取 " + esc(t.result_pointer) : "返回全文"}</small>
   ${t.body_template && !preview ? `<pre>${esc(t.body_template)}</pre>` : ""}
-  <small>${esc(t.description)}</small>
+  ${t.request_schema && !preview ? mappingInfo(t.request_schema, t.input_example) : ""}
+  <small translate="no">${esc(t.description)}</small>
   ${t.requires_token && !t.has_token ? '<small class="error">尚未授权，请先在工具管理中设置令牌。</small>' : ""}</div>`;
 }
 function toolsPage() {
@@ -48,6 +87,7 @@ function toolsPage() {
     <p>在项目目录执行 <code>python3 -B examples/business-api.py</code>。示例服务只在本机运行，停止后会清空练习工单。</p>
     <p>导入示例中的三个操作，保留完整响应。打开「工作流 → 模板」，选择「订单库存回执」，依次绑定订单与库存查询，发送预填的 FM1024。无需配置模型。</p>
     ${btn("载入示例 OpenAPI", "file-text", "demoSpec", "border")}
+    <p>练习多参数和嵌套数组时，导入 <code>examples/parameters.yaml</code>，创建工作流后可修改预填的 JSON 样例。</p>
     <p>也可以连接示例 MCP 服务 <code>http://127.0.0.1:18793/mcp</code>，使用 stock_lookup 查询 SKU-7 的库存。</p>
     </details>` +
       (tools.length
@@ -55,8 +95,8 @@ function toolsPage() {
             .map(
               (t) => `<div class="tool-line">
       <span class="tool-method">${t.mcp_tool ? "MCP" : esc(t.method)}</span>
-      <div class="grow"><div class="flex"><b>${esc(t.name)}</b>${tag(toolAuth(t), t.has_token)}</div>
-      <p class="muted">${esc(t.description)}</p>
+      <div class="grow"><div class="flex"><b translate="no">${esc(t.name)}</b>${tag(toolAuth(t), t.has_token)}</div>
+      <p class="muted" translate="no">${esc(t.description)}</p>
       <code>${esc(t.url)}</code>
       ${t.mcp_tool ? '<small class="mcp-policy">' + (t.method === "GET" ? "只读" : "需审批") + " · " + esc(t.mcp_tool) + "</small>" : ""}
       <details><summary>接入参数</summary>${toolInfo(t)}<small>工具 ID　<code>${esc(t.id)}</code></small></details></div>
@@ -106,6 +146,15 @@ function registerDialog() {
           "GET",
         ),
       )}${field("输入字段名", '<input id="toolInput" value="q" spellcheck="false">')}</div>` +
+      '<label class="tool-check"><input type="checkbox" id="toolMapped">按 JSON 字段映射多个参数</label>' +
+      '<div id="toolMapping" hidden>' +
+      field(
+        "参数映射",
+        '<textarea id="toolSchema" rows="8" class="mono" spellcheck="false"></textarea>',
+        "按 path、query、body 声明字段类型和必填项。路径使用独立的 {字段名} 段，GET 不可包含 body。请勿填写密钥。",
+      ) +
+      btn("填入映射示例", "file-text", "mappingExample", "border") +
+      "</div>" +
       '<label class="tool-check" id="toolPathChoice"><input type="checkbox" id="toolPath">把输入放在 URL 路径中</label>' +
       '<p class="sm" id="toolHint">GET 将当前文本作为一个查询参数发送。</p>' +
       '<details id="toolBodyEditor" hidden><summary>多字段 JSON 模板（可选）</summary>' +
@@ -129,19 +178,29 @@ function registerDialog() {
 }
 async function registerTool() {
   const method = $("toolMethod").value;
-  const body_template = method === "GET" ? "" : $("toolBody").value.trim();
+  const mapped = $("toolMapped").checked;
+  const body_template = mapped || method === "GET" ? "" : $("toolBody").value.trim();
   const record = {
     name: $("toolName").value.trim(),
     description: $("toolDescription").value.trim(),
     url: $("toolUrl").value.trim(),
     method,
-    path_param: method === "GET" && $("toolPath").checked,
+    path_param: !mapped && method === "GET" && $("toolPath").checked,
     body_template,
-    input_field: body_template ? "" : $("toolInput").value.trim(),
+    input_field: mapped || body_template ? "" : $("toolInput").value.trim(),
     result_pointer: $("toolPointer").value.trim(),
     requires_token: $("requiresToken").checked,
   };
-  if (!record.name || !record.url || (!record.input_field && !body_template))
+  if (mapped) {
+    try {
+      record.request_schema = JSON.parse($("toolSchema").value);
+      if (!record.request_schema || typeof record.request_schema !== "object" || Array.isArray(record.request_schema))
+        throw Error();
+    } catch {
+      throw Error("参数映射应为 JSON 对象。可先填入示例再修改。");
+    }
+  }
+  if (!record.name || !record.url || (!mapped && !record.input_field && !body_template))
     throw Error("请填写名称、地址和输入字段名。");
   if (record.requires_token && $("toolToken").value.trim())
     record.token = $("toolToken").value.trim();
@@ -181,7 +240,7 @@ async function useTool(t, agent) {
   };
   const saved = await api("/flows", "POST", { flow });
   mode = "graph";
-  buffer = "";
+  buffer = !agent && t.input_example?.length <= 4000 ? t.input_example : "";
   await refresh(saved.id);
   await navigate(1);
   notify(
@@ -201,6 +260,7 @@ function reviewSource(run) {
   );
 }
 function updateReviewedRun(run) {
+  syncChatRun(run);
   if (last?.id === run.id && !dirty) {
     last = run;
     if (side === "chat" || side === "trace") showSide();
@@ -214,7 +274,7 @@ function approvalsPage() {
       .map(
         (r) => `<div class="review-line">
       ${tag(reviewLabels[r.status] || "未知状态", r.status === "succeeded")}
-      <div class="grow"><b>${esc(r.name)}</b><p class="muted trunc">${esc(r.question)}</p>
+      <div class="grow"><b translate="no">${esc(r.name)}</b><p class="muted trunc" translate="no">${esc(r.question)}</p>
       <small>${reviewSource(r)} · v${r.version} · 运行 #${r.id} · ${date(r.created)}</small></div>
       ${btn(r.status === "waiting" ? "审核" : "详情", "chevron-right", "review:" + r.id, r.status === "waiting" ? "border" : "")}
     </div>`,
@@ -235,11 +295,11 @@ async function openReview(id) {
   updateReviewedRun(r);
   const waiting = r.status === "waiting";
   const status = reviewLabels[r.status];
-  const details = `<div class="review-detail"><div class="spread"><b>${esc(r.flow.name)} · v${r.version}</b>${tag(status, r.status === "succeeded")}</div>
+  const details = `<div class="review-detail"><div class="spread"><b translate="no">${esc(r.flow.name)} · v${r.version}</b>${tag(status, r.status === "succeeded")}</div>
   <p class="sm">${reviewSource(r)} · 运行 #${id} · ${esc(a.node_id)} → ${esc(a.next)}</p>
-  <h3>审批说明</h3><p class="story">${esc(a.prompt)}</p>
-  <h3>原始问题</h3><p class="story">${esc(r.question)}</p>
-  ${a.tool ? `<h3>目标工具 · ${esc(a.tool.name)}</h3>${toolInfo(a.tool, true)}` : ""}
+  <h3>审批说明</h3><p class="story" translate="no">${esc(a.prompt)}</p>
+  <h3>原始问题</h3><p class="story" translate="no">${esc(r.question)}</p>
+  ${a.tool ? `<h3>目标工具 · <span translate="no">${esc(a.tool.name)}</span></h3>${toolInfo(a.tool, true)}` : ""}
   ${a.preview ? `<h3>请求预览</h3><pre id="requestPreview">${esc(a.preview)}</pre>` : ""}
   ${!a.preview ? `<h3>当前文本</h3><pre>${esc(a.text)}</pre>` : ""}
   ${
@@ -256,7 +316,7 @@ async function openReview(id) {
             )
           : "")
       : `<h3>${a.decision == null ? "审批状态" : a.decision ? "已通过" : "已拒绝"}${a.decided_at ? " · " + date(a.decided_at) : ""}</h3>
-    <p class="story">${esc(a.note || "无备注")}</p>
+    ${a.note ? `<p class="story" translate="no">${esc(a.note)}</p>` : '<p class="story">无备注</p>'}
     ${r.status === "processing" ? '<p class="error">正在执行。若服务曾中断，请先核对外部系统的实际结果，系统不会自动重试。</p>' : ""}
     ${r.error ? `<p class="error">${esc(r.error)}</p>` : ""}
     ${r.answer ? `<h3>运行结果</h3><pre>${esc(r.answer)}</pre>` : ""}`
@@ -329,10 +389,24 @@ async function toolAction(action) {
     case "saveTool":
       await registerTool();
       break;
+    case "mappingExample": {
+      const schema = $("toolSchema");
+      if (schema.value.trim() && !confirm("用示例替换当前映射？")) break;
+      const query = { type: "object", properties: {
+        city: { type: "string" }, days: { type: "integer", default: 3 },
+      }, required: ["city"] };
+      const body = { type: "object", properties: {
+        items: { type: "array", items: { type: "object", properties: {
+          sku: { type: "string" }, quantity: { type: "integer", minimum: 1 },
+        }, required: ["sku", "quantity"] } },
+      }, required: ["items"] };
+      schema.value = JSON.stringify($("toolMethod").value === "GET" ? { query } : { body }, null, 2);
+      break;
+    }
     case "toolToken":
       showDialog(
         "设置令牌",
-        `<b>${esc(t.name)}</b>${toolInfo(t)}` + tokenInput(),
+        `<b translate="no">${esc(t.name)}</b>${toolInfo(t)}` + tokenInput(),
         (t.has_token ? btn("清空令牌", "", "clearToken:" + id, "error") : "") +
           btn("取消", "", "close", "border") +
           btn("更新令牌", "check", "commitToken:" + id, "primary"),
@@ -388,13 +462,17 @@ document.addEventListener("input", (e) => {
     if (e.target.checked) $("toolToken").focus();
     else $("toolToken").value = "";
   }
-  if (["toolMethod", "toolBody", "toolPath"].includes(e.target.id)) {
+  if (["toolMethod", "toolBody", "toolPath", "toolMapped"].includes(e.target.id)) {
     const get = $("toolMethod").value === "GET";
+    const mapped = $("toolMapped").checked;
     const template = !get && !!$("toolBody").value.trim();
-    $("toolBodyEditor").hidden = get;
-    $("toolPathChoice").hidden = !get;
-    $("toolInput").disabled = template;
-    $("toolHint").textContent = get
+    $("toolBodyEditor").hidden = get || mapped;
+    $("toolPathChoice").hidden = !get || mapped;
+    $("toolInput").disabled = template || mapped;
+    $("toolMapping").hidden = !mapped;
+    $("toolHint").textContent = mapped
+      ? "试运行时传入 JSON 文本，写入请求需人工审批。"
+      : get
       ? $("toolPath").checked
         ? "在路径中放置一段 {字段名}，名称须与输入字段一致。例如 /orders/{id} 使用 id。"
         : "GET 将当前文本作为一个查询参数发送。"

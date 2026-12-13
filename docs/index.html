@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      name="description"
+      content="Connect OpenAPI, MCP and documents in a self-hosted Rust workflow editor. Review the exact request before a tool writes to a business system."
+    />
+    <meta name="theme-color" content="#fafbf9" />
+    <title>ForgeMind Studio — AI workflows for your own APIs</title>
+    <link rel="stylesheet" href="./site.css" />
+    <script defer src="./site.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="#home" aria-label="ForgeMind home">
+        <svg aria-hidden="true" viewBox="0 0 34 34">
+          <path fill="#2042d3" d="M3 10 16 3v22L3 32z" />
+          <path fill="#4564fa" d="M3 10 16 3h16l-8 8H3z" />
+          <path fill="#7797ff" d="M3 19 16 12h12l-8 8H3z" />
+          <path fill="#3659ee" d="m3 10 13 1-13 8z" />
+        </svg>
+        ForgeMind
+      </a>
+      <nav aria-label="Main">
+        <a class="overview" href="#features">Features</a>
+        <a href="#install">Install</a>
+        <a href="https://github.com/yuhangwu97/forgemind/blob/main/README.en.md"
+          >Docs</a
+        >
+        <a href="https://github.com/yuhangwu97/forgemind"
+          >GitHub <span aria-hidden="true">↗</span></a
+        >
+      </nav>
+    </header>
+    <main id="home">
+      <section class="hero">
+        <div class="intro">
+          <a
+            class="version mono"
+            href="https://github.com/yuhangwu97/forgemind/releases/tag/v0.6.0"
+            ><i></i> V0.6.0 &nbsp; / &nbsp; RELEASE NOTES ↗</a
+          >
+          <h1>Build AI workflows<br />around <em>your APIs.</em></h1>
+          <p>
+            Connect documents, OpenAPI endpoints and MCP tools in a visual
+            editor. Let agents look up records and ask a person to approve
+            changes.
+          </p>
+          <div class="actions">
+            <a class="cta" href="#install"
+              >Get started <span aria-hidden="true">→</span></a
+            >
+            <a href="https://github.com/yuhangwu97/forgemind/tree/main/examples"
+              >Browse examples ↗</a
+            >
+          </div>
+        </div>
+        <div class="demo" aria-label="Interactive workflow example">
+          <div class="demo-header mono">
+            <span>01 &nbsp; / &nbsp; ORDER SUPPORT</span><span>LOCAL DEMO</span>
+          </div>
+          <ol class="trace">
+            <li>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 4h16v13H9l-5 4zM8 9h8M8 12h4" />
+              </svg>
+              <div>
+                <h3>Look up order</h3>
+                <code>GET /orders?q=FM1024</code>
+              </div>
+              <samp>SKU-7</samp>
+            </li>
+            <li>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7 5l10 5"
+                />
+              </svg>
+              <div>
+                <h3>Check inventory</h3>
+                <code>GET /inventory/SKU-7</code>
+              </div>
+              <samp>12 in stock</samp>
+            </li>
+            <li id="review">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8 11l3 3 5-5" />
+              </svg>
+              <div>
+                <h3>Review support ticket</h3>
+                <code>POST /tickets</code>
+                <p>“Reserve a replacement for order FM1024.”</p>
+                <div class="decision">
+                  <button type="button" id="approve">Approve</button>
+                  <button type="button" id="decline">Decline</button>
+                </div>
+                <button type="button" id="reset" hidden>Run again ↻</button>
+              </div>
+            </li>
+          </ol>
+          <div id="outcome" role="status">
+            Choose an action to simulate a decision. No data is sent.
+          </div>
+        </div>
+      </section>
+      <section id="features">
+        <div class="caption mono">02 &nbsp; / &nbsp; HOW IT WORKS</div>
+        <div class="details">
+          <h2>From a request<br />to a reviewed result.</h2>
+          <dl>
+            <dt>Connect your services</dt>
+            <dd>
+              Import OpenAPI or Swagger, map nested JSON and discover remote MCP
+              tools. Try the included order and inventory service with sample
+              data.
+            </dd>
+            <dt>Give the agent context</dt>
+            <dd>
+              Search your documents, inspect citations and continue a
+              conversation. Limit the agent to approved read tools and set a
+              call budget.
+            </dd>
+            <dt>Control what changes</dt>
+            <dd>
+              Review the outgoing payload before a write. Publish a version,
+              trigger it from a webhook or schedule, and send a result to
+              Feishu, DingTalk or WeCom.
+            </dd>
+          </dl>
+        </div>
+      </section>
+      <section id="install">
+        <div class="caption mono">03 &nbsp; / &nbsp; QUICK START</div>
+        <div class="details">
+          <div>
+            <h2>Run it locally.</h2>
+            <p>
+              Rust with SQLite and an embedded web interface. Try the customer
+              data template without a model or API key.
+            </p>
+          </div>
+          <div>
+            <div class="install-options">
+              <button type="button" data-mode="docker" aria-pressed="true">
+                Docker Compose
+              </button>
+              <button type="button" data-mode="cargo" aria-pressed="false">
+                Cargo
+              </button>
+              <button type="button" id="copy">Copy</button>
+            </div>
+            <pre><code id="commands">git clone https://github.com/yuhangwu97/forgemind.git
+cd forgemind
+docker compose up -d --build</code></pre>
+            <p id="help">
+              For team sign-in, retrieve your private administrator token in a
+              trusted terminal with
+              <code>docker compose exec studio cat /data/admin.token</code>.
+            </p>
+            <p>
+              Open
+              <a href="http://127.0.0.1:18788/#templates">127.0.0.1:18788</a>.
+              Select English in the sidebar, then open Templates.
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <span
+        >ForgeMind Studio &nbsp; / &nbsp; Public source, no project
+        license.</span
+      >
+      <a
+        href="https://github.com/yuhangwu97/forgemind/blob/main/README.md"
+        lang="zh-CN"
+        >中文文档</a
+      >
+      <a href="https://github.com/yuhangwu97/forgemind/issues"
+        >Report an issue ↗</a
+      >
+    </footer>
+  </body>
+</html>

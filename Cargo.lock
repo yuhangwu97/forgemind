@@ -360,16 +360,20 @@ checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
 name = "forgemind"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
  "pdf-extract",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha2",
  "tokio",
 ]
 

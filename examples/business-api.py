@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Local practice API. Use only fictitious data. Restarting clears all tickets."""
+"""Local practice API. Use fictitious data. Restarting clears tickets and changes."""
 
 import argparse
 import json
+import re
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, unquote
 
@@ -50,10 +51,60 @@ class PracticeAPI(BaseHTTPRequestHandler):
                                       "sku": "SKU-7" if found else None}})
         elif path.startswith("/inventory/"):
             self.reply(200, inventory(unquote(path[len("/inventory/"):])))
+        elif re.fullmatch(r"/stock/[^/]+", path):
+            params = parse_qs(query)
+            warehouse = unquote(path.split("/")[-1])
+            item = params.get("id", [""])[0]
+            if not re.fullmatch(r"[1-9][0-9]{0,17}", item):
+                return self.reply(400, {"error": "请指定正整数商品编号 id"})
+            self.reply(200, {"data": {"warehouse": warehouse, "id": int(item),
+                                      "labels": params.get("labels", []),
+                                      "available": 12 if (warehouse, item) == ("east", "42") else 0}})
         elif path == "/tickets":
             self.reply(200, {"data": self.server.tickets})
+        elif path == "/order-changes":
+            self.reply(200, {"data": list(self.server.changes.values())})
         else:
             self.reply(404, {"error": "接口不存在"})
+
+    def do_PATCH(self):
+        if not self.local():
+            return
+        path, _, query = self.path.partition("?")
+        match = re.fullmatch(r"/accounts/([^/]+)/orders/(-?[0-9]{1,18})", path)
+        if not match:
+            return self.reply(404, {"error": "接口不存在"})
+        if self.headers.get_content_type() != "application/json":
+            return self.reply(415, {"error": "请发送 JSON"})
+        key = self.headers.get("Idempotency-Key", "")
+        if not 1 <= len(key) <= 128:
+            return self.reply(400, {"error": "请提供 Idempotency-Key"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 65536:
+                return self.reply(413, {"error": "请求体应为 1 至 65536 字节"})
+            payload = json.loads(self.rfile.read(length).decode())
+            notify = parse_qs(query).get("notify", ["false"])[0]
+            recipient, items = payload["recipient"], payload["items"]
+            if not (notify in ("true", "false") and isinstance(recipient, dict)
+                    and isinstance(recipient.get("name"), str) and isinstance(items, list)
+                    and all(isinstance(item, dict) and isinstance(item.get("sku"), str)
+                            and type(item.get("qty")) is int and item["qty"] > 0
+                            and item.get("status", "new") in ("new", "ready") for item in items)):
+                raise ValueError
+        except (KeyError, TypeError, ValueError, RecursionError):
+            return self.reply(400, {"error": "请按示例提供收件人和商品明细"})
+        change = {"account": unquote(match[1]), "order": int(match[2]),
+                  "notify": notify == "true", "body": payload}
+        saved = self.server.changes.get(key)
+        if saved is None:
+            if len(self.server.changes) >= 100:
+                return self.reply(429, {"error": "练习变更已达 100 条，请重启示例服务清空"})
+            saved = dict(change, id=f"C-{len(self.server.changes) + 1:03d}")
+            self.server.changes[key] = saved
+        elif saved != dict(change, id=saved["id"]):
+            return self.reply(409, {"error": "同一幂等键不能对应不同变更"})
+        self.reply(200, {"data": saved})
 
     def mcp(self, payload):
         """Stateless Streamable HTTP fixture. No service outside loopback."""
@@ -126,7 +177,7 @@ class PracticeAPI(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="本机模拟订单和工单服务，仅使用虚构数据。按 Ctrl+C 退出并清空工单。")
+    parser = argparse.ArgumentParser(description="本机模拟订单和工单服务，仅使用虚构数据。按 Ctrl+C 退出并清空工单和变更。")
     parser.add_argument("--port", type=int, default=18793, help="监听端口，0 表示自动选择")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
@@ -135,6 +186,7 @@ def main():
     with HTTPServer(("127.0.0.1", args.port), PracticeAPI) as server:
         server.tickets = []
         server.keys = {}
+        server.changes = {}
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()

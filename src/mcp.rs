@@ -152,6 +152,10 @@ fn arguments(params: &Value) -> Option<(u64, &str)> {
 }
 
 async fn request(req: RequestBuilder) -> Result<Value> {
+    let req = match std::env::var("FORGEMIND_ACCESS_TOKEN") {
+        Ok(token) => req.bearer_auth(token),
+        Err(_) => req,
+    };
     let mut response = req.header("x-forgemind", "1").send().await.map_err(|e| {
         if e.is_timeout() {
             anyhow!("工作流调用超时")

@@ -71,6 +71,8 @@
         font-size: 14px;
       }
       .brand { font-size: 19px; font-weight: 720; letter-spacing: -.7px; gap: 6px }
+      a.brand { color: inherit; text-decoration: none }
+      a.brand:hover { color: var(--blue) }
       .brand svg { width: 28px; height: 28px }
       #appName {
         overflow: hidden;
@@ -83,6 +85,16 @@
       #version { color: var(--muted); font-size: 13px }
       #clear { margin-left: auto; flex: none }
       #theme { flex: none }
+      #sessions { margin: 6px 0 0; gap: 4px; padding-block: 4px; border-bottom: 1px solid var(--line) }
+      #sessions select {
+        flex: 1; min-width: 0; padding: 7px 5px; color: var(--text);
+        font: inherit; font-size: 14px; background: var(--bg); border: 0;
+        text-overflow: ellipsis;
+      }
+      #sessions button, [data-language] { flex: none; font-size: 13px }
+      #newSession { color: var(--blue) }
+      #deleteSession { color: var(--error) }
+      #sessionStatus { margin: 4px 6px; color: var(--muted); font-size: 13px }
       .dark #moon, :root:not(.dark) #sun { display: none }
       main {
         flex: 1;
@@ -183,6 +195,7 @@
         main { width: calc(100% - 22px) }
         header { gap: 4px }
         #appName { padding-left: 9px; margin-left: 1px; border: 0 }
+        #sessions button, header button { padding-inline: 6px }
         .actions small { flex: 1 0 100% }
         footer { padding-top: 10px }
         #privacy { font-size: 12px }
@@ -203,6 +216,7 @@
         form .row { margin-top: 0; flex: none }
       }
     </style>
+    <script src="/i18n.js" defer></script>
     <script src="/published.js" defer></script>
   </head>
   <body>
@@ -225,7 +239,7 @@
       </symbol>
     </svg>
     <header class="row">
-      <div class="brand row">
+      <a class="brand row" href="/" aria-label="返回首页" title="返回首页">
         <svg viewBox="0 0 34 34" aria-hidden="true">
           <path fill="#2042d3" d="M3 10 16 3v22L3 32z"/>
           <path fill="#4564fa" d="M3 10 16 3h16l-8 8H3z"/>
@@ -233,10 +247,11 @@
           <path fill="#3659ee" d="m3 10 13 1-13 8z"/>
         </svg>
         <span>ForgeMind</span>
-      </div>
+      </a>
       <span id="appName">问答应用</span>
       <span id="version"></span>
       <button id="clear" disabled>清空本页</button>
+      <button type="button" data-language>EN</button>
       <button id="theme" aria-label="切换深浅色">
         <svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round">
           <path id="moon" d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/>
@@ -245,6 +260,19 @@
       </button>
     </header>
     <main>
+      <nav class="row" id="sessions" aria-label="会话">
+        <select id="session" aria-label="切换会话" disabled>
+          <option value="">单次提问</option>
+        </select>
+        <button id="newSession" type="button" disabled>＋ 新会话</button>
+        <button id="syncSession" type="button" disabled aria-label="刷新会话" title="刷新会话">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>
+          </svg>
+        </button>
+        <button id="deleteSession" type="button" hidden>删除会话</button>
+      </nav>
+      <p id="sessionStatus" role="status" hidden></p>
       <div id="intro">
         <svg aria-hidden="true"><use href="#assistant"/></svg>
         <h1 id="title">正在打开应用…</h1>

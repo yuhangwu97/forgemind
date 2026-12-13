@@ -1,10 +1,22 @@
-# ForgeMind Studio 0.5.0
+# ForgeMind Studio 0.6.0
 
-把知识库、模型、业务 API 和人工审批连成工作流。Agent 可以按需查订单，人工核对请求后再交给外部系统创建工单。Rust 程序内嵌网页，以 SQLite 保存文档、工作流和运行记录。当前版本适合可信的单用户电脑。
+把知识库、模型、业务 API 和人工审批连成工作流。Agent 可以按需查订单，人工核对请求后再交给外部系统创建工单。Rust 程序内嵌网页，以 SQLite 保存文档、工作流和运行记录。可以在个人电脑使用，也可用 Docker 部署一个带角色权限的团队工作区。
 
-[English](README.en.md) · [业务模板](#业务模板库) · [快速试用](#不装模型也能试的第一个工作流) · [接入业务 API](#试跑业务-api-和人工审批) · [源码构建](#从源码构建) · [验证](#验证)
+[English](README.en.md) · [官网](https://yuhangwu97.github.io/forgemind/) · [Docker 与成员权限](docs/team.md) · [业务模板](#业务模板库) · [快速试用](#不装模型也能试的第一个工作流) · [接入业务 API](#试跑业务-api-和人工审批) · [源码构建](#从源码构建) · [验证](#验证)
 
 ![调用库存接口、提取变量并输出有类型的 JSON](docs/inventory.png)
+
+## 从自己的业务开始
+
+| 需要解决的问题 | 第一步 |
+| --- | --- |
+| 接一个含路径、查询参数和嵌套 JSON 的 API | [导入订单修改示例](docs/parameters.md)，核对审批预览与实际写入 |
+| 让 Agent 记住之前的订单号 | 在「试运行」或发布页点「新建会话」，继续追问 |
+| 由业务系统或定时器触发 | 发布工作流，进入[自动化](http://127.0.0.1:18788/#automations)，按[触发器教程](docs/automation.md)配置 |
+| 向飞书、钉钉或企业微信群发结果 | [在部署环境设置机器人](docs/automation.md#发送群通知)，新建触发器时选择通知渠道 |
+| 给同事开放应用或审批入口 | [Docker 启动与团队权限](docs/team.md)，为每人配置独立角色 |
+
+工作台、登录页和发布应用提供简体中文与英文切换。切换会重新加载页面，先保存编辑。已保存的工作流提示词和业务数据保留原文。
 
 ## 从源码开始
 
@@ -17,6 +29,18 @@ cargo run --locked -- start
 ```
 
 打开 [工作流模板](http://127.0.0.1:18788/#templates)，选「客户数据标准化 → 创建草稿」，发送已填好的示例。无需模型或业务接口即可把嵌套客户资料转成 JSON，保留席位数和标签数组。开发时也可运行 `pnpm dev`。
+
+## Docker 启动团队版
+
+在项目源码目录运行 `docker compose up -d --build`。看到 `docker compose ps` 显示健康后，在可信终端执行 `docker compose exec studio cat /data/admin.token`，复制管理员令牌打开[登录页](http://127.0.0.1:18788/)。为同事单独创建成员。默认只在宿主机回环地址开放端口，部署到多人环境前请阅读[团队部署与数据边界](docs/team.md)。
+
+## 多轮对话
+
+默认按单个问题运行。点击「新建会话」开启记忆，使用「会话记录」恢复或删除当前草稿版本的会话。发布应用也可以独立创建会话。模型最多参考最近 8 轮成功问答，合计最多 6000 字。每个会话最多 40 轮，每个用户在同一工作流版本及入口下最多保留 50 个会话。会话内容会随问题发送到配置的模型服务。
+
+- 发布应用以 `/api/published/{id}` 为前缀，草稿用 `/api/flows/{id}`。对 `/conversations` 发送 GET 列表或 POST `{"version":1}` 创建。使用返回的 `id`，在 `/run` 请求中加入 `conversation_id` 和 `question`。GET 或 DELETE `/conversations/{会话ID}` 可查看或删除。
+- 会话由工作流、身份、入口和版本约束。同一版本重新发布也会隔离旧会话。变更模型配置后需要新建会话。删除会话会清除记忆关联，保留运行记录。暂停审批期间请先处理当前申请。网络中断时先查回执，避免重复发起业务操作。
+- 多轮记忆提供给模型及工具选择步骤，映射变量仍以单次运行和审批续跑为范围。模型可能识别错误，关键参数请检查审批预览。
 
 ## 业务模板库
 
@@ -44,7 +68,7 @@ cargo run --locked -- start
 
 支持导入 [OpenAPI 3.x](https://spec.openapis.org/oas/v3.1.0.html) 和 [Swagger 2.0](https://spec.openapis.org/oas/v2.0.html) 的 JSON 或 YAML 文件，也可粘贴文本。预览只解析本地文档，支持文档内 `$ref`，不跟随外部引用，不支持 YAML 锚点。服务器地址可以手动覆盖。文档上限 1 MiB、500 个操作，每次勾选 1 到 50 个。批量注册失败会整体回滚。
 
-可直接导入单个查询参数或单个路径段参数的 GET，例如 `/inventory/{sku}`。POST、PUT、PATCH 支持包含一个动态文本字段的 JSON 对象，其他字段可使用定义中的常量、默认值或单值枚举。多个动态必填字段、文件上传及不支持的鉴权会在预览时列出原因。导入后单独设置令牌，接口文档中不要放凭据。
+支持多段路径参数、查询数组、嵌套 JSON 对象和数组。无重名字段时可输入扁平对象，也可明确分为 `path`、`query`、`body` 三组。导入后单独设置令牌。详见[多参数映射示例与支持范围](docs/parameters.md)，包括嵌套 PATCH 的可执行示例。当前不支持表单、文件上传、递归及远程引用。
 
 ### 接入 MCP 服务
 
@@ -71,7 +95,7 @@ cargo run --locked -- start
 
 ![在写入外部系统之前核对工单请求](docs/approval.png)
 
-以下是手工注册的简化示例，使用单个字段的响应。上方 v0.5 模板需要完整响应，请分开注册或使用不同工作区。
+以下是手工注册的简化示例，使用单个字段的响应。上方示例模板需要完整响应，请分开注册或使用不同工作区。
 
 随包提供的 [示例服务](examples/business-api.py) 只监听本机，用内存保存虚构工单。需要 Python 3。在解压后的 `forgemind` 目录另开终端运行，按 Control+C 停止并清空示例工单。工作台运行记录仍然保留。
 
@@ -93,7 +117,7 @@ python3 -B examples/business-api.py
 ### 接入自己的业务系统
 
 1. 只注册可信的固定 HTTPS 地址或回环 HTTP 地址。地址不能含账号、查询参数、片段或密钥。工具配置创建后固定，如需改地址、方法或字段，先注册新工具、在流程中重新绑定并发布，再删除旧工具。删除后，即使重建同名工具也不会接管原来的请求。导入 [售后工单审批 YAML](examples/order-approval.yaml) 时需重新绑定本机工具。
-2. GET 把文本编码为一个查询参数。只登记真正只读的 GET 接口，尤其不要把通过 GET 修改数据的旧系统操作交给 Agent。试运行和已发布流程都会发送实际请求。工具描述和当前文本会交给选择工具的模型，返回结果可以继续传给后续节点或模型。只发送允许离开本机的数据。
+2. 旧版单参数 GET 会把文本编码为查询或路径参数。多参数工具根据字段映射生成请求。只登记真正只读的 GET 接口，尤其不要把通过 GET 修改数据的旧系统操作交给 Agent。试运行和已发布流程都会发送实际请求。工具描述和当前文本会交给选择工具的模型，返回结果可以继续传给后续节点或模型。只发送允许离开本机的数据。
 3. POST、PUT、PATCH 默认发送单字段 JSON，例如 `{"text":"客户反馈"}`。也可选择「多字段 JSON 模板」，填入 `{"project":"ops","title":"售后 · {{input}}","priority":2}`。仅字符串值内的 `{{input}}` 会被当前文本替换，自动做 JSON 转义。模板上限 16 KiB，最多 8 处替换，展开后的模板请求体上限 64 KiB。响应提取位置使用 JSON Pointer，例如 `/data/items/0/name`。留空时返回 UTF-8 全文。
 4. 可选 Bearer 令牌仅在当前 Studio 进程内存中保存。重启后在「业务工具」重新设置，然后再处理待审批申请。请勿将凭据写进地址、描述、模板、审批备注或工作流输入。工具配置、请求预览、审批决定、时间与备注等记录保存在本机 SQLite 中。
 5. 工具输入最多 32 KiB，GET 完整 URL 最长 8192 字节，响应最多 256 KiB。请求超时 20 秒，禁用自动重试、重定向和代理。写入请求带 `Idempotency-Key: forgemind-{运行号}-{工具ID}`，建议接收系统保存该键并去重。重新发起一次工作流会产生新运行号。
@@ -104,7 +128,7 @@ python3 -B examples/business-api.py
 
 - 审批前核对实际请求，特别留意模型生成的文本和外部返回值。审批只覆盖当前申请。更改草稿后，旧试运行申请失效。撤回或重新发布后，旧发布申请失效。失效申请可拒绝归档。已通过并开始发送的请求无法通过撤回发布来取消。
 - 同一运行只接受一个决定。待审批或处理中的记录不可删除。若应用在写入中途退出，重新打开工作区后，未完成的执行会标记为失败并提示结果未知。如果接口已经写入但后续节点报错，请先去业务系统核对。**不要直接重新发起申请**。工作台无法替外部系统保证只执行一次，也不会自动回滚。
-- 本机默认不要求单独审批口令。可在启动 Studio 前通过环境变量 `FORGEMIND_APPROVER_TOKEN` 设置非空口令，审批通过及拒绝都要单独输入。此口令仅限制审批决定。工具管理、工作流编辑和运行历史仍共用本机权限，暂不提供多用户身份、分级授权或不可删改的审计日志。
+- 本机默认不要求单独审批口令。可在启动 Studio 前通过环境变量 `FORGEMIND_APPROVER_TOKEN` 设置非空口令，审批通过及拒绝都要单独输入。此口令仅限制审批决定。需要独立身份和角色时请启用团队模式。运行记录可由管理员删除。
 
 ## 在已配置的 Mac 上使用
 
@@ -177,15 +201,15 @@ python3 -B examples/business-api.py
 - 本机工作流共享一个知识库和一份模型配置。文档范围只控制检索，无法隔离用户权限。启用向量服务时，全库片段和检索问题在本机回环地址处理。所有本地数据均按普通 SQLite 文件保存，未额外加密。不要将不同权限的资料混在一个库中。用不同的 `FORGEMIND_HOME` 和端口可分开工作区。
 - macOS 默认数据目录为 `~/Library/Application Support/ForgeMind/data`，其他系统默认 `~/.forgemind`。备份前先停止 Studio，再复制整个数据目录。不要仅复制运行中的主数据库文件。
 - 运行记录包含问题、回答、命中的片段副本和提示词快照。删除知识库文档不会删除历史快照，需在运行记录中单独删除。界面展示最近 200 次，不自动清除旧记录。
-- 工作台和配套推理服务都只绑定本机回环地址，未做用户登录与权限隔离。其他本机进程可以调用。不要转发端口、暴露公网或直接用于多人共享服务器。
+- 个人模式仅监听本机，信任同机进程，不带登录。多人访问请使用团队模式并配置 HTTPS 反向代理。一个实例只有一个共享工作区，不提供租户或文档级访问控制。
 
 ## 发布与调用
 
-在工作流中点击「发布」，确认后进入「API 与 MCP」打开独立应用、复制本机地址或调用示例。独立页面地址为 `/app/{id}`，可查看来源、复制回答和再次提问。清空本页不会删除运行记录。旧页面遇到发布版本变更会提示重新加载，撤回后无法再提问。独立页面仅简化界面，与工作台共用本机服务和数据权限。
+在工作流中点击「发布」，确认后进入「API 与 MCP」打开独立应用、复制本机地址或调用示例。独立页面地址为 `/app/{id}`，可查看来源、复制回答和再次提问。清空本页不会删除运行记录。旧页面遇到发布版本变更会提示重新加载，撤回后无法再提问。团队模式下运行成员只能使用已发布的应用和自己的回执。
 
 发布固定流程版本与模型地址、名称，后续编辑草稿不影响已发布的流程。切换模型后涉及生成的发布调用会返回 409，核对后重新发布即可。知识库始终读取当前文档。
 
-下面以本机已发布的编号 1 为例。自定义头用于隔离普通跨站请求，不能用于身份验证。
+下面以个人模式本机已发布的编号 1 为例。团队 API 还需个人令牌，见[机器调用](docs/team.md#浏览器和机器调用)。自定义头用于隔离普通跨站请求，不能用于身份验证。
 
 ```sh
 curl -H 'X-ForgeMind: 1' http://127.0.0.1:18788/api/published
@@ -194,7 +218,7 @@ curl -H 'X-ForgeMind: 1' -H 'Content-Type: application/json' \
   http://127.0.0.1:18788/api/published/1/run
 ```
 
-普通 HTTP 成功结果包含回答、运行快照与检索片段。遇到人工审批，发布接口立即返回 HTTP 200 和 `status: "waiting"`、运行 `id` 等回执信息，暂时没有答案。调用方用同一个运行编号读取进度，不要重复 POST。
+个人模式下普通 HTTP 成功结果包含回答、运行快照与检索片段。团队运行成员只收到精简结果。遇到人工审批，发布接口立即返回 HTTP 200 和 `status: "waiting"`、运行 `id` 等回执信息，暂时没有答案。调用方用同一个运行编号读取进度，不要重复 POST。
 
 | 本机接口 | 用途 |
 |---|---|
@@ -205,7 +229,7 @@ curl -H 'X-ForgeMind: 1' -H 'Content-Type: application/json' \
 | `POST /api/openapi/preview` | 传 `{"spec":"文档文本","base_url":"https://example.com"}`，可省略覆盖地址。检查各操作的 `reason` 和 `registration` |
 | `POST /api/tools/import` | 传 `{"tools":[...]}`，逐个填入选中的 `registration` 对象，不包含令牌 |
 | `POST /api/mcp/discover` | 传 `url` 与可选 `token`，检查 `inputSchema`。再用工具注册接口传 `mcp_tool` 名称、权限与参数配置 |
-| `GET /api/tools`、`POST /api/tools` | 列出或注册工具。创建参数含 `name`、`description`、`url`、`method`、`input_field`、`body_template`、`result_pointer`、`requires_token` 与可选 `token` |
+| `GET /api/tools`、`POST /api/tools` | 列出或注册工具。创建参数含 `name`、`description`、`url`、`method`、`request_schema` 或旧版 `input_field`、`body_template`、`result_pointer`、`requires_token` 与可选 `token` |
 | `PUT /api/tools/{工具ID}/token`、`DELETE /api/tools/{工具ID}` | 用 `{"token":"…"}` 更新令牌，空串清除令牌。DELETE 删除工具 |
 
 状态包括 `waiting`、`processing`、`rejected`、`succeeded` 和 `failed`。以上接口均需要 `X-ForgeMind: 1`，写入 JSON 时请使用 `Content-Type: application/json`。MCP 客户端使用同一可执行文件加参数 `mcp` 通过 stdio 接入，工作台必须保持运行。工具名为 `flow_<id>`，入参为 `question`。遇到人工审批时 MCP 返回待审批的运行编号，需在工作台查看后续结果。其他情况下只返回答案文本，原文检索模式的答案本身包含文档内容。仅向信任的客户端开放。可在「API 与 MCP」撤回发布。
@@ -236,18 +260,20 @@ cargo clippy --locked --all-targets -- -D warnings
 
 单元测试与 Python 标准库集成测试无需真实模型。集成测试使用临时库、本地协议测试服务，覆盖文档替换、模板预览、节点图校验、两种分支、重启、发布隔离、MCP 调用和运行快照。`tests/connectors.py` 用临时服务核对 OpenAPI、Swagger、MCP、连续查询、变量保型与审批恢复。`tests/tools.py` 另外验证审批并发、重启续跑、失效申请、模拟写入、中断恢复与令牌隔离。
 
-可选的真实浏览器回归需要本机 Chrome、可由 Node 加载的 Playwright，以及上述地址可用的 qwen-local 模型。运行 `FORGEMIND_BIN=target/release/forgemind node tests/browser.cjs`。该脚本使用临时数据目录，验证导入、真实模型、工作流配置、引用、HTTP 和 MCP 答案，具体结果受模型能力影响。
+`tests/parameters.py`、`tests/team.py`、`tests/conversation.py` 和 `tests/automation.py` 已纳入默认测试。安装 Playwright 和 Chrome 后，可分别运行 `node tests/automation.cjs` 和 `node tests/workspace.cjs` 验证触发器、团队权限与会话恢复。
+
+可选的完整浏览器回归需要本机 Chrome、可由 Node 加载的 Playwright，以及上述地址可用的 qwen-local 模型。运行 `FORGEMIND_BIN=target/release/forgemind node tests/browser.cjs`。该脚本使用临时数据目录，验证导入、真实模型、工作流配置、引用、HTTP 和 MCP 答案，具体结果受模型能力影响。
 
 向量服务在 18790 运行时可执行 `python3 -B tests/semantic.py`。测试使用 8 道合成改写问题比较首条来源，另测无关问题、同名替换、文档范围、重启和离线行为。浏览器脚本加上 `FORGEMIND_EMBED_PORT=18790` 可验证混合检索、保存范围和引用。以上测试均使用临时数据目录。
 
 ## 交付范围
 
-[项目源码](https://github.com/yuhangwu97/forgemind) 公开可见，暂未添加项目许可证。界面使用 Lucide 图标，授权声明保留在 `web/app.js`。模型、推理依赖和用户数据库不随源码分发。升级前请先备份工作区。若需回到 0.4 或更早版本，请使用升级前备份，旧程序无法解析新增的工具配置和节点。
+[项目源码](https://github.com/yuhangwu97/forgemind) 公开可见，暂未添加项目许可证。界面使用 Lucide 图标，授权声明保留在 `web/app.js`。模型、推理依赖和用户数据库不随源码分发。升级前请先备份工作区。若需回到 0.5 或更早版本，请使用升级前备份，旧程序无法解析新增的工具配置和节点。
 
 在 Apple 芯片 Mac 的源码目录重建两个本地试用包需要 Rust 和 Python 3。脚本只打包指定文件，写入 `dist/`，同版本的压缩包和校验清单会被替换。
 
 ```sh
 RUSTFLAGS="--remap-path-prefix=$HOME=/local" CFLAGS="-ffile-prefix-map=$HOME=/local" cargo build --release --locked
 python3 -B scripts/package-macos.py
-(cd dist && shasum -a 256 -c forgemind-0.5.0-SHA256SUMS)
+(cd dist && shasum -a 256 -c forgemind-0.6.0-SHA256SUMS)
 ```

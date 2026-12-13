@@ -110,7 +110,7 @@ const tag = (a, good = false) =>
 const logo = `<svg viewBox="0 0 34 34" class="logo" aria-hidden="true"><path fill="#2042d3" d="M3 10 16 3v22L3 32z"/><path fill="#4564fa" d="M3 10 16 3h16l-8 8H3z"/><path fill="#7797ff" d="M3 19 16 12h12l-8 8H3z"/><path fill="#3659ee" d="m3 10 13 1-13 8z"/></svg>`;
 function notify(s) {
   clearTimeout(timer);
-  $("toast").textContent = s;
+  $("toast").textContent = fmText(s);
   $("toast").hidden = false;
   timer = setTimeout(() => ($("toast").hidden = true), 4500);
 }
@@ -253,6 +253,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 */
 
 const esc = escapeHTML;
+const fmConfirm = (s) => window.confirm(fmText(s));
 const navs = [
   ["智能体", "bot"],
   ["工作流", "workflow"],
@@ -262,6 +263,8 @@ const navs = [
   ["运行记录", "activity"],
   ["业务工具", "plug"],
   ["人工审批", "circle-check"],
+  ["自动化", "timer"],
+  ["团队成员", "layers"],
 ];
 const nodes = {
   agent: ["多工具 Agent", "bot", "#7555d6", "wrench"],
@@ -317,12 +320,14 @@ let testSettings,
 const flowPath = () => "/flows/" + entry.id;
 const time = (ms) => (ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(2) + " s");
 const date = (t) =>
-  new Date(t * 1000).toLocaleString("zh-CN", { hour12: false });
+  new Date(t * 1000).toLocaleString(fmLang === "en" ? "en-GB" : "zh-CN", {
+    hour12: false,
+  });
 const select = (id, values, selected) =>
   `<select id="${id}">${values.map(([value, name]) => `<option value="${esc(value)}" ${value == selected ? "selected" : ""}>${esc(name)}</option>`).join("")}</select>`;
 const stepsMode = () => kinds.findIndex((k) => k[1] === f.steps.join(" "));
 const linkTitle = (s, ic, cmd) =>
-  btn(`<span class="trunc">${esc(s)}</span>`, ic, cmd);
+  btn(`<span class="trunc" translate="no">${esc(s)}</span>`, ic, cmd);
 async function api(path, method = "GET", body) {
   const multipart = body instanceof FormData;
   const headers = { "x-forgemind": "1" };
@@ -339,6 +344,7 @@ async function api(path, method = "GET", body) {
   } catch {
     throw Error(text.slice(0, 200) || "请求失败");
   }
+  if (res.status === 401) location.reload();
   if (!res.ok) throw Error(data.error || "请求失败");
   return data;
 }
@@ -379,6 +385,7 @@ async function refresh(
   [state, tools] = await Promise.all([api("/state"), api("/tools")]);
   const next = state.flows.find((w) => w.id === id) || state.flows[0];
   if (next.id !== entry?.id || entry.version !== next.version) {
+    activeChat = null;
     testSettings = null;
     hits = [];
     last = null;
@@ -395,16 +402,20 @@ async function refresh(
   scheduleIndexRefresh();
 }
 function nav() {
+  document.body.dataset.role = state.me.role;
   $("nav").innerHTML =
     `<div class="brand">${logo}ForgeMind</div><button class="space flex border" data-do="switch">${I("layers", "blue")}<span class="trunc">${esc(f.name)}</span>${I("chevrons-up-down")}</button>
- ${[0, 1, 2, 6, 3, 4, 7, 5]
+ ${(state.me.role === "editor"
+   ? [0, 1, 2, 6, 3, 5]
+   : [0, 1, 2, 6, 3, 8, 4, 7, 5, ...(state.me.team ? [9] : [])]
+ )
    .map((k) => {
      const [v, i] = navs[k];
      return `${k === 0 ? '<div class="label">构建</div>' : k === 3 ? '<div class="label">服务与监测</div>' : ""}${btn(v + (k === 7 && state.waiting ? " · " + state.waiting : ""), i, "nav:" + k, "nav " + (tab === k ? "active" : ""))}`;
    })
    .join("")}
- <div class="navfoot">${btn("使用指南", "circle-help", "help", "nav")}${btn(document.body.classList.contains("dark") ? "浅色模式" : "深色模式", document.body.classList.contains("dark") ? "sun" : "moon", "theme", "nav")}
- <div class="runtime flex"><span class="dot"></span><div class="grow"><b>本地运行时</b><small>Rust · v${esc(state.version)}</small></div>${ib("settings-2", "nav:4", "模型服务")}</div></div>`;
+ <div class="navfoot"><div class="foot-actions"><button type="button" data-language>${fmLang === "en" ? "中文" : "English"}</button>${state.me.team ? btn("退出", "", "logout", "", esc(state.me.name)) : ""}</div>${btn("使用指南", "circle-help", "help", "nav")}${btn(document.body.classList.contains("dark") ? "浅色模式" : "深色模式", document.body.classList.contains("dark") ? "sun" : "moon", "theme", "nav")}
+ <div class="runtime flex"><span class="dot"></span><div class="grow"><b>${state.me.team ? esc(state.me.name) : "本地运行时"}</b><small>Rust · v${esc(state.version)}</small></div>${ib("settings-2", "nav:4", "模型服务")}</div></div>`;
 }
 function head() {
   $("top").innerHTML =
@@ -733,7 +744,7 @@ function emptyChat() {
   const warning =
     useDocs && (scopeWarning({ document_ids: ids }) || vectorWarning(f));
   return (
-    `<div class="identity">${glyph("bot", "#8656eb")}<b class="trunc">${esc(f.name)}</b></div><p class="muted">${intro ? "先添加资料，再问一个需要查阅原文的问题。" : f.graph ? "按画布连线执行，运行轨迹会显示实际经过的节点。" : esc(kinds[stepsMode()][2]) + "。"}</p><div class="line"></div>` +
+    `<div class="identity">${glyph("bot", "#8656eb")}<b class="trunc" translate="no">${esc(f.name)}</b></div><p class="muted">${intro ? "先添加资料，再问一个需要查阅原文的问题。" : f.graph ? "按画布连线执行，运行轨迹会显示实际经过的节点。" : esc(kinds[stepsMode()][2]) + "。"}</p><div class="line"></div>` +
     toolNotice(f) +
     (useDocs
       ? `<p class="sm">${retrievalLabel(f)} · Top ${f.top_k}</p><p id="chatWarning" class="error">${esc(warning)}</p>`
@@ -804,15 +815,19 @@ function answer() {
           ? btn(i, "", "src:" + (i - 1), "ref", "查看检索片段")
           : m,
       );
-  return `<div class="question">${esc(r.question)}</div><div class="identity">${glyph("bot", "#8656eb")}<b class="trunc">${esc(r.flow.name)}</b>${tag("v" + r.version)}</div><small>${esc(engine || "本地工作流")} · #${r.id}</small>
+  return `<div class="question">${esc(r.question)}</div><div class="identity">${glyph("bot", "#8656eb")}<b class="trunc" translate="no">${esc(r.flow.name)}</b>${tag("v" + r.version)}</div><small>${esc(engine || "本地工作流")} · #${r.id}</small>
  ${r.approval ? `<div class="review-link">${runTag(r)}${btn(r.status === "waiting" ? "审核请求" : "审批详情", "circle-check", "review:" + r.id, r.status === "waiting" ? "primary" : "border")}</div>` : ""}
  ${r.error ? `<p class="error" style="margin-top:15px">${esc(r.error)}</p>${help}` : `<div class="answer" id="answerText">${r.status === "waiting" ? "已暂停，等待人工审批。" : r.status === "processing" ? "正在执行，请勿重复提交。" : content}</div>`}
  ${r.hits.length ? `<div class="sources"><small>检索来源 · ${r.hits.length}</small>${r.hits.map((h, i) => `<button class="doc" data-do="src:${i}">${I("file-text", "blue")}<span class="trunc">[${i + 1}] ${esc(h.name)} · 第 ${h.chunk} 段</span>${I("arrow-up-right")}</button>`).join("")}</div>` : ""}
  <div class="stats">${I("timer")}${time(r.ms)}${r.tokens == null ? "" : ` · ${r.tokens} tokens`}<span class="grow"></span>${r.answer ? ib("copy", "copy", "复制结果") : ""}${tab === 5 || r.approval ? "" : ib("refresh-cw", "rerun", "再次运行")}</div>`;
 }
 function chat() {
-  return `<div class="scroll">${busy ? `<div class="question">${esc(buffer)}</div><p role="status" class="flex">${glyph("bot", "#8656eb")}工作流执行中…</p>` : last ? answer() : emptyChat()}</div>
- ${tab === 5 ? "" : `<div class="compose"><textarea rows="2" id="message" placeholder="输入问题…" maxlength="4000" aria-label="试运行问题" ${busy ? "disabled" : ""}>${busy ? "" : esc(buffer)}</textarea><div class="spread"><small>单次问答 · Enter 发送</small>${btn("", "arrow-up", "send", "primary", "发送问题")}</div></div>`}`;
+  const memory = tab === 5 ? null : activeChat;
+  const blocked = chatBlock(memory);
+  const disabled = busy || blocked ? "disabled" : "";
+  const send = btn("", "arrow-up", "send", "primary", "发送问题");
+  return `${tab === 5 ? "" : chatBar()}<div class="scroll" id="chatScroll">${memory ? chatHistory(memory) : ""}${busy ? `<div class="question">${esc(buffer)}</div><p role="status" class="flex">${glyph("bot", "#8656eb")}工作流执行中…</p>` : last ? answer() : memory?.messages.length ? "" : emptyChat()}</div>
+ ${tab === 5 ? "" : `<div class="compose"><textarea rows="2" id="message" placeholder="输入问题…" maxlength="4000" aria-label="试运行问题" ${disabled}>${busy ? "" : esc(buffer)}</textarea><div class="spread"><small>${blocked || (memory ? "会话记忆 · Enter 发送" : "单次问答 · Enter 发送")}</small>${disabled ? send.replace("<button ", "<button disabled ") : send}</div></div>`}`;
 }
 function trace() {
   if (busy || !last)
@@ -856,6 +871,8 @@ function showSide(v = side) {
           ? panelHead("工作流编排") +
             `<div class="scroll">${flowFields()}</div><div class="panelfoot spread">${btn("下载 YAML", "code-xml", "download")}${btn("保存版本", "check", "save", "primary")}</div>`
           : nodePanel(+v.slice(4));
+  if (v === "chat" && activeChat && $("chatScroll"))
+    $("chatScroll").scrollTop = $("chatScroll").scrollHeight;
   updateRetrieval();
   drawGraph();
   fit();
@@ -992,7 +1009,7 @@ function providerPage() {
   );
 }
 function endpoint(id) {
-  return `curl -X POST '${location.origin}/api/published/${id}/run' \\\n  -H 'X-ForgeMind: 1' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"question":"单个文档上限为多少？"}'`;
+  return `curl -X POST '${location.origin}/api/published/${id}/run' \\\n  -H 'X-ForgeMind: 1'${state.me.team ? ' -H "Authorization: Bearer $FORGEMIND_ACCESS_TOKEN"' : ""} \\\n  -H 'Content-Type: application/json' \\\n  -d '{"question":"单个文档上限为多少？"}'`;
 }
 function services() {
   let list = state.flows.filter((w) => w.published);
@@ -1009,7 +1026,7 @@ function services() {
             .join("")
         : `<p class="empty">还没有已发布的工作流。</p>`) +
       `<br>${btn("发布当前工作流", "upload", "publish", "border")}<div class="line"></div>
- <h3>MCP · 标准输入输出</h3><p>保持工作台运行，将以下配置中的服务器添加到本机 MCP 客户端。客户端可调用所有已发布的工具，回答可能包含资料原文。工作流暂停时会返回待审批的运行编号，请到人工审批查看。</p><pre id="mcp">${esc(JSON.stringify({ mcpServers: { forgemind: { command: state.executable, args: ["mcp"], env: { FORGEMIND_PORT: location.port } } } }, null, 2))}</pre>${btn("复制配置", "copy", "copyMcp", "border")}`,
+ <h3>MCP · 标准输入输出</h3>${!["127.0.0.1", "localhost"].includes(location.hostname) ? ui("请在运行 Studio 的主机配置本地 stdio 客户端或使用上方 HTTPS API。", "Configure stdio on the Studio host or use the HTTPS API above.") : `<p>保持工作台运行，将以下配置中的服务器添加到本机 MCP 客户端。客户端可调用所有已发布的工具，回答可能包含资料原文。工作流暂停时会返回待审批的运行编号，请到人工审批查看。</p><pre id="mcp">${esc(JSON.stringify({ mcpServers: { forgemind: { command: state.me.team ? "forgemind" : state.executable, args: ["mcp"], env: { FORGEMIND_PORT: location.port, ...(state.me.team ? { FORGEMIND_ACCESS_TOKEN: "<personal-access-token>" } : {}) } } } }, null, 2))}</pre>${btn("复制配置", "copy", "copyMcp", "border")}`}`,
   );
 }
 function records() {
@@ -1020,7 +1037,12 @@ function records() {
       ? table(
           ["工作流", "问题", "状态", "耗时", "时间", ""],
           historyRows.map((r) => [
-            esc(r.name) + " · v" + r.version,
+            esc(r.name) +
+              " · v" +
+              r.version +
+              (state.me.team
+                ? `<small translate="no">${esc(r.owner)}${r.reviewer ? " → " + esc(r.reviewer) : ""}</small>`
+                : ""),
             linkTitle(r.question, "", "record:" + r.id),
             runTag(r),
             time(r.ms),
@@ -1037,6 +1059,10 @@ function pages() {
   nav();
   head();
   if (tab === 1) return board();
+  if (tab === 8 || tab === 9) {
+    $("surface").innerHTML = tab === 8 ? automationPage() : membersPage();
+    return;
+  }
   $("surface").innerHTML =
     tab === 0
       ? page(
@@ -1058,6 +1084,10 @@ function pages() {
 }
 async function navigate(i) {
   $("app").classList.remove("show");
+  if (state.me.role === "editor" && [4, 7, 8, 9].includes(i))
+    throw Error("当前角色没有此权限");
+  if (i === 8) await loadAutomations();
+  if (i === 9) members = await api("/members");
   if (i === 6) tools = await api("/tools");
   if (i === 7) {
     approvals = await api("/runs?approvals=true");
@@ -1065,6 +1095,14 @@ async function navigate(i) {
   }
   if (i === 5) historyRows = await api("/runs");
   if (tab === 5 || i === 5) last = null;
+  if (i < 2 && activeChat) {
+    try {
+      await readChat(activeChat.id);
+    } catch (error) {
+      activeChat.uncertain = true;
+      notify(error.message);
+    }
+  }
   tab = i;
   dirty = false;
   pages();
@@ -1072,24 +1110,76 @@ async function navigate(i) {
   $("surface").scrollTop = 0;
 }
 async function execute(s) {
+  if (busy) return;
+  const blocked = chatBlock(activeChat);
+  if (blocked) {
+    showSide("chat");
+    notify(blocked);
+    return;
+  }
   if (!s.trim()) {
     showSide("chat");
     $("message")?.focus();
     return;
   }
-  if (busy) return;
   busy = true;
   buffer = s.trim();
-  last = null;
   head();
   showSide("chat");
   try {
-    last = await api(flowPath() + "/run", "POST", {
-      question: buffer,
-      expected_provider: state.provider,
-      version: entry.version,
-    });
+    if (activeChat) {
+      const previous = activeChat;
+      await readChat(previous.id);
+      if (chatChanged(previous) || chatBlock(activeChat)) {
+        notify(
+          chatBlock(activeChat) ||
+            ui(
+              "会话已更新。请先核对最新结果，本次未发送。",
+              "Chat updated. Check the latest result. Your message was not sent.",
+            ),
+        );
+        return;
+      }
+    }
+    const previous = activeChat;
+    last = null;
+    try {
+      last = await api(flowPath() + "/run", "POST", {
+        question: buffer,
+        conversation_id: previous?.id,
+        expected_provider: state.provider,
+        version: entry.version,
+      });
+    } catch (error) {
+      if (!previous) throw error;
+      // The server may have committed a turn even if its HTTP reply was lost.
+      // Only read receipts here. Never retry the workflow automatically.
+      try {
+        await readChat(previous.id);
+      } catch {
+        previous.uncertain = true;
+        throw error;
+      }
+      if (chatChanged(previous)) {
+        if (last?.question === buffer) buffer = "";
+        notify(
+          ui(
+            "已恢复会话，请核对最新结果，勿重复发送。",
+            "Chat restored. Check the latest result before sending again.",
+          ),
+        );
+        return;
+      }
+      if (activeChat.status === "running") activeChat.uncertain = true;
+      throw error;
+    }
     buffer = "";
+    if (activeChat) {
+      activeChat.count++;
+      activeChat.last_run_id = last.id;
+      activeChat.messages.push({ id: last.id, question: last.question });
+      syncChatRun(last);
+    }
     if (last.status === "waiting") {
       state.waiting++;
       nav();
@@ -1155,7 +1245,7 @@ async function upload(files) {
 function docExcerpt(hit) {
   showDialog(
     "检索片段",
-    `<b>${esc(hit.name)} · 第 ${hit.chunk} 段</b><p class="sm">${rankInfo(hit)}</p><div class="line"></div><p class="story">${esc(hit.text)}</p>`,
+    `<b>${esc(hit.name)} · 第 ${hit.chunk} 段</b><p class="sm">${rankInfo(hit)}</p><div class="line"></div><p translate="no" class="story">${esc(hit.text)}</p>`,
     (state.docs.some((d) => d.id === hit.id)
       ? btn("查看当前原文", "file-text", "doc:" + hit.id, "border")
       : "<small>原文已删除，当前为运行快照。</small>") +
@@ -1219,8 +1309,9 @@ function guideOptions() {
     `<h3>1　先导入一份文档</h3><p class="empty">打开知识库导入资料。导入后可先做一次检索测试，核对正文片段。</p>
  <h3>2　选择工作流</h3><p class="empty">通过左上角切换。固定检索适合根据资料作答。自主检索额外调用支持工具的模型。原文检索直接展示片段。在编排中设置关键词、语义或混合检索，并指定允许检索的文档。</p>
  <h3>3　试用条件分支</h3><p class="empty">在「工作流 → 模板」中创建「工单分流」，分别输入“补开发票”和“修改地址”。点击节点修改规则、插入步骤或重新连线。保存版本后试运行。</p>
- <h3>4　运行与核对</h3><p class="empty">在试运行面板发送问题，核对回答中的编号、检索来源和运行轨迹。每个问题独立执行。</p>
+ <h3>4　运行与核对</h3><p class="empty">发送问题，核对回答、引用和轨迹。默认单次运行。选择「新建会话」可让模型参考之前成功的问答。</p>
  <h3>5　接入业务 API</h3><p class="empty">在「业务工具」导入 OpenAPI、连接 MCP 或手动注册接口。在画布中插入「多工具 Agent」「变量映射」或「结构化输出」。写入前请在「人工审批」核对请求，试运行也可能操作外部系统。</p>
+ <h3>6　自动运行</h3><p class="empty">发布工作流后，在「自动化」绑定发布版本，选择 Webhook、按间隔或每日定时，可选群机器人通知。重新发布后请创建新的触发器。</p>
  <small>记录会保存问题、回答、命中的原文片段与流程快照。删除资料后，已有快照仍保留，需在运行记录中单独删除。</small>`,
     btn("打开知识库", "book-open", "nav:2", "primary"),
   );
@@ -1269,7 +1360,7 @@ async function action(a) {
       "import",
     ].includes(key)
   ) {
-    if (!confirm("当前修改尚未保存，确定放弃修改？")) return;
+    if (!fmConfirm("当前修改尚未保存，确定放弃修改？")) return;
     dirty = false;
     if (f.graph) {
       f = structuredClone(entry.flow);
@@ -1280,6 +1371,8 @@ async function action(a) {
     pages();
     showSide("");
   }
+  if (await workspaceAction(a)) return;
+  if (await automationAction(a)) return;
   if (await toolAction(a)) {
     if (key === "approve" || key === "reject") {
       const fresh = await api("/approvals/waiting");
@@ -1520,6 +1613,7 @@ async function action(a) {
       $("message").focus();
       break;
     case "clear":
+      activeChat = null;
       last = null;
       buffer = "";
       showSide("chat");
@@ -1604,7 +1698,7 @@ async function action(a) {
       const d = await api("/docs/" + n);
       showDialog(
         esc(d.doc.name),
-        `<p class="sm">${d.doc.chunks} 个片段 · ${date(d.doc.created_at)}</p><div class="line"></div><p class="story">${esc(d.body)}</p>`,
+        `<p class="sm">${d.doc.chunks} 个片段 · ${date(d.doc.created_at)}</p><div class="line"></div><p translate="no" class="story">${esc(d.body)}</p>`,
       );
       break;
     }
@@ -1693,7 +1787,7 @@ async function action(a) {
       showSide("chat");
       break;
     case "removeRun":
-      if (confirm("删除本次运行记录和引用快照？")) {
+      if (fmConfirm("删除本次运行记录和引用快照？")) {
         await api("/runs/" + n, "DELETE");
         await navigate(5);
       }
@@ -1852,6 +1946,8 @@ function openTemplatesLink() {
   const target = {
     "#templates": "templates",
     "#tools": "nav:6",
+    "#automations": "nav:8",
+    "#members": state.me.team ? "nav:9" : null,
     "#approvals": "nav:7",
   }[location.hash];
   if (!target) return;

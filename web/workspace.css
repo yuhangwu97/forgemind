@@ -1,0 +1,120 @@
+.foot-actions,
+.memory-bar,
+.thread-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.foot-actions {
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding: 6px 0;
+}
+.foot-actions button,
+.memory-bar button {
+  font-size: 13px;
+}
+.memory-bar {
+  border-bottom: 1px solid var(--line);
+  padding: 4px 10px;
+  flex: none;
+}
+.thread-row {
+  border-bottom: 1px solid var(--line);
+  padding-block: 6px;
+}
+.thread-row button:first-child {
+  flex: 1;
+  min-width: 0;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 1px;
+  height: auto;
+  padding: 8px;
+  text-align: left;
+}
+.thread-row .trunc {
+  max-width: 100%;
+}
+.thread-row small {
+  color: var(--muted);
+  font-weight: 400;
+  white-space: normal;
+}
+.turn {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.turn p {
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
+body[data-role="editor"]
+  :is(
+    [data-do="publish"],
+    [data-do^="off:"],
+    [data-do="import"],
+    [data-do="guide"],
+    [data-do^="removeDoc:"],
+    [data-do^="removeRun:"],
+    [data-do="nav\:4"],
+    [data-do^="approve:"],
+    [data-do^="reject:"],
+    [data-do="newTool"],
+    [data-do="openApi"],
+    [data-do="mcpConnect"],
+    [data-do^="toolToken:"],
+    [data-do^="deleteTool:"],
+    [data-do="fillVectors"],
+    .practice-api
+  ) {
+  display: none;
+}
+html[lang="en"] .nav {
+  gap: 8px;
+  padding-inline: 9px;
+}
+html[lang="en"] .tabs > button:not(.ib) {
+  padding-inline: 8px;
+}
+html[lang="en"] .actions button {
+  padding-inline: 8px;
+}
+html[lang="en"] .field small,
+html[lang="en"] .page .desc {
+  overflow-wrap: anywhere;
+}
+@media (max-height: 850px) {
+  #nav .nav {
+    min-height: 34px;
+  }
+  #nav .navfoot {
+    padding-top: 8px;
+  }
+  #nav .label {
+    margin-top: 12px;
+  }
+}
+@media (max-width: 700px) {
+  .memory-bar button,
+  .foot-actions button,
+  #nav .nav {
+    min-height: 44px;
+  }
+  .memory-bar {
+    padding-block: 0;
+  }
+  html[lang="en"] .tabs > button:not(.ib) {
+    font-size: 13px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

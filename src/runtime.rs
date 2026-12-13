@@ -143,6 +143,9 @@ pub struct Run {
     pub approval: Option<Approval>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured_output: Option<Value>,
+    // Fetched from scoped runs for each turn, never copied to the run record.
+    #[serde(skip)]
+    pub(crate) history: Vec<Value>,
 }
 
 // Pre-approval records stored only an optional error. Use serde's generated
@@ -401,13 +404,14 @@ impl Run {
                 .join("\n\n");
             user = format!("用户问：{user}\n\n找到的相关信息：\n{context}\n\n请引用相关信息回答。");
         }
-        let result = model::complete(
+        let result = model::complete_with_history(
             &p.base,
             key,
             &p.model,
             &system,
             &user,
             self.flow.temperature,
+            &self.history,
         )
         .await?;
         self.tokens = self
@@ -426,7 +430,8 @@ impl Run {
                 Step::Plan => {
                     *active = Active::new("plan", None);
                     let p = self.provider.as_ref().context("请先配置模型")?;
-                    let plan = model::plan(&p.base, key, &p.model, &self.question).await?;
+                    let plan =
+                        model::plan(&p.base, key, &p.model, &self.question, &self.history).await?;
                     self.tokens = plan.tokens;
                     query = plan.query;
                     self.note(
@@ -482,9 +487,9 @@ impl Run {
         }
         let descriptions = bound
             .iter()
-            .map(|t| format!("{} · {}", t.name, t.description))
+            .map(|t| format!("{} · {}", t.name, t.agent_description()))
             .collect();
-        let mut agent = model::Agent::new(&frame.text, descriptions)?;
+        let mut agent = model::Agent::new(&frame.text, descriptions, &self.history)?;
         for round in 1..=max_calls {
             let Some(call) = agent.next(&p.base, key, &p.model, &mut self.tokens).await? else {
                 return Ok(format!("finish · 模型选择结束，已查询 {} 次", round - 1));
@@ -631,9 +636,15 @@ impl Run {
                     ensure!(method == "GET", "智能体仅可选择 GET 工具");
                     let tool = tools::resolve(app, tool_id, method).await?;
                     let p = self.provider.as_ref().context("请先配置模型")?;
-                    let plan =
-                        model::choose_tool(&p.base, key, &p.model, &frame.text, &tool.description)
-                            .await?;
+                    let plan = model::choose_tool(
+                        &p.base,
+                        key,
+                        &p.model,
+                        &frame.text,
+                        &tool.agent_description(),
+                        &self.history,
+                    )
+                    .await?;
                     self.tokens = self
                         .tokens
                         .zip(plan.tokens)
@@ -657,6 +668,17 @@ impl Run {
 }
 
 pub async fn run(app: &App, flow: Flow, question: String, p: Provider, key: &str) -> Run {
+    run_with_history(app, flow, question, p, key, &[]).await
+}
+
+pub async fn run_with_history(
+    app: &App,
+    flow: Flow,
+    question: String,
+    p: Provider,
+    key: &str,
+    history: &[Value],
+) -> Run {
     let provider = flow.uses_model().then_some(p);
     let run = Run {
         flow,
@@ -671,6 +693,7 @@ pub async fn run(app: &App, flow: Flow, question: String, p: Provider, key: &str
         status: "processing".into(),
         approval: None,
         structured_output: None,
+        history: history.to_vec(),
     };
     execute(app, run, key, None).await
 }
