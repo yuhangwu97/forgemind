@@ -26,7 +26,7 @@ const ticket = (text) => ({
 const examples = {
   order: {
     request:
-      "Look up an order, check stock for its SKU and ask me before opening a support ticket.",
+      "Look up the order, check stock using its SKU, then create a support ticket after approval.",
     steps: [
       lookup,
       {
