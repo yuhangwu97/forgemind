@@ -60,6 +60,12 @@
     if (a.tool) text(body, "h3", a.tool.name);
     text(body, "h3", t("请求预览", "Request preview"));
     text(body, "pre", a.preview || a.text);
+    const notice = fmApprovalNotice(a, id);
+    if (notice) {
+      text(body, "h3", notice.title);
+      text(body, "p", notice.label);
+      text(body, "pre", notice.text).translate = false;
+    }
     el("decision").reset();
     el("reviewError").textContent = "";
     el("details").showModal();
@@ -69,6 +75,7 @@
     const data = await call(reviewer ? "runs?approvals=true" : "published");
     const items = data.filter((v) => !reviewer || v.status === "waiting");
     el("error").textContent = "";
+    el("delivery").textContent = "";
     rows.replaceChildren();
     if (!items.length)
       text(
@@ -108,13 +115,16 @@
     const controls = el("decision").querySelectorAll("button");
     controls.forEach((b) => (b.disabled = true));
     try {
-      await call("runs/" + current + "/decision", "POST", {
+      const result = await call("runs/" + current + "/decision", "POST", {
         approve: e.submitter.value === "yes",
         credential: el("credential").value,
         note: el("note").value,
       });
       el("details").close();
       await load();
+      const notice = fmApprovalNotice(result.approval, result.id);
+      if (notice)
+        el("delivery").textContent = "#" + result.id + " · " + notice.title + " · " + notice.label;
     } catch (error) {
       el("reviewError").textContent = error.message;
     } finally {

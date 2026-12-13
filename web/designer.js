@@ -147,8 +147,8 @@ const designerAction = (() => {
     $("design-help").textContent =
       kind === "practice"
         ? ui(
-            "练习数据仅在本机模拟。FM2048 库存为 2，FM1024 库存为 12。",
-            "Local simulation. FM2048 has 2 units, FM1024 has 12.",
+            "练习数据仅在本机模拟。FM2048 库存为 2，FM4096 为 8，FM1024 为 12。",
+            "Local simulation. FM2048 has 2 units, FM4096 has 8, FM1024 has 12.",
           )
         : kind === "search"
           ? ui(

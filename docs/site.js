@@ -92,6 +92,79 @@ const examples = {
 
 const choices = document.querySelectorAll("[data-example]");
 const controls = document.querySelector(".decision");
+// The two requests share a proposed draft until the visitor confirms them.
+// Keep the whole demo in memory, including the undo stack.
+const edits = {
+  threshold: ["Below 5", "Below 10"],
+  notify: ["Off", "Feishu"],
+};
+const requests = document.querySelectorAll("[data-edit]");
+const saved = new Set();
+const pendingEdits = [];
+let version = 1;
+function showChanges() {
+  el("edit-version").textContent = "Draft v" + version;
+  for (const button of requests) {
+    const key = button.dataset.edit;
+    const row = el("diff-" + key);
+    const pending = pendingEdits.includes(key);
+    const applied = saved.has(key);
+    button.setAttribute("aria-disabled", String(applied || pending));
+    row.classList.toggle("modified", pending);
+    row.cells[1].textContent = edits[key][Number(applied)];
+    row.cells[2].textContent = edits[key][Number(applied || pending)];
+  }
+  const count = pendingEdits.length;
+  el("save-edit").disabled = el("undo-edit").disabled = !count;
+  el("restart-edit").hidden = version === 1;
+  el("edit-help").textContent =
+    saved.size + count < requests.length
+      ? "Choose a request to preview its effect."
+      : count
+        ? "Compare both settings before confirming."
+        : "Reset to try another edit.";
+  const review = pendingEdits.includes("threshold") || saved.has("threshold");
+  const impact = review
+    ? "With 7 in stock, this order needs approval."
+    : "With 7 in stock, this order skips approval.";
+  const state = count
+    ? count === 1
+      ? "1 change pending. "
+      : count + " changes pending. "
+    : version > 1
+      ? "Saved on this page only. "
+      : "";
+  el("edit-status").textContent = state + impact;
+}
+for (const button of requests)
+  button.onclick = () => {
+    if (button.getAttribute("aria-disabled") === "true") return;
+    pendingEdits.push(button.dataset.edit);
+    showChanges();
+  };
+el("undo-edit").onclick = () => {
+  const removed = pendingEdits.pop();
+  showChanges();
+  document
+    .querySelector('[data-edit="' + removed + '"]')
+    .focus({ preventScroll: true });
+};
+el("save-edit").onclick = () => {
+  for (const key of pendingEdits) saved.add(key);
+  pendingEdits.length = 0;
+  version++;
+  showChanges();
+  el("restart-edit").focus({ preventScroll: true });
+};
+el("restart-edit").onclick = () => {
+  version = 1;
+  saved.clear();
+  pendingEdits.length = 0;
+  showChanges();
+  requests[0].focus({ preventScroll: true });
+};
+showChanges();
+
 const hint =
   "Expand a step to see its JSON. Approve or decline the sample write.";
 let example;
@@ -115,9 +188,13 @@ function stepRow(step) {
 }
 
 function choose(button) {
-  example = examples[button.dataset.example];
   for (const item of choices)
     item.setAttribute("aria-pressed", String(item === button));
+  const editing = button.dataset.example === "edit";
+  el("edit-demo").hidden = !editing;
+  el("workflow").hidden = editing;
+  if (editing) return;
+  example = examples[button.dataset.example];
   el("request").textContent = "“" + example.request + "”";
   el("trace").replaceChildren(...example.steps.map(stepRow));
   controls.hidden = !example.result;

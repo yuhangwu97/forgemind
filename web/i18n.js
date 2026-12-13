@@ -467,3 +467,33 @@ function builtinRecipe(recipe) {
     .replace("官网", "Web");
   return copy;
 }
+
+// Shared by the workspace and the reviewer-only portal. The text payload is
+// the exact, fixed message used by automation::approval_notice.
+window.fmBotName = (bot) =>
+  ({
+    feishu: fmLang === "en" ? "Feishu" : "飞书",
+    dingtalk: fmLang === "en" ? "DingTalk" : "钉钉",
+    wecom: fmLang === "en" ? "WeCom" : "企业微信",
+  })[bot] || "";
+window.fmApprovalNotice = (approval, id) => {
+  if (!approval?.notify) return null;
+  const t = (zh, en) => (fmLang === "en" ? en : zh);
+  const state = approval.notification_status;
+  const label = {
+    waiting: t("通过后将发送群消息，拒绝不发送。", "Approving sends this group message. Rejecting skips it."),
+    unconfigured: t("提交时未配置有效机器人，本次不发送通知。", "No valid bot was configured at submission. This run will not send a message."),
+    skipped: t("已拒绝，未发送通知。", "Rejected. No message sent."),
+    sending: t("正在发送审批通知。", "Sending approval notice."),
+    sent: t("机器人已接收审批通知。", "The bot accepted the approval notice."),
+    changed: t("机器人配置已变更，本次不发送通知。", "Bot settings changed. This notice is skipped."),
+    failed: t("通知未确认送达，请核对群消息。系统不会重发。", "Delivery was not confirmed. Check the group before taking action. No automatic retry."),
+    unknown: t("发送时服务中断，请核对群消息。系统不会重发。", "Delivery was interrupted. Check the group. No automatic retry."),
+  }[state];
+  return {
+    title: t("审批通知", "Approval notice") + " · " + fmBotName(approval.notify),
+    label,
+    warning: ["unconfigured", "changed", "failed", "unknown"].includes(state),
+    text: state === "skipped" ? "" : "ForgeMind · 运行 #" + id + " · 审批已通过",
+  };
+};

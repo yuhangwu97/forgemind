@@ -145,7 +145,7 @@ window.GraphCanvas = (() => {
       case "generate":
         return state.provider.model;
       case "approval":
-        return n.prompt;
+        return n.notify ? fmBotName(n.notify) + " · " + n.prompt : n.prompt;
       case "agent":
         if (!n.tool_ids.length) return "请先选择只读工具";
         if (n.tool_ids.some((id) => !registeredTool(id)))
@@ -343,6 +343,17 @@ window.GraphCanvas = (() => {
         "审批说明",
         `<textarea id="graphPrompt" rows="5" maxlength="2000">${esc(n.prompt)}</textarea>`,
         "运行到这里时暂停。拒绝会结束本次运行，批准后继续执行。写入工具必须紧跟此节点。",
+      ) +
+      field(
+        ui("审批通过后通知", "Notify on approval"),
+        select("graphNotify", [
+          ["", ui("不发送", "None")],
+          ...["feishu", "dingtalk", "wecom"].map(bot => [bot, fmBotName(bot)]),
+        ], n.notify || ""),
+        ui(
+          "审批通过后，向配置的群机器人发送运行编号和审批状态。试运行也会发送。通知失败不影响后续步骤。",
+          "Sends the run ID and approval status to the configured group bot, including in test runs. Delivery failures do not block later steps.",
+        ),
       );
     if (k === "map" || k === "json")
       body =
@@ -424,7 +435,11 @@ window.GraphCanvas = (() => {
     if (!n) return;
     n.next = $("graph-next").value;
     if (n.kind === "template") n.text = $("graphText").value;
-    if (n.kind === "approval") n.prompt = $("graphPrompt").value;
+    if (n.kind === "approval") {
+      n.prompt = $("graphPrompt").value;
+      if ($("graphNotify").value) n.notify = $("graphNotify").value;
+      else delete n.notify;
+    }
     if (n.kind === "agent") {
       const checked = all("#agentTools input:checked").map((e) => e.value);
       // Opening an imported graph must not reorder the model's tool list.

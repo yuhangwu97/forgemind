@@ -119,6 +119,10 @@ pub struct Approval {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     structured: bool,
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_status: Option<String>,
     pub tool: Option<tools::Tool>,
     pub preview: Option<String>,
     pub note: String,
@@ -266,6 +270,7 @@ impl Run {
         graph: &Graph,
         node: &Node,
         prompt: &str,
+        notify: Option<&str>,
         frame: Frame,
     ) -> Result<()> {
         ensure!(self.approval.is_none(), "每个工作流只能发起一次审批");
@@ -290,6 +295,15 @@ impl Run {
             vars: frame.vars,
             structured: frame.structured,
             prompt: prompt.into(),
+            notify: notify.map(String::from),
+            notification_status: notify.map(|bot| {
+                if crate::automation::bot_ready(bot) {
+                    "waiting"
+                } else {
+                    "unconfigured"
+                }
+                .to_owned()
+            }),
             tool,
             preview,
             note: String::new(),
@@ -323,7 +337,7 @@ impl Run {
             .find(|n| n.id == a.node_id)
             .context("审批节点不存在")?;
         ensure!(
-            matches!(&node.action, Action::Approval { prompt } if prompt == &a.prompt)
+            matches!(&node.action, Action::Approval { prompt, notify } if prompt == &a.prompt && notify == &a.notify)
                 && node.next == a.next,
             "审批节点与运行快照不匹配"
         );
@@ -598,8 +612,9 @@ impl Run {
                     frame.replace(answer);
                     detail
                 }
-                Action::Approval { prompt } => {
-                    self.pause(app, graph, node, prompt, frame).await?;
+                Action::Approval { prompt, notify } => {
+                    self.pause(app, graph, node, prompt, notify.as_deref(), frame)
+                        .await?;
                     self.note(active, "等待人工审批".into());
                     return Ok(None);
                 }

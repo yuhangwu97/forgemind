@@ -1,6 +1,8 @@
 //! Approval is a durable pause in a run. Claim it under a write transaction,
 //! then resume outside SQLite. A lost client connection must not cancel a write.
-use crate::{App, Error, Flow, Reply, graph::Action, missing, retrieval, runtime::Run, tools};
+use crate::{
+    App, Error, Flow, Reply, automation, graph::Action, missing, retrieval, runtime::Run, tools,
+};
 use anyhow::{Context, Result, anyhow, ensure};
 use axum::{
     Json,
@@ -32,6 +34,11 @@ pub fn recover(app: &App, exclusive: bool) -> Result<std::fs::File> {
                 "UPDATE runs SET data=json_set(data,'$.status','failed','$.error',?)
                  WHERE json_extract(data,'$.status')='processing'",
                 ["审批通过后运行中断，执行结果未知。请核对外部系统，勿重复提交。"],
+            )?;
+            db.execute(
+                "UPDATE runs SET data=json_set(data,'$.approval.notification_status','unknown')
+                 WHERE json_extract(data,'$.approval.notification_status')='sending'",
+                [],
             )?;
             crate::automation::recover(&db)?;
             // Hold the lock for the lifetime of a team server. In particular,
@@ -91,7 +98,30 @@ pub fn stored(run: &Run, release: &Option<String>) -> String {
     if run.approval.is_some() && release.is_some() {
         data["release"] = json!(release);
     }
+    if run.status == "waiting"
+        && let Some(bot) = run.approval.as_ref().and_then(|a| a.notify.as_deref())
+    {
+        // Internal only. record() strips this field and published receipts
+        // never expose the workflow, pending approval or delivery metadata.
+        data["notify_binding"] = json!(automation::bot_binding(bot));
+    }
     data.to_string()
+}
+
+// The reviewer should see the current, effective delivery status before
+// approving. The transaction still checks the actual stored binding.
+pub(crate) fn hide_binding(record: &mut serde_json::Map<String, Value>) {
+    let binding = record.remove("notify_binding");
+    if let Some(approval) = record.get_mut("approval")
+        && approval["notification_status"] == "waiting"
+        && let Some(bot) = approval["notify"].as_str()
+        && !binding
+            .as_ref()
+            .and_then(Value::as_str)
+            .is_some_and(|target| automation::bot_binding(bot).as_deref() == Some(target))
+    {
+        approval["notification_status"] = json!("changed");
+    }
 }
 
 pub fn receipt(result: &Value) -> Value {
@@ -162,6 +192,35 @@ fn ready(
     Ok(())
 }
 
+// The decision and the single delivery claim are persisted together. Missing
+// configuration never blocks the approved workflow or falls back to a new bot.
+fn claim_notice(run: &mut Run, binding: Option<&str>) -> Result<Option<String>> {
+    let approval = run.approval.as_mut().context("缺少审批记录")?;
+    let Some(bot) = &approval.notify else {
+        return Ok(None);
+    };
+    let step = run
+        .flow
+        .graph
+        .as_ref()
+        .and_then(|graph| graph.nodes.iter().find(|n| n.id == approval.node_id));
+    ensure!(
+        matches!(step.map(|s|&s.action),Some(Action::Approval{notify:Some(channel),..}) if channel == bot),
+        "通知渠道与审批快照不一致"
+    );
+    let status = if approval.decision != Some(true) {
+        "skipped"
+    } else if binding.is_none() || approval.notification_status.as_deref() != Some("waiting") {
+        "unconfigured"
+    } else if automation::bot_binding(bot).as_deref() != binding {
+        "changed"
+    } else {
+        "sending"
+    };
+    approval.notification_status = Some(status.into());
+    Ok((status == "sending").then(|| bot.clone()))
+}
+
 pub async fn decision(
     State(app): State<App>,
     Path(id): Path<i64>,
@@ -208,6 +267,7 @@ pub async fn decision(
             ).optional()? else { return Ok(None) };
             let mut data:Value = serde_json::from_str(&raw)?;
             let release = data.as_object_mut().and_then(|d|d.remove("release")).and_then(|v| v.as_str().map(String::from));
+            let binding=data.as_object_mut().and_then(|d|d.remove("notify_binding"));
             let mut run:Run = serde_json::from_value(data)?;
             if approve {
                 ensure!(valid, "工作流已修改、撤回或重新发布。请拒绝旧申请并重新提交");
@@ -219,15 +279,29 @@ pub async fn decision(
                 run.history=crate::conversation::for_resume(&tx,id)?;
             }
             run.decide(approve,note)?;
+            let notice=claim_notice(&mut run,binding.as_ref().and_then(Value::as_str))?;
             tx.execute("UPDATE runs SET data=?,reviewer=? WHERE id=?",params![stored(&run,&release),reviewer,id])?;
             tx.commit()?;
-            Ok(Some((run,release)))
+            Ok(Some((run,release,notice)))
         }).await?;
-        let Some((mut run,release)) = claimed else {
+        let Some((mut run,release,notice)) = claimed else {
             return Err(Error(StatusCode::CONFLICT,"这条申请已处理或不存在，请刷新列表".into()))
         };
         if approve {
-            run = crate::runtime::resume(&app,run,&key,id).await;
+            // Notify about approval, not business success. The two requests
+            // can proceed independently. The robot never gets business data.
+            if let Some(bot)=notice {
+                let (resumed,sent)=tokio::join!(
+                    crate::runtime::resume(&app,run,&key,id),
+                    automation::approval_notice(&bot,id)
+                );
+                run=resumed;
+                if let Some(approval)=&mut run.approval{
+                    approval.notification_status=Some(if sent{"sent"}else{"failed"}.into());
+                }
+            } else {
+                run=crate::runtime::resume(&app,run,&key,id).await;
+            }
             let raw = stored(&run,&release);
             app.db(move |db| {
                 ensure!(db.execute("UPDATE runs SET data=? WHERE id=? AND json_extract(data,'$.status')='processing'", params![raw,id])? == 1,

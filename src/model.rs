@@ -8,7 +8,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 mod designer;
+mod edit;
 pub use designer::design;
+pub use edit::{Edit, edit};
 
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 
@@ -584,6 +586,20 @@ mod tests {
         assert_eq!(request["messages"][0]["role"], "system");
         assert_eq!(request["messages"][1]["role"], "user");
         assert_eq!(request["stream"], false);
+        if request["model"] == "editor" {
+            assert!(request["tools"].is_null() && request["response_format"].is_null());
+            assert_eq!(request["messages"].as_array().unwrap().len(), 2);
+            assert_eq!(request["temperature"], 0);
+            let data = request.to_string();
+            for secret in ["test-secret", "private-note", "private-host", "private-job"] {
+                assert!(!data.contains(secret));
+            }
+            assert!(data.contains("审批通过后通知飞书"));
+            return Json(json!({
+                "choices":[{"message":{"content":r#"{"edits":[{"op":"notify","target":"a1","value":"feishu"}]}"#}}],
+                "usage":{"total_tokens":52}
+            }));
+        }
         if request["model"] == "designer" {
             assert!(request["tools"].is_null());
             assert!(request["response_format"].is_null());
@@ -675,6 +691,24 @@ mod tests {
         assert_eq!(steps, ["t1", "approval"]);
         assert_eq!(tokens_used, Some(29));
         assert_eq!(tokens(&json!({})), None);
+    }
+
+    #[tokio::test]
+    async fn edit_provider_uses_only_selected_fields() -> Result<()> {
+        let base = format!("{}/v1", mock().await);
+        let menu = json!([{"id":"a1","kind":"approval","notify":"off","prompt":"private-note","url":"https://private-host","name":"private-job"}]);
+        let (edits, usage) =
+            edit(&base, "test-secret", "editor", "审批通过后通知飞书", &menu).await?;
+        assert_eq!(
+            edits,
+            [Edit {
+                op: "notify".into(),
+                target: "a1".into(),
+                value: "feishu".into()
+            }]
+        );
+        assert_eq!(usage, Some(52));
+        Ok(())
     }
 
     #[tokio::test]

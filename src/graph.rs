@@ -70,6 +70,8 @@ pub enum Action {
     },
     Approval {
         prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notify: Option<String>,
     },
 }
 
@@ -185,10 +187,18 @@ impl Action {
                     parse(value)?;
                 }
             }
-            Self::Approval { prompt } => ensure!(
-                !prompt.trim().is_empty() && prompt.chars().count() <= 2000,
-                "审批说明应为 1 到 2000 字"
-            ),
+            Self::Approval { prompt, notify } => {
+                ensure!(
+                    !prompt.trim().is_empty() && prompt.chars().count() <= 2000,
+                    "审批说明应为 1 到 2000 字"
+                );
+                ensure!(
+                    notify
+                        .as_deref()
+                        .is_none_or(crate::automation::supported_bot),
+                    "请选择飞书、钉钉或企业微信 / Choose Feishu, DingTalk or WeCom"
+                );
+            }
             _ => {}
         }
         Ok(())

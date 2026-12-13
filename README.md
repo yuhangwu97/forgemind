@@ -1,18 +1,34 @@
-# ForgeMind Studio 0.7.0
+# ForgeMind Studio 0.8.0
 
-输入一句业务需求，ForgeMind 用已注册的接口生成可编辑的工作流。先看变量是怎么传递的、哪一步会写入，再决定是否运行。Rust 程序内嵌网页，以 SQLite 保存文档、工作流和运行记录。可以在个人电脑使用，也可用 Docker 部署一个带角色权限的团队工作区。
+用一句话生成工作流，接着用对话修改。ForgeMind 展示每项修改的原值、新值和条件分支走向，确认后才保存草稿。Rust 程序内嵌网页，以 SQLite 保存文档、工作流和运行记录。可以在个人电脑使用，也可用 Docker 部署一个带角色权限的团队工作区。
 
 [English](README.en.md) · [官网](https://yuhangwu97.github.io/forgemind/) · [Docker 与成员权限](docs/team.md) · [业务模板](#业务模板库) · [快速试用](#不装模型也能试的第一个工作流) · [接入业务 API](#试跑业务-api-和人工审批) · [源码构建](#从源码构建) · [验证](#验证)
+
+## 用两句话修改现有工作流
+
+> 把库存阈值改成 10
+>
+> 审批通过后通知飞书
+
+![两轮修改合并为一份差异，试填库存 8，查看原流程和修改后的去向](docs/editing.png)
+
+1. 打开带库存条件和审批节点的草稿，点「AI 修改」。第一次体验可先按下方步骤生成订单流程。
+2. 每输入一句就点「预览修改」。可以继续说「再改成 12」，也可以「撤销上轮」。没有模型时选择「本地规则」。
+3. 核对阈值从 5 改到 10、通知从关闭改到飞书。试填库存 `8`，原流程直接返回库存，修改后进入审批。预览不会调用业务接口。
+4. 点「确认并保存」生成同一工作流的新草稿版本。已发布版本保持不变。试运行 `FM4096` 就能看到审批请求。
+
+**练习订单和工单均为模拟数据。** 若已配置机器人，批准练习申请也会向真实群发送审批状态和运行编号。未配置时可以先保存。详见[对话修改、权限和 API](docs/editing.md)，也可直接试用[英文官网的交互演示](https://yuhangwu97.github.io/forgemind/#edit-demo)。
+
+## 一句话生成工作流
 
 > 输入订单号，查订单，再按商品编号查库存。库存低于 5 时，经人工审批创建客服工单，否则返回库存。
 
 ![用本机 Qwen 生成订单工作流，预览变量、条件分支、审批与写入](docs/designer.png)
 
-## 一句话生成工作流
-
 启动后打开 [AI 生成工作流](http://127.0.0.1:18788/#designer)，点「试用订单流程」添加三个本地练习工具。点击「生成预览」，检查接口和分支后「保存草稿并打开画布」。配置好模型即可用 AI 选工具。还没有模型时，生成方式选择「本地规则」也能试跑订单例子。
 
 - 发送 `FM2048`，库存为 2。先核对工单内容，通过后返回 `DEMO-` 开头的模拟工单号。拒绝时流程停止。
+- 发送 `FM4096`，库存为 8。默认阈值 5 时直接返回，改为 10 时进入审批。
 - 换成 `FM1024`，库存为 12。直接返回商品编号和数量，不创建工单。
 - 输入 `FM404`，订单不存在。流程会在查询库存之前停止。
 
@@ -272,7 +288,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 单元测试与 Python 标准库集成测试无需真实模型。集成测试使用临时库、本地协议测试服务，覆盖文档替换、模板预览、节点图校验、两种分支、重启、发布隔离、MCP 调用和运行快照。`tests/connectors.py` 用临时服务核对 OpenAPI、Swagger、MCP、连续查询、变量保型与审批恢复。`tests/tools.py` 另外验证审批并发、重启续跑、失效申请、模拟写入、中断恢复与令牌隔离。
 
-`tests/designer.py`、`tests/parameters.py`、`tests/team.py`、`tests/conversation.py` 和 `tests/automation.py` 已纳入默认测试。安装 Playwright 和 Chrome 后，可运行 `node tests/designer.cjs` 验证中英文生成、预览、草稿和审批路径，再运行 `node tests/automation.cjs` 和 `node tests/workspace.cjs` 验证触发器、团队权限与会话恢复。
+`tests/editing.py`、`tests/approval_notify.py`、`tests/designer.py`、`tests/parameters.py`、`tests/team.py`、`tests/conversation.py` 和 `tests/automation.py` 已纳入默认测试。安装 Playwright 和 Chrome 后，可运行 `node tests/editing.cjs` 检查桌面和手机上的多轮修改、撤销与确认保存，运行 `node tests/designer.cjs` 验证中英文生成、预览、草稿和审批路径，再运行 `node tests/automation.cjs` 和 `node tests/workspace.cjs` 验证触发器、团队权限与会话恢复。
 
 可选的完整浏览器回归需要本机 Chrome、可由 Node 加载的 Playwright，以及上述地址可用的 qwen-local 模型。运行 `FORGEMIND_BIN=target/release/forgemind node tests/browser.cjs`。该脚本使用临时数据目录，验证导入、真实模型、工作流配置、引用、HTTP 和 MCP 答案，具体结果受模型能力影响。
 
@@ -280,12 +296,12 @@ cargo clippy --locked --all-targets -- -D warnings
 
 ## 交付范围
 
-[项目源码](https://github.com/yuhangwu97/forgemind) 公开可见，暂未添加项目许可证。界面使用 Lucide 图标，授权声明保留在 `web/app.js`。模型、推理依赖和用户数据库不随源码分发。升级前请先备份工作区。若需回到 0.6 或更早版本，请使用升级前备份，旧程序无法解析新增的工具配置和节点。
+[项目源码](https://github.com/yuhangwu97/forgemind) 公开可见，暂未添加项目许可证。界面使用 Lucide 图标，授权声明保留在 `web/app.js`。模型、推理依赖和用户数据库不随源码分发。升级前请先备份工作区。若需回到 0.7 或更早版本，请使用升级前备份，旧程序无法解析新增的工具配置和节点。
 
 在 Apple 芯片 Mac 的源码目录重建两个本地试用包需要 Rust 和 Python 3。脚本只打包指定文件，写入 `dist/`，同版本的压缩包和校验清单会被替换。
 
 ```sh
 RUSTFLAGS="--remap-path-prefix=$HOME=/local" CFLAGS="-ffile-prefix-map=$HOME=/local" cargo build --release --locked
 python3 -B scripts/package-macos.py
-(cd dist && shasum -a 256 -c forgemind-0.7.0-SHA256SUMS)
+(cd dist && shasum -a 256 -c forgemind-0.8.0-SHA256SUMS)
 ```

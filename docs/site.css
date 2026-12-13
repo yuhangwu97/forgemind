@@ -167,6 +167,7 @@ dd {
   flex-wrap: wrap;
 }
 .cta,
+#save-edit,
 #approve {
   background: #3052dc;
   color: white;
@@ -180,6 +181,7 @@ dd {
   gap: 24px;
 }
 .cta:hover,
+#save-edit:enabled:hover,
 #approve:hover {
   background: #1b3ab8;
   color: white;
@@ -233,7 +235,8 @@ samp {
 }
 .examples {
   display: flex;
-  gap: clamp(10px, 2vw, 24px);
+  gap: clamp(10px, 1.4vw, 22px);
+  justify-content: space-between;
   margin: 12px 0 16px;
   border-bottom: 1px solid var(--line);
 }
@@ -253,13 +256,111 @@ samp {
 .examples button:hover {
   background: transparent;
 }
-#request {
+#request,
+#edit-title {
   font-size: clamp(18px, 1.5vw, 22px);
   line-height: 1.4;
   text-wrap: pretty;
   font-weight: 560;
   letter-spacing: -0.02em;
   margin: 0;
+}
+.edit-title,
+.edit-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#edit-version,
+#restart-edit {
+  margin-left: auto;
+}
+.edit-flow {
+  font-size: 14px;
+  margin-top: 4px;
+}
+.edit-flow span {
+  color: var(--blue);
+  margin-inline: 3px;
+}
+#edit-help {
+  margin: 23px 0 8px;
+  font-size: 14px;
+}
+.edit-prompts {
+  display: grid;
+  gap: 7px;
+}
+.edit-prompts button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+  font-size: 15px;
+  padding: 8px 14px;
+  gap: 8px;
+  background: var(--bg);
+}
+.edit-prompts button::after {
+  content: "↗";
+  color: var(--blue);
+}
+.edit-prompts button:hover[aria-disabled="false"] {
+  color: var(--blue);
+  border-color: currentColor;
+}
+.edit-prompts button[aria-disabled="true"] {
+  background: var(--soft);
+  border-color: transparent;
+  color: var(--blue);
+  cursor: default;
+}
+.edit-prompts button[aria-disabled="true"]::after {
+  content: "✓";
+}
+#edit-diff {
+  width: 100%;
+  margin: 17px 0 20px;
+  text-align: left;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+#edit-diff th,
+#edit-diff td {
+  font-weight: 550;
+  padding: 9px 6px;
+  border-bottom: 1px solid var(--line);
+}
+#edit-diff th:first-child {
+  padding-left: 0;
+}
+#edit-diff thead {
+  color: var(--muted);
+  font-size: 13px;
+}
+#edit-diff td {
+  width: 30%;
+  font: 13px/1.6 var(--mono);
+}
+#edit-diff .modified td:first-of-type {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+#edit-diff .modified td:last-child {
+  color: var(--green);
+  background: var(--soft);
+  font-weight: 650;
+}
+.edit-controls button:disabled {
+  pointer-events: none;
+  opacity: 0.5;
+}
+#restart-edit {
+  border-color: transparent;
+}
+#edit-status {
+  font-size: 14px;
+  margin-top: 11px;
 }
 #workflow {
   --size: 41px;
@@ -447,7 +548,8 @@ pre {
   line-height: 1.9;
   border-radius: 8px;
 }
-#install a {
+#install a,
+#features a {
   color: var(--blue);
   text-decoration: underline;
 }
@@ -548,7 +650,7 @@ footer span {
     grid-template-columns: var(--size) 1fr auto 12px;
   }
   .examples {
-    justify-content: space-between;
+    gap: 6px;
   }
   .examples button {
     font-size: 13px;
@@ -570,6 +672,33 @@ footer span {
   }
 }
 @media (max-width: 420px) {
+  .examples button {
+    padding: 0 8px;
+  }
+  .examples button span {
+    display: none;
+  }
+  .edit-controls {
+    gap: 5px;
+  }
+  .edit-controls button {
+    font-size: 14px;
+    padding-inline: 9px;
+  }
+  .edit-flow {
+    font-size: 13px;
+  }
+  .edit-flow span {
+    margin-inline: 0;
+  }
+  .edit-prompts button {
+    font-size: 14px;
+    padding-inline: 10px;
+  }
+  #edit-diff,
+  #edit-diff td {
+    font-size: 12px;
+  }
   .trace samp {
     grid-column: 2/-1;
     grid-row: 4;

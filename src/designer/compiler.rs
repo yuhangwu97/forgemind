@@ -323,6 +323,7 @@ pub(super) fn build(
         }
         if write {
             graph.push(Action::Approval {
+                notify: None,
                 prompt: if en {
                     if practice::is_demo(t) {
                         "Confirm the simulated support ticket.".to_owned()
@@ -394,6 +395,7 @@ pub(super) fn build(
     }
     if plan.approval && !plan.tools.iter().any(|t| t.method != "GET") {
         graph.push(Action::Approval {
+            notify: None,
             prompt: if en {
                 "Review and approve the result."
             } else {

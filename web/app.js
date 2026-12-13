@@ -361,12 +361,13 @@ const select = (id, values, selected) =>
 const stepsMode = () => kinds.findIndex((k) => k[1] === f.steps.join(" "));
 const linkTitle = (s, ic, cmd) =>
   btn(`<span class="trunc" translate="no">${esc(s)}</span>`, ic, cmd);
-async function api(path, method = "GET", body) {
+async function api(path, method = "GET", body, signal) {
   const multipart = body instanceof FormData;
   const headers = { "x-forgemind": "1" };
   if (!multipart && body) headers["content-type"] = "application/json";
   const res = await fetch("/api" + path, {
     method,
+    signal,
     headers,
     body: multipart ? body : JSON.stringify(body),
   });
@@ -501,7 +502,7 @@ function drawGraph() {
 function board() {
   $("surface").innerHTML =
     `<div class="toolbar"><div class="tool">${btn("画布", "workflow", "graph", mode === "graph" ? "chosen" : "")}${btn("YAML", "code-xml", "yaml", mode === "yaml" ? "chosen" : "")}</div>
- ${mode === "graph" ? `<div class="tool desktop">${ib("undo-2", "undo", "撤销移动")}${ib("redo-2", "redo", "重做移动")}</div>` : ""}<span class="grow"></span><div class="tool">${btn(ui("AI 生成", "AI design"), "spark", "designer", "design-cta")}${btn("模板", "layers", "templates")}${btn("编排", "settings-2", "config")}${f.graph && mode === "graph" ? `<button id="saveGraph" data-do="save" class="primary" ${dirty ? "" : "hidden"}>保存</button>` : ""}</div></div>` +
+ ${mode === "graph" ? `<div class="tool desktop">${ib("undo-2", "undo", "撤销移动")}${ib("redo-2", "redo", "重做移动")}</div>` : ""}<span class="grow"></span><div class="tool">${btn(ui("AI 修改", "AI edit"), "spark", "edit-flow", "design-cta")}${btn(ui("AI 生成", "AI design"), "", "designer", "blue")}${btn("模板", "layers", "templates")}${btn("编排", "settings-2", "config")}${f.graph && mode === "graph" ? `<button id="saveGraph" data-do="save" class="primary" ${dirty ? "" : "hidden"}>保存</button>` : ""}</div></div>` +
     (mode === "graph"
       ? `<div class="canvas" id="canvas"><div id="graph"></div></div><div class="toolbar low"><div class="tool">${ib("minus", "minus", "缩小")}<button id="zoom" data-do="reset" title="恢复缩放">100%</button>${ib("plus", "plus", "放大")}<div class="sep"></div>${ib("maximize", "fit", "居中显示")}${ib("layout-dashboard", "align", "自动布局")}</div><span class="grow"></span><button class="tool" id="mini" data-do="fit" aria-label="居中显示画布"></button></div>`
       : `<div class="yaml"><small>retrieval 可选 keyword、semantic、hybrid。document_ids 填写本机文档 ID 列表，[] 表示全部文档。保留这两个字段可避免误改范围。</small><textarea aria-label="工作流配置" id="code" spellcheck="false">${esc(entry.yaml)}</textarea><div class="spread">${btn("下载 YAML", "code-xml", "download", "border")}${btn("保存版本", "check", "saveYaml", "primary")}</div></div>`);
@@ -760,6 +761,10 @@ function toolNotice(flow) {
         : [n],
     );
   const review = flowUses(flow, "approval");
+  const bot = flow.graph?.nodes.find((n) => n.kind === "approval")?.notify;
+  const approvalNotice = bot
+    ? `<p>${ui("审批通过后，已配置的机器人会发送真实群通知", "Approving sends a real group notice if the bot is configured")} · ${fmBotName(bot)}</p>`
+    : "";
   if (!bound.length && !review) return "";
   if (
     bound.length &&
@@ -769,7 +774,7 @@ function toolNotice(flow) {
       ),
     )
   ) {
-    return `<div class="tool-notice"><b>${ui("本地练习", "Local practice")}</b><p>${ui("订单、库存和工单均为模拟数据。审批通过后也不会向外部系统写入。", "Simulated orders, inventory and tickets. Approval will not write to external systems.")}</p>${bound.some((n) => registeredTool(n.tool_id).input_field === "order") ? `<small>${ui("FM2048 库存为 2，FM1024 库存为 12。", "FM2048 has 2 units. FM1024 has 12.")}</small>` : ""}</div>`;
+    return `<div class="tool-notice"><b>${ui("本地练习", "Local practice")}</b><p>${ui("订单、库存和工单均为本地模拟数据。", "Orders, inventory and tickets are simulated locally.")}</p>${approvalNotice}${bound.some((n) => registeredTool(n.tool_id).input_field === "order") ? `<small>${ui("FM2048 库存为 2，FM4096 为 8，FM1024 为 12。", "FM2048 has 2 units, FM4096 has 8, FM1024 has 12.")}</small>` : ""}</div>`;
   }
   return `<div class="tool-notice"><b>${bound.length ? "运行会调用实际业务接口" : "此流程含人工审批"}</b>${bound
     .map((n) => {
@@ -778,7 +783,7 @@ function toolNotice(flow) {
     })
     .join(
       "",
-    )}<p>${bound.some((n) => n.method === "GET") ? "查询可能直接发送当前文本，请检查数据范围。" : ""}${review ? "进入审批后暂停，通过后继续执行。" : ""}</p></div>`;
+    )}${approvalNotice}<p>${bound.some((n) => n.method === "GET") ? "查询可能直接发送当前文本，请检查数据范围。" : ""}${review ? "进入审批后暂停，通过后继续执行。" : ""}</p></div>`;
 }
 function emptyChat() {
   const useDocs = flowUses(f, "retrieve");
@@ -1414,6 +1419,7 @@ async function action(a) {
     pages();
     showSide("");
   }
+  if (await workflowEdits.action(a)) return;
   if (await designerAction(a)) return;
   if (await workspaceAction(a)) return;
   if (await automationAction(a)) return;
@@ -1840,6 +1846,7 @@ async function action(a) {
 let pending = false;
 async function dispatch(a) {
   if (pending) {
+    if (a === "close" && $("edit-message")) workflowEdits.close();
     if (a === "close" && $("design-request")) $("dialog").close();
     return;
   }
@@ -1990,6 +1997,7 @@ async function updateQueue() {
 }
 function openTemplatesLink() {
   const target = {
+    "#edit": "edit-flow",
     "#designer": "designer",
     "#templates": "templates",
     "#tools": "nav:6",

@@ -1,8 +1,22 @@
-# ForgeMind Studio 0.7.0
+# ForgeMind Studio 0.8.0
 
 [Website](https://yuhangwu97.github.io/forgemind/) · [中文文档](README.md) · [Examples](examples) · [Release history](https://github.com/yuhangwu97/forgemind/releases)
 
 Describe a task in a sentence. ForgeMind selects registered tools and builds an editable workflow with field mappings and approval steps. Import OpenAPI and Swagger, connect remote MCP tools, search documents and inspect proposed writes before approval. Rust serves the visual editor and stores workflows, runs and conversations in SQLite. The interface supports English and Simplified Chinese.
+
+## Edit a workflow in two turns
+
+> Change the stock threshold to 10.
+>
+> Notify Feishu after approval.
+
+![Two turns with a combined diff and a preview of the branch taken at eight units](docs/editing-en.png)
+
+Open a saved order workflow and choose **AI edit**. To create your first draft, [try the order example](#design-a-workflow-from-a-sentence). Enter each request and choose **Preview edit**. Try a stock level of `8`. The current draft returns the stock level. The proposed draft pauses for review. You can undo a turn, refine the request or close the dialog to discard changes.
+
+**Confirm & save** creates a new draft version of the same workflow. Published apps stay on their current revision. Test with `FM4096`. Approving a practice request sends a real group notice if the selected bot is configured. You can preview and save without a bot. See the [editing API](docs/editing.md#api) or [try the interactive website demo](https://yuhangwu97.github.io/forgemind/#edit-demo).
+
+## Generate a draft
 
 > Look up the order, then check stock using its SKU. If stock is below 5, create a support ticket after human approval. Otherwise return the stock level.
 
@@ -27,6 +41,7 @@ Open [AI design](http://127.0.0.1:18788/#designer) and choose **Try order flow**
 | Send | Expected result |
 | --- | --- |
 | `FM2048` | Stock is 2. Review the outgoing request. Approve to get a simulated ticket number or reject to stop. |
+| `FM4096` | Stock is 8. With the default threshold of 5 it returns stock. After changing the threshold to 10 it pauses for approval. |
 | `FM1024` | Stock is 12. Return the result without opening a ticket. |
 | `FM404` | No order found. Stop before inventory lookup. |
 
@@ -91,6 +106,6 @@ Set `FORGEMIND_FEISHU_WEBHOOK`, `FORGEMIND_DINGTALK_WEBHOOK` or `FORGEMIND_WECOM
 - Personal mode trusts local processes. Keep native apps on loopback. Models and business tools can receive data even during test runs. Only enable automated access for verified read-only tools.
 - Published workflows use the current contents of their document scope. Inputs, snapshots and source passages may persist after deleting the original files. Back up the entire stopped workspace before upgrading. Tool credentials stay in memory and must be restored after a restart.
 - Writes require an approval immediately before the tool. If an accepted write times out or a process stops, verify the external state before resubmitting.
-- Run `sh scripts/test.sh` with Python 3 and Cargo. With Chrome and Playwright, run `node tests/designer.cjs`, `node tests/workspace.cjs` and `node tests/automation.cjs` after building. The optional model suite also requires a local chat endpoint.
+- Run `sh scripts/test.sh` with Python 3 and Cargo. With Chrome and Playwright, run `node tests/editing.cjs`, `node tests/designer.cjs`, `node tests/workspace.cjs` and `node tests/automation.cjs` after building. The optional model suite also requires a local chat endpoint.
 
 Source is public. No project license has been added. Third-party notices remain with their respective components.

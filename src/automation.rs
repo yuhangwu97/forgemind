@@ -474,6 +474,28 @@ async fn run_timer(app: &App) -> Result<()> {
 }
 
 const BOT_NAMES: [&str; 3] = ["feishu", "dingtalk", "wecom"];
+pub(crate) fn supported_bot(bot: &str) -> bool {
+    BOT_NAMES.contains(&bot)
+}
+
+pub(crate) fn bot_ready(bot: &str) -> bool {
+    robot_url(bot).is_ok()
+}
+
+// A restarted Studio may be configured for a different group. Only bind to
+// the destination that was configured when this approval was requested.
+pub(crate) fn bot_binding(bot: &str) -> Option<String> {
+    let url = robot_url(bot).ok()?;
+    Some(STANDARD.encode(hash(url.as_str())))
+}
+
+pub(crate) async fn approval_notice(bot: &str, id: i64) -> bool {
+    // Never include a question, result, workflow name or reviewer's note.
+    send(bot, format!("ForgeMind · 运行 #{id} · 审批已通过"))
+        .await
+        .is_ok()
+}
+
 fn bot_setting(bot: &str, key: &str) -> Option<String> {
     env::var(format!("FORGEMIND_{}_{key}", bot.to_ascii_uppercase()))
         .ok()

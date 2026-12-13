@@ -1,0 +1,376 @@
+#dialog[open]:has(#edit-layout) {
+  display: flex;
+  flex-direction: column;
+  width: min(1010px, 96vw);
+  max-width: 96vw;
+  max-height: 94dvh;
+}
+#dialog:has(#edit-layout) .panelhead h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+#dialog:has(#edit-layout) .scroll {
+  max-height: none;
+  padding: 0;
+}
+#dialog:has(#edit-layout) .panelfoot {
+  flex-shrink: 0;
+}
+#edit-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 46%) minmax(0, 54%);
+  color: var(--text);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#edit-layout h3 {
+  font-size: 16px;
+  color: var(--ink);
+  font-weight: 600;
+}
+#edit-layout section {
+  min-width: 0;
+  padding: 22px 24px;
+}
+#edit-layout small,
+#edit-status {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  display: block;
+}
+#edit-status {
+  flex: 1;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+#edit-status.error {
+  color: #c34536;
+  font-size: 13px;
+}
+.dark #edit-status.error {
+  color: #ffaba3;
+}
+.edit-conversation {
+  display: flex;
+  flex-direction: column;
+}
+.edit-context {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.edit-context strong {
+  min-width: 0;
+  line-height: 1.5;
+  font-weight: 600;
+}
+.edit-context .i {
+  flex-shrink: 0;
+}
+.edit-context span {
+  margin-left: auto;
+  color: var(--muted);
+  font: 12px var(--mono);
+}
+#edit-chat {
+  min-height: 126px;
+  max-height: clamp(260px, 36vh, 355px);
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 1px 9px;
+}
+#edit-chat p,
+#edit-privacy {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 6px 0 0;
+}
+.edit-user {
+  background: var(--wash);
+  color: var(--ink);
+  white-space: pre-wrap;
+  padding: 9px 13px;
+  border-radius: 13px 13px 3px 13px;
+  margin-left: auto;
+  width: fit-content;
+  max-width: 92%;
+}
+.edit-reply {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 11px 0 15px;
+}
+.edit-reply .i {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.edit-reply small {
+  margin-top: 3px;
+}
+.edit-reply b {
+  font-weight: 600;
+}
+#edit-suggestions {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 5px 0 12px;
+}
+#edit-suggestions button {
+  border: 1px solid var(--stroke);
+  border-radius: 18px;
+  padding: 5px 11px;
+  line-height: 1.45;
+  white-space: normal;
+  height: auto;
+  font-size: 12px;
+  text-align: left;
+}
+#edit-suggestions button:hover {
+  border-color: var(--blue);
+  background: var(--wash);
+}
+#edit-compose {
+  border: 1px solid var(--stroke);
+  border-radius: 11px;
+  padding: 9px;
+}
+#edit-compose:focus-within {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px var(--wash);
+}
+#edit-message {
+  line-height: 1.6;
+  border: 0;
+  padding: 3px 5px;
+  resize: vertical;
+  min-height: 68px;
+  max-height: 210px;
+  outline: none;
+}
+#edit-compose select {
+  padding: 4px;
+  width: auto;
+  max-width: 57%;
+  border: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+#edit-compose button {
+  font-size: 13px;
+}
+#edit-layout #edit-privacy {
+  margin-top: 10px;
+}
+.edit-inspect {
+  background: var(--canvas);
+  border-left: 1px solid var(--line);
+}
+.edit-inspect > .spread {
+  margin-bottom: 19px;
+}
+.edit-inspect > .spread small {
+  font: 13px var(--mono);
+}
+.edit-baseline {
+  margin: 0;
+}
+.edit-baseline > div {
+  padding: 14px 0;
+  display: grid;
+  grid-template-columns: minmax(0, 43%) minmax(0, 57%);
+  border-top: 1px solid var(--line);
+}
+.edit-baseline dt {
+  font-weight: 500;
+}
+.edit-baseline dd {
+  color: var(--text);
+  margin: 0;
+  text-align: right;
+  white-space: pre-wrap;
+}
+.edit-tip,
+.edit-impact {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding: 16px 0;
+}
+.edit-impact {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.edit-impact .i {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+.edit-tip button {
+  display: flex;
+  font-size: 13px;
+  gap: 4px;
+  margin-top: 7px;
+  padding: 0;
+}
+#edit-diff {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+#edit-diff th,
+#edit-diff td {
+  background: none;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+  padding: 16px 10px 16px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+#edit-diff th {
+  width: 38%;
+}
+#edit-diff thead th {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 0 0 10px;
+  width: 31%;
+}
+#edit-diff thead th:first-child {
+  width: 38%;
+}
+#edit-diff small,
+.edit-baseline small {
+  font: 11px/1.5 var(--mono);
+  margin-top: 4px;
+}
+#edit-diff del,
+#edit-diff ins {
+  padding: 2px 4px;
+  box-decoration-break: clone;
+  border-radius: 4px;
+}
+#edit-diff del {
+  color: #a74643;
+  background: #fdeaea;
+}
+#edit-diff ins {
+  background: var(--mint);
+  color: var(--ok);
+  font-weight: 600;
+  text-decoration: none;
+}
+.dark #edit-diff del {
+  color: #ffb3aa;
+  background: #482925;
+}
+.edit-notice,
+.edit-warning {
+  padding: 10px 0 10px 14px;
+  font-size: 13px;
+  line-height: 1.7;
+  border-left: 3px solid var(--ok);
+  margin-top: 22px;
+}
+.edit-warning {
+  border-color: #db9522;
+}
+.edit-notice p {
+  margin: 5px 0;
+}
+.edit-notice code {
+  color: var(--ink);
+  font: 12px var(--mono);
+}
+.edit-notice small {
+  margin-top: 6px;
+}
+@media (max-width: 760px) {
+  #edit-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #edit-layout section {
+    padding: 16px;
+  }
+  #edit-layout .edit-inspect {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+  #edit-chat {
+    min-height: 90px;
+    max-height: 212px;
+  }
+  #edit-message {
+    font-size: 16px;
+  }
+  #dialog:has(#edit-layout) .panelfoot {
+    padding: 8px 14px;
+    gap: 6px;
+  }
+  #dialog:has(#edit-layout) .panelfoot button {
+    font-size: 13px;
+    padding: 0 8px;
+  }
+  #dialog:has(#edit-layout) .panelfoot .i {
+    display: none;
+  }
+  #edit-status {
+    flex-basis: 100%;
+  }
+  #edit-diff th,
+  #edit-diff td {
+    font-size: 13px;
+  }
+  #edit-compose select {
+    max-width: 48%;
+  }
+  #edit-compose .i {
+    display: none;
+  }
+}
+.edit-compare {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  font-size: 13px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.edit-compare label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.edit-compare input[type="number"] {
+  width: 86px;
+  padding: 6px 8px;
+  font-variant-numeric: tabular-nums;
+}
+.edit-compare output {
+  display: grid;
+  gap: 2px;
+  color: var(--muted);
+}
+.edit-compare output b {
+  color: var(--blue);
+  font-weight: 500;
+}
+.edit-reply > div > div {
+  white-space: pre-wrap;
+}

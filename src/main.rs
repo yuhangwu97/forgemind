@@ -3,6 +3,7 @@ mod auth;
 mod automation;
 mod conversation;
 mod designer;
+mod editing;
 mod embedding;
 mod graph;
 mod mcp;
@@ -746,6 +747,7 @@ async fn record(State(app): State<App>, Path(id): Path<i64>) -> Reply {
     let mut r: Value = serde_json::from_str(&data).context("历史记录解析失败")?;
     if let Some(obj) = r.as_object_mut() {
         obj.remove("release");
+        approvals::hide_binding(obj);
     }
     r["id"] = json!(id);
     r["version"] = json!(v);
@@ -844,6 +846,7 @@ fn ui_assets() -> Router<App> {
         "tools-en.js",
         "graph-en.js",
         "designer.js",
+        "editing.js",
         "workspace.js"
     );
     assets!(
@@ -852,6 +855,7 @@ fn ui_assets() -> Router<App> {
         "tools.css",
         "team.css",
         "designer.css",
+        "editing.css",
         "workspace.css"
     );
     routes
@@ -859,6 +863,7 @@ fn ui_assets() -> Router<App> {
 fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> Router {
     Router::new()
         .merge(auth::routes())
+        .merge(editing::routes())
         .merge(automation::routes())
         .merge(conversation::router())
         .route(

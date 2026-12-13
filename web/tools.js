@@ -295,12 +295,14 @@ async function openReview(id) {
   updateReviewedRun(r);
   const waiting = r.status === "waiting";
   const status = reviewLabels[r.status];
+  const notice = fmApprovalNotice(a, id);
   const details = `<div class="review-detail"><div class="spread"><b translate="no">${esc(r.flow.name)} · v${r.version}</b>${tag(status, r.status === "succeeded")}</div>
   <p class="sm">${reviewSource(r)} · 运行 #${id} · ${esc(a.node_id)} → ${esc(a.next)}</p>
   <h3>审批说明</h3><p class="story" translate="no">${esc(a.prompt)}</p>
   <h3>原始问题</h3><p class="story" translate="no">${esc(r.question)}</p>
   ${a.tool ? `<h3>目标工具 · <span translate="no">${esc(a.tool.name)}</span></h3>${toolInfo(a.tool, true)}` : ""}
   ${a.preview ? `<h3>请求预览</h3><pre id="requestPreview">${esc(a.preview)}</pre>` : ""}
+  ${notice ? `<h3>${esc(notice.title)}</h3><p class="${notice.warning ? "error" : "story"}">${esc(notice.label)}</p>${notice.text ? `<pre id="approvalMessage" translate="no">${esc(notice.text)}</pre>` : ""}` : ""}
   ${!a.preview ? `<h3>当前文本</h3><pre>${esc(a.text)}</pre>` : ""}
   ${
     waiting
@@ -372,7 +374,11 @@ async function decide(id, approve) {
   }
   if (tab === 7 || result.status === "processing" || result.status === "failed")
     await openReview(id);
-  else notify(reviewLabels[result.status] || "审批已更新");
+  else {
+    const notice = fmApprovalNotice(result.approval, id);
+    const status = fmText(reviewLabels[result.status] || "审批已更新");
+    notify(notice ? status + " · " + notice.title + " · " + notice.label : status);
+  }
 }
 
 async function toolAction(action) {

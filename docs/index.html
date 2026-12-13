@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta
       name="description"
-      content="Describe a task in one sentence. ForgeMind Studio builds an editable AI workflow from your registered APIs and MCP tools, with field mappings and human approval."
+      content="Build and edit AI workflows in conversation. ForgeMind Studio connects your APIs and MCP tools, previews each change and waits for your confirmation before saving."
     />
     <meta name="theme-color" content="#fafbf9" />
-    <title>ForgeMind Studio — Generate AI workflows from one sentence</title>
+    <title>ForgeMind Studio — Build and edit workflows in conversation</title>
     <link rel="stylesheet" href="./site.css" />
     <script defer src="./site.js"></script>
   </head>
@@ -39,30 +39,31 @@
         <div class="intro">
           <a
             class="version mono"
-            href="https://github.com/yuhangwu97/forgemind/releases/tag/v0.7.0"
-            ><i></i> V0.7.0 &nbsp; / &nbsp; RELEASE NOTES ↗</a
+            href="https://github.com/yuhangwu97/forgemind/releases/tag/v0.8.0"
+            ><i></i> V0.8.0 &nbsp; / &nbsp; RELEASE NOTES ↗</a
           >
           <h1>
-            Turn one sentence<br />
-            <em>into a workflow.</em>
+            Edit workflows<br />
+            <em>in your own words.</em>
           </h1>
           <p>
-            ForgeMind Studio uses AI to select your APIs and MCP tools, map
-            their fields and add an approval step before writing data.
+            ForgeMind uses AI to build workflows from your APIs and MCP tools.
+            Ask for changes, compare the draft with your saved version and
+            confirm when you're ready.
           </p>
           <div class="actions">
             <a class="cta" href="#install"
               >Get started <span aria-hidden="true">→</span></a
             >
-            <a href="http://127.0.0.1:18788/#designer"
-              >Open local Studio <span aria-hidden="true">↗</span></a
+            <a href="http://127.0.0.1:18788/#edit"
+              >Edit in local Studio <span aria-hidden="true">↗</span></a
             >
           </div>
         </div>
         <div class="demo" role="region" aria-label="Offline workflow examples">
           <div class="demo-header">
             <span class="mono">01 &nbsp; / &nbsp; OFFLINE DEMO</span>
-            <span>Preset examples. No AI calls or data sent.</span>
+            <span>Presets only. No AI calls or messages sent.</span>
           </div>
           <noscript
             >Enable JavaScript to explore these offline examples.</noscript
@@ -75,11 +76,19 @@
             >
               <button
                 type="button"
-                data-example="order"
+                data-example="edit"
                 aria-pressed="true"
+                aria-controls="edit-demo"
+              >
+                Edit<span> a flow</span>
+              </button>
+              <button
+                type="button"
+                data-example="order"
+                aria-pressed="false"
                 aria-controls="workflow"
               >
-                Order support
+                Order<span> support</span>
               </button>
               <button
                 type="button"
@@ -87,7 +96,7 @@
                 aria-pressed="false"
                 aria-controls="workflow"
               >
-                Sales intake
+                Sales<span> intake</span>
               </button>
               <button
                 type="button"
@@ -95,10 +104,70 @@
                 aria-pressed="false"
                 aria-controls="workflow"
               >
-                Stock report
+                Stock<span> report</span>
               </button>
             </div>
-            <div id="workflow" role="group" aria-labelledby="request">
+            <div id="edit-demo" role="group" aria-labelledby="edit-title">
+              <div class="edit-title">
+                <h2 id="edit-title">Low-stock tickets</h2>
+                <samp id="edit-version">Draft v1</samp>
+              </div>
+              <p class="edit-flow">
+                Check stock <span aria-hidden="true">→</span> Get approval
+                <span aria-hidden="true">→</span> Create ticket
+              </p>
+              <p id="edit-help">Choose a request to preview its effect.</p>
+              <div
+                class="edit-prompts"
+                role="group"
+                aria-labelledby="edit-help"
+              >
+                <button
+                  type="button"
+                  data-edit="threshold"
+                  aria-controls="edit-diff"
+                >
+                  Change the stock threshold to 10.
+                </button>
+                <button
+                  type="button"
+                  data-edit="notify"
+                  aria-controls="edit-diff"
+                >
+                  Notify Feishu after approval.
+                </button>
+              </div>
+              <table id="edit-diff" aria-label="Changes to the draft">
+                <thead>
+                  <tr>
+                    <th scope="col">Setting</th>
+                    <th scope="col">Saved</th>
+                    <th scope="col">Proposed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr id="diff-threshold">
+                    <th scope="row">Stock rule</th>
+                    <td></td>
+                    <td></td>
+                  </tr>
+                  <tr id="diff-notify">
+                    <th scope="row">After approval</th>
+                    <td></td>
+                    <td></td>
+                  </tr>
+                </tbody>
+              </table>
+              <div class="edit-controls">
+                <button type="button" id="save-edit" disabled>
+                  Confirm changes
+                </button>
+                <button type="button" id="undo-edit" disabled>Undo</button>
+                <button type="button" id="restart-edit" hidden>Reset</button>
+              </div>
+              <p id="edit-status" role="status" aria-live="polite"></p>
+            </div>
+            <div id="workflow" role="group" aria-labelledby="request" hidden>
               <h2 id="request" aria-live="polite"></h2>
               <ol
                 class="trace"
@@ -122,20 +191,23 @@
           <dl>
             <dt>Register your tools</dt>
             <dd>
-              Open AI design and choose <strong>Try order flow</strong> for simulated orders,
-              stock and tickets. For your own tools, import OpenAPI, Swagger or MCP.
+              Open <a href="http://127.0.0.1:18788/#designer">AI design</a> and
+              choose <strong>Try order flow</strong> for simulated orders, stock
+              and tickets. For your own tools, import OpenAPI or Swagger, or
+              connect an MCP server.
             </dd>
-            <dt>Inspect the draft</dt>
+            <dt>Refine the draft in conversation</dt>
             <dd>
-              Try the Order support sentence above. Check the field mappings and approval
-              before you run it. For Sales intake and Stock report, explore the
-              <a href="http://127.0.0.1:18788/#templates">business templates</a>.
+              Save the order draft, then
+              <a href="http://127.0.0.1:18788/#edit">ask for an edit</a>. Change
+              the stock threshold, then ask for a Feishu notification. Review
+              both changes together before saving the next version.
             </dd>
             <dt>Control what changes</dt>
             <dd>
-              Review the outgoing payload before a write. Publish a version,
-              trigger it from a webhook or schedule, and send a result to
-              Feishu, DingTalk or WeCom.
+              Saving a draft leaves the published version unchanged. Configure a
+              group bot for notifications. When you run the workflow, review the
+              outgoing request before approving the write.
             </dd>
           </dl>
         </div>

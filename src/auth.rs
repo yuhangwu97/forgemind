@@ -184,6 +184,8 @@ fn permitted(role: &str, method: &Method, path: &str) -> bool {
                 path,
                 "/api/state"
                     | "/api/designer/preview"
+                    | "/api/flows/{id}/edits/preview"
+                    | "/api/flows/{id}/edits/confirm"
                     | "/api/templates"
                     | "/api/templates/preview"
                     | "/api/search"

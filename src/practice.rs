@@ -94,12 +94,13 @@ pub fn invoke(tool: &Tool, input: &str, run_id: Option<i64>) -> Option<Result<St
                 let sku = match input.trim().to_ascii_uppercase().as_str() {
                     "FM1024" => Some("SKU-7"),
                     "FM2048" => Some("SKU-2"),
+                    "FM4096" => Some("SKU-8"),
                     _ => None,
                 };
                 json!({"data":{"found":sku.is_some(),"status":if sku.is_some(){"confirmed"}else{"not_found"},"sku":sku}})
             }
             ("GET", "inventory") => {
-                json!({"sku":input,"available":match input.trim(){"SKU-7"=>12,"SKU-2"=>2,_=>anyhow::bail!("练习库存中没有这个商品 / Unknown practice SKU")}})
+                json!({"sku":input,"available":match input.trim(){"SKU-7"=>12,"SKU-2"=>2,"SKU-8"=>8,_=>anyhow::bail!("练习库存中没有这个商品 / Unknown practice SKU")}})
             }
             ("POST", "tickets") => {
                 let rid = run_id.context("练习工单也需要先审批")?;
