@@ -145,15 +145,21 @@
   margin-top: 14px;
   line-height: 1.7;
 }
+.fm-inbox .inbox-count { margin-left: 6px; font-variant-numeric: tabular-nums; }
 @container (max-width: 690px) {
-  .fm-inbox .inbox-tabs {
-    overflow-x: auto;
-    flex-wrap: nowrap;
-  }
+  .fm-inbox .inbox-tabs { gap: 0; }
   .fm-inbox .inbox-tabs button {
-    flex-shrink: 0;
-    padding: 0 8px;
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    font-size: 13px;
+    height: 58px;
+    padding: 0 2px;
   }
+  .fm-inbox .inbox-count { margin: 0; font-size: 12px; }
   .fm-inbox .inbox-header { display: none; }
   .fm-inbox .inbox-entry {
     grid-template-columns: minmax(0, 1fr) auto;

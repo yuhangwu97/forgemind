@@ -164,6 +164,8 @@ const dshStudio = (() => {
     </section>`;
   }
   function badge(o) {
+    if (o.scenario === "purchase" && o.status === "completed")
+      return tag(esc(businessInbox.officeStatus(o)), o.fulfillment?.remaining === 0);
     const labels = {
       pending_approval: ui("待", "Pending · ") + stageName(o.stage),
       completed: ui("已完成", "Completed"),
@@ -198,7 +200,7 @@ const dshStudio = (() => {
     const gap = Math.max(0, stock.minimum - stock.east);
     const waiting = orders.some((o) => matchLegacy(o) && pendingOrder(o));
     const purchased = scenario === "purchase" && orders.some((o) =>
-      matchLegacy(o) && o.status === "completed");
+      matchLegacy(o) && o.status === "completed" && o.fulfillment?.remaining !== 0);
     const blocked = waiting || purchased || uncertain.replenish || uncertain.decision;
     const label = !gap ? ui("东仓库存充足", "East stock meets target")
       : waiting ? ui("已有补货单处理中", "Request in progress")
@@ -207,7 +209,7 @@ const dshStudio = (() => {
     return `<div class="dsh-metrics">
         ${metric(ui("东仓", "East"), stock.east, gap ? "dsh-low" : "ok")}
         ${metric(ui("西仓", "West"), stock.west)}
-        ${metric(ui("安全库存", "Safety stock"), stock.minimum)}
+        ${metric(ui("目标库存", "Stock target"), stock.minimum)}
       </div>
       <div class="spread">
         <b class="${gap ? "dsh-low" : "ok"}">${label}</b>
@@ -273,8 +275,19 @@ const dshStudio = (() => {
   function receipt() {
     const o = selected;
     const purchase = scenario === "purchase";
+    if (o?.fulfillment) {
+      return `<div class="spread"><h3>${I("box")}${ui("采购单", "Purchase order")} · ${esc(o.reference)}</h3>
+        <span id="po-status">${badge(o)}</span></div>
+        <strong>${esc(o.sku)} × ${o.quantity} · ${money(o.totalCents)}</strong>
+        <div id="po-panel"></div>
+        <details><summary>${I("chevron-right","chev")}${ui("申请与审批记录", "Request and approvals")}</summary>
+          ${facts([[ui("申请人", "Requester"), o.owner],[ui("申请时间", "Created"), date(o.created)],
+            [ui("请求号","Request ID"),o.requestId],[ui("运行编号","Run ID"),o.runId]])}
+          <p>${esc(businessInbox.basisText(o) || "")}</p>${reviewHistory(o)}</details>
+        ${area === "inventory" ? `<div>${btn(ui("刷新采购单","Refresh order"),"refresh-cw","dsh:order","blue")}</div>` : ""}`;
+    }
     const steps = isRefund() ? [stageName("finance"), ui("受理申请", "Accept request")] : purchase
-      ? [stageName("buyer"), stageName("finance"), ui("创建采购单", "Place order")]
+      ? [stageName("buyer"), stageName("finance"), ui("创建采购单", "Place order"), ui("到货入库","Receive goods")]
       : [stageName("keeper"), ui("西仓调往东仓", "West to East")];
     if (scenario === "lost-reply") steps.push(ui("按原单查回执", "Recover receipt"));
     const path = steps.map((step) => `<span class="${o?.stage && step === stageName(o.stage) ? "blue" : ""}">${step}</span>`).join(I("chevron-right"));
@@ -290,17 +303,17 @@ const dshStudio = (() => {
         [ui("申请数量", "Quantity"), o.quantity],
         [ui("申请金额", "Amount"), money(o.totalCents)],
         [ui("业务回执", "Receipt"), o.reference],
-        [ui("写入次数", "Write calls"), o.writeCalls],
-        [ui("回执查询", "Receipt lookups"), o.receiptQueries],
       ])}
       ${o.message && o.status !== "completed" ? `<p>${esc(businessInbox.basisText(o))}</p>` : ""}
-      ${o.reference && purchase ? `<p class="desc">${ui("采购单已生成，入库后库存才会增加。", "The purchase order does not increase stock until delivery.")}</p>` : ""}
+      ${o.reference && purchase ? `<p class="desc">${ui("采购单已生成。请在企业系统核对到货与入库进度。", "Check receiving progress in your ERP.")}</p>` : ""}
       ${review(o)}
       <details><summary>${I("chevron-right", "chev")}${ui("原单信息与审批记录", "Request details and review history")}</summary>
         ${facts([
           [ui("申请时间", "Created"), o.created ? date(o.created) : ""],
           [ui("请求号", "Request ID"), o.requestId],
           [ui("运行编号", "Run ID"), o.runId],
+          [ui("写入次数", "Write calls"), o.writeCalls],
+          [ui("回执查询", "Receipt lookups"), o.receiptQueries],
         ])}${o.basis ? `<p>${esc(o.message)}</p>` : ""}${reviewHistory(o)}</details>
       ${o.runId ? `<div>${btn(ui("查询原单", "Refresh request"), "refresh-cw", "dsh:order", "blue")}</div>` : ""}`;
   }
@@ -429,6 +442,7 @@ const dshStudio = (() => {
     const sum = (key) => stats.reduce((n, r) => n + r[key], 0);
     const total = sum("total"), failed = sum("failed");
     const names = {
+      overview: ui("库存清单","Stock list"), track: ui("跟进交期","Delivery update"), receive: ui("到货入库","Receive goods"),
       advise: ui("库存咨询", "Inventory question"), "submit-proposal": ui("提交建议", "Submit proposal"),
       "connector-check": ui("连接器检测", "Connector check"), customer: ui("客户查询", "Customer lookup"),
       stock: ui("库存查询", "Stock check"), replenish: ui("发起补货", "Restock request"),
@@ -440,8 +454,11 @@ const dshStudio = (() => {
     const summary = info.business;
     return `${summary ? `<h3>${ui("业务单据", "Business requests")}</h3>
       <div class="dsh-metrics">
-        ${metric(ui("待处理申请", "Pending"), summary.pending)}
-        ${metric(ui("已完成申请", "Completed"), summary.completed)}
+        ${metric(ui("未办结单据", "Open"), summary.pending)}
+        ${metric(ui("待收采购单", "Inbound orders"), summary.outstanding)}
+        ${metric(ui("逾期未收齐", "Overdue"), summary.overdue, summary.overdue ? "dsh-low" : "")}
+        ${metric(ui("待收件数", "Outstanding units"), summary.inboundUnits)}
+        ${metric(ui("累计入库 / 拒收", "Received / Rejected"), summary.receivedUnits + " / " + summary.rejectedUnits)}
         ${metric(ui("已下采购单金额", "Purchase orders"), money(summary.purchasedCents))}
       </div>` : ""}
       <p class="dsh-demo">${admin()
@@ -459,9 +476,9 @@ const dshStudio = (() => {
   }
   function detail() {
     return `<div class="spread" style="margin-bottom:16px">
-      ${btn(ui("审批中心", "Approvals"), "chevron-left", "nav:7", "border")}
+      ${btn(ui("审批与收货", "Reviews & receiving"), "chevron-left", "nav:7", "border")}
       ${selected && !isRefund() ? btn(ui("查询最新库存", "Check stock"), "search", "dsh:latest", "blue") : ""}</div>
-      ${selected ? `<p class="dsh-demo">${esc(selected.connector || ui("本地模拟 ERP", "Local simulated ERP"))} · ${esc(selected.requestId)}</p>
+      ${selected ? `<p class="dsh-demo">${esc(selected.connector || ui("本地模拟 ERP", "Local simulated ERP"))} · ${esc(selected.fulfillment ? ui("申请人 ","Applicant ") + selected.owner : selected.requestId)}</p>
         ${uncertainView("decision")}<section class="dsh-panel" id="dsh-review">${receipt()}</section>` : ""}`;
   }
   function setupLinks(links) {
@@ -522,6 +539,21 @@ const dshStudio = (() => {
   function bind() {
     const root = $("dsh");
     if ($("stock-assistant")) stockAssistant.bind();
+    const panel = $("po-panel");
+    if (panel) purchaseDesk.mount(panel, selected, (path, method, body) => api("/" + path, method, body), (fresh, confirmed) => {
+      if (panel !== $("po-panel") || selected?.runId !== fresh.runId) return;
+      resetReview(fresh);
+      orders = orders.map((o) => o.runId === fresh.runId ? fresh : o);
+      $("po-status").innerHTML = badge(fresh);
+      refreshCount();
+      if (confirmed && area === "inventory") {
+        readStock().then(() => {
+          if (panel !== $("po-panel")) return;
+          root.outerHTML = render();
+          bind();
+        }).catch(() => { stock = null; });
+      }
+    });
     root.onchange = (e) => {
       const el = e.target;
       if (el.id === "dsh-scenario") dispatch("dsh:scenario:" + el.value);

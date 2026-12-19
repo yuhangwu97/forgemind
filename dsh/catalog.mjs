@@ -133,7 +133,7 @@ export function createCatalog(config, demo, office, file) {
     if (action === 'order' && !data.runId && typeof data.requestId === 'string' && (office || stockLink?.kind === 'erp'))
       return advice.recover(data,user)
     if (action === 'submit-proposal') return advice.submit(data,user)
-    if (['customer','connector-check'].includes(action) || (!demo && stockLink && ['orders','order','decision'].includes(action)))
+    if (['customer','connector-check'].includes(action) || (!demo && stockLink && ['orders','order','decision','track','receive'].includes(action)))
       return connectors.handle(action,data,user)
     if (action === 'state') {
       const entries = []
@@ -151,11 +151,20 @@ export function createCatalog(config, demo, office, file) {
         if (response) {
           const {items} = response
           const completed = items.filter(o => o.status === 'completed')
+          const inbound = completed.filter(o => o.fulfillment?.remaining > 0)
+          const today = new Date(Date.now()+8*3600_000).toISOString().slice(0,10)
           business = {
-            actionable:items.filter(o => o.canReview || o.canReconcile).length,
-            revision:digest(items.map(o => [o.runId,o.status,o.stage,o.reference,o.canReview])),
-            pending:items.filter(o => ['pending_approval','running'].includes(o.status)).length,
-            completed:completed.length,
+            actionable:items.filter(o => o.canReview || o.canReconcile ||
+              (o.fulfillment?.remaining && (o.fulfillment.canReceive || o.fulfillment.canTrack))).length,
+            revision:digest(items.map(o => [o.runId,o.status,o.stage,o.reference,o.canReview,
+              o.fulfillment?.version,o.fulfillment?.canReceive,o.fulfillment?.canTrack])),
+            pending:items.filter(o => ['pending_approval','running'].includes(o.status)).length + inbound.length,
+            completed:completed.length - inbound.length,
+            outstanding:inbound.length,
+            overdue:inbound.filter(o => o.fulfillment.expectedDate && o.fulfillment.expectedDate < today).length,
+            inboundUnits:inbound.reduce((sum,o) => sum + o.fulfillment.remaining,0),
+            receivedUnits:completed.reduce((sum,o) => sum + (o.fulfillment?.received || 0),0),
+            rejectedUnits:completed.reduce((sum,o) => sum + (o.fulfillment?.rejected || 0),0),
             purchasedCents:completed.filter(o => o.scenario === 'purchase').reduce((sum,o) => sum + (o.totalCents ?? 0),0),
           }
         }

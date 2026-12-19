@@ -1,20 +1,59 @@
 import { DatabaseSync } from 'node:sqlite'
+import { OfficeError, ensureFulfillment, fail, purchaseOperations } from './fulfillment.mjs'
 import { openRefund, saleId } from './office-refund.mjs'
 import { openStock, product, products } from './office-stock.mjs'
 
 const employee = 'employee'
-class OfficeError extends Error {}
 
-function fail(status, message) {
-  throw Object.assign(new OfficeError(message), { status, exposable: true })
+// Duty grants are a second check on top of the authenticated ForgeMind role.
+// Never interpret an incomplete configuration as an unrestricted one.
+function officeAccess(duties) {
+  const grants = new Map()
+  if (duties !== undefined) {
+    const roles = ['keeper','buyer','finance']
+    if (!duties || typeof duties !== 'object' || Object.keys(duties).length !== roles.length)
+      throw Error('请完整配置仓管、采购、财务三个岗位。')
+    for (const role of roles) {
+      const names = duties[role]
+      if (!Array.isArray(names) || names.some(name => typeof name !== 'string' ||
+          !/^[A-Za-z0-9_.-]{1,48}$/.test(name) || ['.','..','local','automation'].includes(name)))
+        throw Error('岗位成员名称无效。')
+      grants.set(role,new Set(names))
+    }
+  }
+  return user => ({
+    ...user,
+    scoped:user.team && grants.size > 0,
+    assigned:role => !user.team || (grants.size ? grants.get(role)?.has(user.name) === true : user.role === 'admin'),
+  })
 }
 
 function reviewer(user) {
   return user.role === 'reviewer' || user.role === 'admin'
 }
 
+function canApprove(user, stage) {
+  return reviewer(user) && (!user.scoped || user.assigned(stage))
+}
+
 function visible(record, user) {
-  return record.owner === user.name || reviewer(user)
+  if (record.owner === user.name || user.role === 'admin') return true
+  if (!user.scoped) return reviewer(user)
+  if (record.fulfillment && (user.assigned('keeper') || user.assigned('buyer'))) return true
+  if (record.item.status === 'pending_approval' && canApprove(user,record.item.stage)) return true
+  for (const [role,actor] of record.actors)
+    if (actor === user.name && canApprove(user,role)) return true
+  return false
+}
+
+function fulfillmentView(record, user, summary = false) {
+  if (!record.fulfillment) return
+  const {receipts,updates,...info} = record.fulfillment
+  return {
+    ...info, canReceive:info.remaining > 0 && user.assigned('keeper'),
+    canTrack:info.remaining > 0 && user.assigned('buyer'),
+    ...(!summary && {receipts,updates}),
+  }
 }
 
 function order(record, user) {
@@ -23,16 +62,17 @@ function order(record, user) {
   const history = item.history.map(event => ({
     ...event, user: user.team ? (event.user === employee ? owner : actors.get(event.user)) : event.user,
   }))
-  const last = history.findLast(event => event.action === 'approve')
+  const last = item.history.findLast(event => event.action === 'approve')
   const pending = status === 'pending_approval'
   const eligible = !user.team || (owner !== user.name && !history.some(event => event.user === user.name))
   return {
     scenario, sku, requestId, runId, status, stage, message, reference, owner, history, quantity, totalCents, orderId,
     created: Math.floor(createdAt / 1000),
-    canReview: pending && reviewer(user) && eligible,
+    canReview: pending && canApprove(user,stage) && eligible,
     canWithdraw: pending && owner === user.name,
-    canReconcile: status === 'running' && !item.canResume && reviewer(user) &&
-      !!last && (!user.team || last.user === user.name),
+    canReconcile: status === 'running' && !item.canResume && !!last && canApprove(user,last.user) &&
+      (!user.team || actors.get(last.user) === user.name),
+    fulfillment:fulfillmentView(record,user),
     basis:record.basis, writeCalls: record.writeCalls, receiptQueries: record.receiptQueries,
   }
 }
@@ -73,7 +113,6 @@ async function decide(record, data, user) {
       record.receiptQueries = receiptQueries - record.before.receiptQueries
     }
   }
-  return order(record, user)
 }
 
 // The SDK keeps opaque approval checkpoints. A single local transaction commits
@@ -94,7 +133,8 @@ function checkpoints(db) {
   }
 }
 
-export function createOfficeService(file, tenant) {
+export function createOfficeService(file, tenant, duties) {
+  const access = officeAccess(duties)
   const db = new DatabaseSync(file)
   db.exec(`PRAGMA busy_timeout=3000;
     CREATE TABLE IF NOT EXISTS checkpoints(key TEXT PRIMARY KEY,value TEXT NOT NULL);
@@ -103,15 +143,18 @@ export function createOfficeService(file, tenant) {
       PRIMARY KEY(scope,request),UNIQUE(scope,run));
     CREATE INDEX IF NOT EXISTS by_slot ON applications(scope,slot);`)
   const storage = checkpoints(db)
+  const operate = purchaseOperations(db)
   const apps = new Map()
   let idle = Promise.resolve()
   const unpack = row => {
     if (!row) return
     const record = JSON.parse(row.payload)
     record.actors = new Map(record.actors)
+    ensureFulfillment(record)
     return record
   }
   function save(scope,slot,record) {
+    ensureFulfillment(record)
     const {office,actors,...rest} = record
     const payload = JSON.stringify({...rest, actors:[...actors]})
     db.prepare(`INSERT INTO applications VALUES(?,?,?,?,?,?)
@@ -122,15 +165,18 @@ export function createOfficeService(file, tenant) {
     return unpack(db.prepare('SELECT payload FROM applications WHERE scope=? AND slot=? ORDER BY rowid DESC LIMIT 1').get(scope,slot))
   }
 
-  async function dispatch(action,data,user) {
+  async function dispatch(action,data,identity) {
+    const user = access(identity)
     const scope = tenant + (user.team ? '-team' : '-local')
     if (action === 'orders') {
+      const shared = reviewer(user) || user.assigned('keeper') || user.assigned('buyer')
       const rows = db.prepare('SELECT payload FROM applications WHERE scope=? AND (? OR owner=?) ORDER BY rowid DESC')
-        .all(scope,+reviewer(user),user.name)
-      return {items:rows.map(row => order(unpack(row),user))}
+        .all(scope,+shared,user.name)
+      return {items:rows.map(unpack).filter(r => visible(r,user)).map(r => order(r,user))}
     }
     let current
-    if (action === 'order' || action === 'decision') {
+    const fulfillment = action === 'track' || action === 'receive'
+    if (action === 'order' || action === 'decision' || fulfillment) {
       const byRequest = action === 'order' && !data.runId && typeof data.requestId === 'string'
       const row = byRequest
         ? db.prepare('SELECT payload FROM applications WHERE scope=? AND request=?').get(scope,data.requestId)
@@ -138,6 +184,7 @@ export function createOfficeService(file, tenant) {
       current = unpack(row)
       if (!current || !visible(current,user)) fail(404,'未找到该申请，请刷新列表。')
       if (action === 'order') return order(current,user)
+      if (fulfillment && !current.fulfillment) fail(409,'仅已下单的采购单可以跟进或入库。')
     }
     if (action === 'inventory') {
       const items = []
@@ -147,9 +194,13 @@ export function createOfficeService(file, tenant) {
         const prior = latest(scope,key)
         const status = prior?.item.status
         const pending = ['pending_approval','running'].includes(status)
-        const ordered = status === 'completed' && p.scenario === 'purchase'
+        const ordered = status === 'completed' && p.scenario === 'purchase' && prior.fulfillment?.remaining !== 0
+        const allowed = prior && visible(prior,user)
+        const fulfillment = allowed && ordered ? fulfillmentView(prior,user,true) : undefined
         items.push({ ...p, ...await office.stock(), revision:String(state.revision), pending, ordered,
-          runId:prior && (pending || ordered) && visible(prior,user) ? prior.item.runId : undefined })
+          inbound:prior?.fulfillment?.remaining ?? 0, expectedDate:fulfillment?.expectedDate, fulfillment,
+          runId:allowed && (pending || ordered) ? prior.item.runId : undefined,
+          lastRunId:allowed && status === 'completed' && !ordered ? prior.item.runId : undefined })
       }
       return items
     }
@@ -159,30 +210,41 @@ export function createOfficeService(file, tenant) {
     const item = product(sku,scenario)
     if (sales ? (!current && data.orderId !== saleId) : !item) fail(400,'未知的演示商品或订单。')
     const slot = scenario + '.' + sku
-    const { office,state } = await open(scope,slot,item)
+    // Before demand forecasts, pending POs were quoted against a fixed floor.
+    // Recheck those exact units with the SDK, never today's new pack size.
+    const legacy = scenario === 'purchase' && current?.item.status === 'pending_approval' &&
+      !current.basis?.planning && Number.isSafeInteger(current.basis?.east)
+    const approvedTarget = legacy ? current.basis.east + current.quantity : undefined
+    const { office,state } = await open(scope,slot,item,approvedTarget)
     if (action === 'stock') return office.stock()
     if (action === 'sale') return office.sale()
     let record
     if (current) {
       record = current
       record.office = office
-      await decide(record,data,user)
+      if (fulfillment) {
+        if (!operate(scope,action,data,user,record,state)) return order(record,user)
+      } else await decide(record,data,user)
     } else {
       if (!['refund','replenish'].includes(action) || !['admin','editor'].includes(user.role))
         fail(403,'没有权限发起申请。')
       const {requestId} = data
       if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/.test(requestId))
         fail(400,'请提供有效的请求号。')
+      if (db.prepare('SELECT 1 FROM purchase_operations WHERE scope=? AND request=?').get(scope,requestId))
+        fail(409,'该请求号已用于采购跟进或收货，请使用独立的申请请求号。')
       const previous = unpack(db.prepare('SELECT payload FROM applications WHERE scope=? AND request=?').get(scope,requestId))
       if (previous) {
         if (previous.owner !== user.name || previous.scenario !== scenario || previous.sku !== sku)
           fail(409,'该请求号已用于其他申请。')
         return order(previous,user)
       }
-      const status = latest(scope,slot)?.item.status
+      const prior = latest(scope,slot)
+      const status = prior?.item.status
       if (status === 'pending_approval' || status === 'running') fail(409,'已有申请正在处理，请先查看原单。')
       if (status === 'completed' && sales) fail(409,'退货退款已受理。')
-      if (status === 'completed' && scenario === 'purchase') fail(409,'采购单已提交，等待入库。')
+      if (status === 'completed' && scenario === 'purchase' && prior.fulfillment?.remaining !== 0)
+        fail(409,'已有采购单在途，请先核对待收数量。')
       if (data.revision && data.revision !== String(state.revision)) fail(409,'库存已变化，请重新查询。')
       const before = office.report()
       const result = await office.submit(requestId)
@@ -198,17 +260,17 @@ export function createOfficeService(file, tenant) {
     db.prepare('INSERT OR REPLACE INTO warehouses VALUES(?,?,?)').run(scope,slot,JSON.stringify(state))
     return order(record,user)
   }
-  async function open(scope,slot,item) {
+  async function open(scope,slot,item,approvedTarget) {
     const name = 'fm-' + scope + '-' + slot.replace('.', '-')
     // Reload on each use, including after a rollback or another process's commit.
     const row = db.prepare('SELECT state FROM warehouses WHERE scope=? AND slot=?').get(scope,slot)
     const cached = apps.get(name)
-    if (cached && cached.saved === row?.state) return cached
+    if (cached && cached.saved === row?.state && cached.approvedTarget === approvedTarget) return cached
     await cached?.office.close()
     const state = JSON.parse(row?.state ?? '{}')
-    const options = {storage,name,state,item}
+    const options = {storage,name,state,item,approvedTarget}
     const office = item ? await openStock(options) : await openRefund(options)
-    const entry = { office,state,saved:row?.state }
+    const entry = { office,state,saved:row?.state,approvedTarget }
     apps.set(name,entry)
     return entry
   }

@@ -167,6 +167,12 @@
 .stock-impact strong { font-size: 18px; font-weight: 600; }
 .stock-route { color: var(--text); gap: 7px; font-size: 13px; }
 .stock-route .i { color: var(--muted); width: 15px; }
+.stock-urgent { display: inline-block; color: var(--gap-color); margin-left: 8px; }
+.stock-risk { padding: 9px 12px; background: color-mix(in srgb, var(--gap-color) 8%, transparent); border-radius: 8px; color: var(--gap-color); font-size: 13px; line-height: 1.65; }
+.stock-heading .stock-late { height: auto; color: var(--gap-color); font-size: inherit; padding: 0; }
+.stock-basis { font-size: 13px; color: var(--muted); line-height: 1.7; overflow-wrap: anywhere; }
+.stock-basis summary { cursor: pointer; color: var(--blue); }
+.stock-basis div { padding-top: 5px; }
 .stock-plan button { height: 42px; }
 .stock-confirm { display: grid; gap: 9px; border-top: 1px solid var(--line); padding-top: 16px; }
 .stock-confirm .primary { flex: 1; }

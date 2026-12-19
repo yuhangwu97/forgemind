@@ -9,7 +9,7 @@ const studioPages = [
     load: dshStudio.load, render: dshStudio.render, bind: dshStudio.bind,
   },
   {
-    id: 7, title: ui("审批中心", "Approvals"), icon: "circle-check", hash: "#approvals",
+    id: 7, title: ui("审批与收货", "Reviews & receiving"), icon: "circle-check", hash: "#approvals",
     load: businessInbox.load, render: businessInbox.render, bind: businessInbox.bind,
   },
   {
@@ -143,7 +143,7 @@ function head() {
   let { title } = pageById.get(tab);
   if (tab === 12) {
     const area = dshStudio.section();
-    title = area === "detail" ? ui("审批详情","Request details") :
+    title = area === "detail" ? ui("单据详情","Order details") :
       extraPages.find(([key]) => key === area)?.[2] || (dshStudio.hasStock() ? title : ui("业务工作台", "Business workspace"));
   }
   document.title = fmText(title) + " · ForgeMind";

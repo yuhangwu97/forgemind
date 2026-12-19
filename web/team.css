@@ -239,3 +239,14 @@
 }
 #officeDecision { scroll-padding-bottom: 64px; }
 #officeNote { scroll-margin-bottom: 66px; }
+
+/* Keep the receipt and the close action in separate scroll regions. */
+#officeDetails:has(.po-desk) { overflow: hidden; }
+#officeDecision:has(.po-desk) {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(90dvh - 50px);
+}
+#officeDecision:has(.po-desk) h2 { margin: 0 0 12px; overflow-wrap: anywhere; }
+#officePayload:has(.po-desk) { overflow-y: auto; overscroll-behavior: contain; }
+#officeDecision:has(.po-desk) footer { position: static; flex-shrink: 0; padding-bottom: 0; }

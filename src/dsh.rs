@@ -113,6 +113,9 @@ async fn request(app: &App, user: Identity, action: &str, data: Value) -> Reply 
         && matches!(
             action,
             "knowledge"
+                | "track"
+                | "receive"
+                | "decision"
                 | "run"
                 | "overview"
                 | "advise"
@@ -164,7 +167,7 @@ async fn invoke(
     let user = auth::current();
     let permitted = match action.as_str() {
         "publish" | "check" | "stock-tool" | "app-tool" => user.role == "admin",
-        "orders" | "order" | "decision" => {
+        "orders" | "order" | "decision" | "track" | "receive" => {
             matches!(user.role.as_str(), "admin" | "editor" | "reviewer")
         }
         "overview" | "advise" | "submit-proposal" | "customer" | "connector-check" | "stock"

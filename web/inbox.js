@@ -26,25 +26,41 @@ const businessInbox = (() => {
     purchase: t("采购补货", "Purchase order"),
     refund: t("退货退款", "Return and refund"),
   })[order.scenario] || t("业务申请", "Business request");
-  const officeStatus = (order) => order.status === "pending_approval"
-    ? t("待", "Pending · ") + stage(order.stage)
-    : status(order.status);
+  function officeStatus(order) {
+    if (order.status === "pending_approval") return t("待", "Pending · ") + stage(order.stage);
+    if (order.status !== "completed" || order.scenario !== "purchase") return status(order.status);
+    const f = order.fulfillment;
+    if (!f) return t("已下单", "PO issued");
+    if (!f.remaining) return t("已入库", "Received");
+    if (f.rejected) return t("拒收待补送", "Replacement due");
+    return f.received ? t("部分入库", "Partially received") : t("待到货", "Awaiting delivery");
+  }
+  function overdue(f) {
+    return !!(f?.remaining && f.expectedDate && f.expectedDate < new Date(Date.now()+8*3600000).toISOString().slice(0,10));
+  }
   const officeSummary = (order) => [
     [order.sku, order.quantity].filter((v) => v != null).join(" × "),
     order.orderId,
+    order.fulfillment?.supplier,
     order.totalCents == null ? "" : "¥" + (order.totalCents / 100).toFixed(2),
   ].filter(Boolean).join(" · ");
   function basisText(order) {
     if (!order.basis) return order.message;
-    const { east, west, minimum, reserve, unitCents } = order.basis;
+    const { east, west, minimum, reserve, unitCents, planning } = order.basis;
     const gap = minimum - east;
     const available = Math.max(0, west - reserve);
     const price = "¥" + (unitCents / 100).toFixed(2);
-    return t(`申请时东仓有 ${east} 件，安全库存 ${minimum} 件，缺 ${gap} 件。西仓有 ${west} 件，保留 ${reserve} 件后可调 ${available} 件。`,
-      `At submission East had ${east} units against a target of ${minimum}, a gap of ${gap}. West had ${west} and can spare ${available} after reserving ${reserve}. `) +
+    return t(`申请时东仓有 ${east} 件，目标 ${minimum} 件，缺 ${gap} 件。西仓保留 ${reserve} 件后可调 ${available} 件。`,
+      `At submission East had ${east} against a target of ${minimum}, a gap of ${gap}. West can spare ${available} after reserving ${reserve}. `) +
       (order.scenario === "purchase"
-        ? t(`可调数量不足，按每件 ${price} 采购 ${gap} 件。`, `Transfer insufficient. Purchase ${gap} at ${price} each.`)
-        : t(`按申请调拨后，东仓 ${minimum} 件，西仓 ${west - gap} 件。`, `After transfer East will have ${minimum} and West ${west - gap}.`));
+        ? t(`采购 ${order.quantity} 件，每件 ${price}。`, `Purchase ${order.quantity} at ${price} each. `)
+        : t(`调拨后东仓 ${east + order.quantity} 件，西仓 ${west - order.quantity} 件。`, `After transfer East will have ${east + order.quantity} and West ${west - order.quantity}. `)) +
+      (planning ? planningText(planning, order.scenario === "purchase") : "");
+  }
+  function planningText(p, purchase) {
+    const demand = t(`近 ${p.days} 天售出 ${p.sold} 件，交期 ${p.leadDays} 天预计消耗 ${p.projected} 件。加安全库存 ${p.safety} 件，与最低库存 ${p.floor} 件取较高值。`,
+      `${p.sold} sold in ${p.days} days. Demand over the ${p.leadDays}-day lead time is ${p.projected} units. Add ${p.safety} safety units and keep at least ${p.floor}.`);
+    return demand + (purchase ? t(`${p.supplier}按每包 ${p.pack} 件整包供货。`, ` ${p.supplier} ships packs of ${p.pack}.`) : "");
   }
   const officeSource = (order) => order.source === "enterprise"
     ? order.connector || t("企业 ERP", "Enterprise ERP")
@@ -54,7 +70,9 @@ const businessInbox = (() => {
         year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
       })
     : "";
-  const pending = (o) => o.status === "pending_approval" || o.status === "running";
+  const pending = (o) => o.status === "pending_approval" || o.status === "running" || o.fulfillment?.remaining > 0;
+  const actionable = (o) => !!(o.canReview || o.canReconcile ||
+    (o.fulfillment?.remaining && (o.fulfillment.canTrack || o.fulfillment.canReceive)));
 
   function workflowRow(run, me) {
     const todo = run.status === "waiting" && me.role !== "editor";
@@ -70,16 +88,23 @@ const businessInbox = (() => {
     };
   }
   function officeRow(o) {
-    const todo = !!(o.canReview || o.canReconcile);
+    const todo = actionable(o);
+    const f = o.fulfillment;
+    const incoming = f?.remaining > 0;
+    const due = overdue(f) ? t("逾期 ", "Overdue ") : "";
+    const progress = incoming ? t(`待收 ${f.remaining} 件`, `${f.remaining} due`) + (f.expectedDate ? " · " + due + f.expectedDate : "")
+      : f ? t(`已收 ${f.received} 件`, `${f.received} received`) : "";
     return {
       type: "office", id: o.runId, todo, active: pending(o), reconcile: o.canReconcile,
-      title: officeName(o), label: officeSource(o), number: o.requestId,
+      title: officeName(o), label: officeSource(o), number: f ? o.reference : o.requestId,
+      incoming, late: overdue(f), receipt: incoming && f.canReceive, track: incoming && f.canTrack,
       summary: officeSummary(o), owner: o.owner, created: o.created, status: officeStatus(o),
-      next: o.reference || (o.canReconcile ? t("只查原单", "Check original only")
+      next: progress || o.reference || (o.canReconcile ? t("只查原单", "Check original only")
         : o.canReview ? t("核对单据后决定", "Check the request")
           : pending(o) ? t("等待其他审批人", "Another reviewer needed") : ""),
       failed: o.status === "failed",
-      search: [o.reference, o.name, o.orderId, o.scenario, o.message].join(" "),
+      search: [o.requestId, o.reference, o.name, o.orderId, o.scenario, o.message,
+        ...(f?.receipts || []).flatMap((r) => [r.deliveryNo, r.reference, r.user])].join(" "),
     };
   }
 
@@ -92,12 +117,12 @@ const businessInbox = (() => {
   }
 
   function createList(me, onOpen) {
-    const editor = me.role === "editor";
     const views = [
       ["all", t("全部", "All"), () => true],
-      ...(!editor ? [["todo", t("待我审批", "To review"), (r) => r.todo]] : []),
+      ["todo", t("待我处理", "To do"), (r) => r.todo],
+      ["receiving", t("待收货", "Inbound"), (r) => r.incoming],
       ...(me.role === "admin" ? [["sent", t("我发起的", "Submitted by me"), (r) => r.owner === me.name]] : []),
-      ["pending", editor ? t("我发起的待办", "My open requests") : t("未办结", "Open"), (r) => r.active],
+      ["pending", t("未办结", "Open"), (r) => r.active],
       ["closed", t("已办结", "Closed"), (r) => !r.active],
     ];
     let rows = [], query = "", type = "all", view = "all", page = 0;
@@ -121,11 +146,12 @@ const businessInbox = (() => {
       element(who, "span", "", r.owner);
       element(who, "small", "", formatTime(r.created));
       const step = element(item, "div", "inbox-step");
-      element(step, "span", r.todo ? "attention" : r.failed ? "failed" : "", r.status);
+      element(step, "span", r.late ? "failed" : r.todo ? "attention" : r.failed ? "failed" : "", r.status);
       if (r.next) element(step, "small", "", r.next);
       const number = element(item, "small", "inbox-number", r.number);
       number.title = r.number || "";
-      const label = r.reconcile ? t("核对回执", "Check receipt")
+      const label = r.receipt ? t("验收入库", "Receive") : r.track ? t("跟进交期", "Follow up")
+        : r.reconcile ? t("核对回执", "Check receipt")
         : r.todo ? t("审核", "Review") : r.active ? t("查看进度", "Progress") : t("查看详情", "Details");
       const command = r.type === "office" ? "business-order:" + encodeURIComponent(r.id) : "review:" + r.id;
       const control = button(item, label, command, r.todo ? "primary" : "inbox-outline");
@@ -140,7 +166,8 @@ const businessInbox = (() => {
       views.forEach(([id, title, match], i) => {
         const group = hits.filter(match);
         const control = tabs.children[i];
-        control.textContent = title + " · " + group.length;
+        control.textContent = title;
+        element(control, "span", "inbox-count", group.length);
         control.setAttribute("aria-pressed", String(id === view));
         if (view === id) filtered = group;
       });
@@ -156,7 +183,7 @@ const businessInbox = (() => {
         const empty = element(list, "li", "inbox-empty");
         const message = type !== "all" || tokens.length
           ? t("没有匹配的申请。", "No matching requests.")
-          : view === "todo" ? t("当前没有需要你审批的申请。", "Nothing needs your review right now.")
+          : view === "todo" ? t("当前没有需要你处理的单据。", "Nothing needs your review right now.")
             : t("当前范围内暂无申请。", "No requests in this view.");
         element(empty, "span", "", message);
         if (view !== "all" || type !== "all" || query)
@@ -167,6 +194,8 @@ const businessInbox = (() => {
         element(pager, "span", "", (page + 1) + " / " + Math.ceil(filtered.length / pageSize));
         button(pager, t("下一页", "Next"), "inbox:next", "inbox-outline").disabled = from + pageSize >= filtered.length;
       }
+      root.querySelector(".inbox-hint").textContent = filtered.some((r) => r.type === "workflow")
+        ? t("工作流包含全部未办结和最近 200 条已办结记录。", "Workflows include all open requests and the last 200 closed ones.") : "";
       const alert = root.querySelector(".inbox-warning");
       alert.textContent = warning;
       alert.hidden = !warning;
@@ -181,7 +210,7 @@ const businessInbox = (() => {
       const filters = element(root, "div", "inbox-filters");
       search = element(filters, "input", "");
       search.type = "search";
-      search.placeholder = t("搜索申请人、商品、单号或工作流", "Search applicant, SKU, ID or workflow");
+      search.placeholder = t("搜索商品、供应商、单号或申请人", "Search applicant, SKU, ID or workflow");
       search.setAttribute("aria-label", search.placeholder);
       search.value = query;
       source = element(filters, "select", "");
@@ -204,8 +233,7 @@ const businessInbox = (() => {
         t("进度 / 回执", "Progress / Receipt"), t("操作", "Action")]) element(head, "span", "", title);
       list = element(root, "ul", "inbox-list");
       pager = element(root, "div", "inbox-pager");
-      element(root, "small", "inbox-hint", t("优先显示需要你处理的申请。工作流包含全部未办结和最近 200 条已办结记录。",
-        "Your reviews come first. Workflows include all open requests and the last 200 closed ones."));
+      element(root, "small", "inbox-hint");
       draw();
     }
     function action(a) {
@@ -230,7 +258,7 @@ const businessInbox = (() => {
       for (const r of rows) {
         r.index = [r.id, r.number, r.title, r.label, r.summary, r.owner, r.status, r.next, r.search].join(" ").toLowerCase();
       }
-      rows.sort((a, b) => b.todo - a.todo || b.active - a.active || b.created - a.created);
+      rows.sort((a, b) => b.todo - a.todo || Number(!!b.late) - Number(!!a.late) || b.active - a.active || b.created - a.created);
       draw();
     }
     function select(scope) {
@@ -292,7 +320,7 @@ const businessInbox = (() => {
     approvals = data.runs || [];
     if (data.runs) state.waiting = approvals.filter((r) => r.status === "waiting").length;
     if (data.orders) {
-      businessCount = data.orders.filter((o) => state.me.role === "editor" ? pending(o) : o.canReview || o.canReconcile).length;
+      businessCount = data.orders.filter((o) => state.me.role === "editor" ? pending(o) || actionable(o) : actionable(o)).length;
     }
     dshStudio.rememberCatalog(data.service);
     revision = data.service?.business?.revision;
@@ -332,7 +360,7 @@ const businessInbox = (() => {
   }
 
   return {
-    load, poll, count, setBusiness, portal, status, officeName, officeSource, officeStatus, officeSummary, basisText, stage, formatTime,
+    load, poll, count, setBusiness, portal, status, officeName, officeSource, officeStatus, officeSummary, basisText, planningText, overdue, stage, formatTime,
     render: () => '<div class="page"><section id="business-inbox"></section></div>',
     bind: () => view.mount(document.getElementById("business-inbox")),
     action: (a) => view?.action(a) || false,

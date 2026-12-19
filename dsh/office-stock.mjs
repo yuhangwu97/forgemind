@@ -2,10 +2,15 @@
 // checkpoint and receipt updates use the local office transaction.
 import { businessTools, createApp, enterpriseIdentity } from '@yuhangwu97/dsh-app-sdk/app'
 
+import { forecast } from './planning.mjs'
+
 export const products = [
-  { sku:'USB-C', name:'USB-C 数据线', scenario:'transfer', east:2, west:20, minimum:10, reserve:10, unitCents:2500, number:'001' },
-  { sku:'HDMI-2M', name:'HDMI 高清线 2 米', scenario:'purchase', east:3, west:9, minimum:12, reserve:8, unitCents:3900, number:'002' },
-  { sku:'CAT6', name:'六类网线', scenario:'transfer', east:18, west:17, minimum:12, reserve:10, unitCents:1500, number:'003' },
+  { sku:'USB-C', name:'USB-C 数据线', scenario:'transfer', east:2, west:20, minimum:10, reserve:10, unitCents:2500, number:'001',
+    demand:{sales:[2,1,2,3,2,2,2],leadDays:3,safety:3,pack:1,supplier:'安联线材'} },
+  { sku:'HDMI-2M', name:'HDMI 高清线 2 米', scenario:'purchase', east:3, west:9, minimum:8, reserve:8, unitCents:3900, number:'002',
+    demand:{sales:[2,3,4,3,2,5,2],leadDays:3,safety:3,pack:3,supplier:'明远电子'} },
+  { sku:'CAT6', name:'六类网线', scenario:'transfer', east:18, west:17, minimum:12, reserve:10, unitCents:1500, number:'003',
+    demand:{sales:[1,1,0,2,2,1,0],leadDays:5,safety:2,pack:1,supplier:'安联线材'} },
 ]
 export function product(sku, scenario) {
   const item = products.find(row => row.sku === sku)
@@ -30,11 +35,13 @@ const identity = enterpriseIdentity({
   reviewers:{ transferStock:['keeper'], requestPurchase:['buyer','finance'] },
 })
 
-export async function openStock({ storage, name, state, item }) {
-  const { sku, scenario, minimum, reserve, unitCents, number } = item
+export async function openStock({ storage, name, state, item, approvedTarget }) {
+  const { sku, scenario, reserve, unitCents, number } = item
   if (state.revision == null) Object.assign(state, {
     east:item.east, west:item.west, revision:1, writeCalls:0, receiptQueries:0,
   })
+  const { minimum, planning, quantity:requested } = forecast({...item,east:state.east,west:state.west})
+  const target = approvedTarget ?? state.east + requested
   const authorize = who => who.tenant === tenant && who.user === employee
   const getStock = {
     authorize:(who, input) => authorize(who) && input.sku === sku && ['EAST','WEST'].includes(input.warehouseId),
@@ -53,10 +60,12 @@ export async function openStock({ storage, name, state, item }) {
       async execute(input, { principal, checkAccess, idempotencyKey }) {
         await checkAccess()
         if (state.receipt?.key === idempotencyKey) return state.receipt.output
-        const quantity = minimum - state.east
+        const prior = state.pastReceipts?.find(r => r.key === idempotencyKey)
+        if (prior) return prior.output
+        const quantity = target - state.east
         const transfer = state.west - quantity >= reserve
         if (!authorize(principal) || input.sku !== sku || quantity <= 0 || input.quantity !== quantity ||
-          purchase === transfer || state.receipt) throw Error('Demand changed')
+          purchase === transfer || (state.receipt && !state.purchaseReceived)) throw Error('Demand changed')
         if (purchase) {
           if (input.quoteId !== 'Q' + number || input.costCenter !== 'SALES' ||
             input.maxTotalCents !== unitCents * quantity || input.maxTotalCents > 100000) throw Error('Quote changed')
@@ -68,7 +77,10 @@ export async function openStock({ storage, name, state, item }) {
         }
         state.writeCalls++
         state.revision++
-        const output = { reference:(purchase ? 'PO-' : 'TRANSFER-') + number }
+        if (state.receipt) (state.pastReceipts ??= []).push(state.receipt)
+        state.purchaseReceived = false
+        const suffix = state.writeCalls > 1 ? '-' + state.writeCalls : ''
+        const output = { reference:(purchase ? 'PO-' : 'TRANSFER-') + number + suffix }
         state.receipt = { key:idempotencyKey, output }
         if (scenario === 'lost-reply') throw Error('Receipt unavailable')
         return output
@@ -76,7 +88,9 @@ export async function openStock({ storage, name, state, item }) {
       async readReceipt({checkAccess,idempotencyKey}) {
         await checkAccess()
         state.receiptQueries++
-        return state.receipt?.key === idempotencyKey ? { status:'completed', output:state.receipt.output } : null
+        const receipt = state.receipt?.key === idempotencyKey ? state.receipt
+          : state.pastReceipts?.find(r => r.key === idempotencyKey)
+        return receipt ? { status:'completed', output:receipt.output } : null
       },
     }
   }
@@ -85,7 +99,7 @@ export async function openStock({ storage, name, state, item }) {
     preset:'office', name, tenant, authenticate, identity, storage,
     business:{ getStock, getBudget, transferStock:write(false), requestPurchase:write(true) },
     replenishment:{
-      warehouseId:'EAST', sources:['WEST'], minimum, reserves:{WEST:reserve}, costCenter:'SALES',
+      warehouseId:'EAST', sources:['WEST'], minimum:Math.max(1,target), reserves:{WEST:reserve}, costCenter:'SALES',
       quote:async demand => ({ ...demand, quoteId:'Q' + number, totalCents:demand.quantity * unitCents }),
     },
     inbox:{ receiptAttempts:1, routes:{transferStock:['keeper'],requestPurchase:['buyer','finance']} },
@@ -98,13 +112,13 @@ export async function openStock({ storage, name, state, item }) {
     app, close:() => app.close(), report:() => ({writeCalls:state.writeCalls,receiptQueries:state.receiptQueries}),
     async stock() {
       const [east,west] = await Promise.all([available('EAST'),available('WEST')])
-      return { scenario, sku, east, west, minimum }
+      return { scenario, sku, east, west, minimum, floor:item.minimum }
     },
     async submit(requestId) {
       const [east,west] = await Promise.all([available('EAST'),available('WEST')])
-      const quantity = minimum - east
+      const quantity = Math.max(0,target - east)
       const pending = await app.replenish(employee,{requestId,sku})
-      return { item:pending,sku,quantity,basis:{east,west,minimum,reserve,unitCents},totalCents:pending.tool === 'requestPurchase' ? quantity * unitCents : undefined }
+      return { item:pending,sku,quantity,basis:{east,west,minimum,reserve,unitCents,planning,supplier:planning.supplier,leadDays:planning.leadDays},totalCents:pending.tool === 'requestPurchase' ? quantity * unitCents : undefined }
     },
   }
 }

@@ -18,7 +18,7 @@ let office
 let catalog
 try {
   const config = env.FORGEMIND_DSH_CONFIG ? JSON.parse(readFileSync(env.FORGEMIND_DSH_CONFIG, 'utf8')) : {}
-  office = demo ? createOfficeService(join(home,'office.sqlite3'),config.tenant ?? 'demo') : null
+  office = demo ? createOfficeService(join(home,'office.sqlite3'),config.tenant ?? 'demo',config.duties) : null
   catalog = createCatalog(config, demo, office, join(home,'dsh.sqlite3'))
 } catch {
   console.error('无法打开 DSH 目录。请检查工作目录、配置文件、租户、授权和密钥环境变量。')

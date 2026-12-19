@@ -17,11 +17,22 @@ const stockAssistant = (() => {
   };
   const method = (item) => ({
     transfer:ui("调拨", "Transfer"), purchase:ui("采购", "Purchase"),
-    pending:ui("办理中", "In review"), ordered:ui("待入库", "On order"),
+    pending:ui("办理中", "In review"), ordered:businessInbox.overdue(item.fulfillment) ? ui("已逾期","Overdue")
+      : item.fulfillment?.rejected ? ui("待补送","Replacement") : item.fulfillment?.received ? ui("部分入库","Partial") : ui("待入库", "On order"),
     sufficient:ui("充足", "In stock"), stock:ui("库存不足", "Low"),
     blocked:ui("需核对", "Check"),
   })[item.method];
-  const byGap = (a, b) => b.quantity / (b.minimum || 1) - a.quantity / (a.minimum || 1);
+  function risk(item) {
+    const p = item.planning;
+    if (!p?.sold || !["purchase","ordered"].includes(item.method)) return;
+    const eta = item.method === "ordered" ? item.expectedDate : null;
+    const days = eta ? (Date.parse(eta) - Date.parse(new Date(Date.now() + 8 * 3600000).toISOString().slice(0,10))) / 86400000
+      : item.method === "purchase" ? p.leadDays : null;
+    if (days == null || days <= 0 || item.east >= days * p.sold / p.days) return;
+    return {days, cover: Math.floor(item.east * p.days / p.sold)};
+  }
+  const byGap = (a, b) => Number(businessInbox.overdue(b.fulfillment)) - Number(businessInbox.overdue(a.fulfillment)) ||
+    Number(!!risk(b)) - Number(!!risk(a)) || b.gap / (b.minimum || 1) - a.gap / (a.minimum || 1);
   let info, account, overview, answer, view, selected, confirmed, lastSku, draft, warning;
   let busy, unresolved, recovered, updated, page;
   const size = 8;
@@ -106,14 +117,15 @@ const stockAssistant = (() => {
     }).join("")}</div>`;
   }
   function line(item, i) {
-    const { name, sku, east, minimum, quantity } = item;
+    const { name, sku, east, minimum, gap } = item;
+    const urgent = risk(item);
     const title = name === sku ? "" : name.replace(sku + " ", "");
     const fill = Math.min(100, Math.floor(east * 100 / (minimum || 1)));
     return `<button class="stock-row stock-columns" data-do="stock:choose:${i}" aria-pressed="${selected === item}">
-      <span><b>${esc(sku)}</b><small>${esc(title)}</small></span>
+      <span><b>${esc(sku)}</b><small>${esc(title)}${urgent ? `<span class="stock-urgent">${ui("断货风险","At risk")}</span>` : ""}</small></span>
       <span class="stock-level"><span><b>${east}</b> / ${minimum}</span>
         <span class="stock-track"><span style="width:${fill}%"></span></span></span>
-      <b class="${quantity ? "stock-gap" : ""}">${quantity || "—"}</b>
+      <b class="${gap ? "stock-gap" : ""}">${gap || "—"}</b>
       <span class="stock-method">${method(item)}${I("chevron-right")}</span></button>`;
   }
   function listView() {
@@ -126,7 +138,7 @@ const stockAssistant = (() => {
     return `<section class="stock-list">${filters()}
       ${answer?.message ? `<p class="stock-caption">${esc(answer.message)}</p>` : ""}
       ${list.length ? `<div class="stock-columns stock-labels">
-        <span>${ui("商品","Item")}</span><span>${ui("东仓 / 安全线","East / Target")}</span>
+        <span>${ui("商品","Item")}</span><span>${ui("东仓 / 目标","East / Target")}</span>
         <span>${ui("缺口","Gap")}</span><span>${ui("建议 / 状态","Plan / State")}</span>
       </div>
       ${list.slice(start,start + size).map((r,i) => line(r,start+i)).join("")}` :
@@ -137,8 +149,8 @@ const stockAssistant = (() => {
         <button data-do="stock:next" ${start + size >= list.length ? "disabled" : ""}>${ui("下一页","Next")}</button>
       </div>` : ""}</section>`;
   }
-  const link = (runId) => runId ? btn(ui("查看审批与回执","Review and receipt"),"arrow-up-right",
-    "business-order:" + encodeURIComponent(runId),"border") : "";
+  const link = (runId, title = ui("查看审批与回执","Review and receipt"), style = "border") =>
+    runId ? btn(title,"arrow-up-right","business-order:" + encodeURIComponent(runId),style) : "";
   function followUp() {
     if (unresolved) return `<div class="dsh-warning" role="alert">
       <b>${ui("提交结果待核对，请勿重复提交","Submission unconfirmed. Do not resubmit.")}</b>
@@ -155,6 +167,13 @@ const stockAssistant = (() => {
     return `<div class="stock-route">${I("circle-check")}${item.stages.map(businessInbox.stage).join(I("chevron-right"))}</div>`;
   }
   function next(item) {
+    if (item.method === "ordered") {
+      const f = item.fulfillment;
+      if (f?.canReceive) return link(item.runId, ui("验收入库","Receive goods"), "primary");
+      if (f?.canTrack) return link(item.runId, ui("跟进交期","Follow up"), "primary");
+      return link(item.runId, ui("查看采购单","View order"));
+    }
+    if (item.method === "sufficient" && item.lastRunId) return link(item.lastRunId, ui("查看补货记录","View history"));
     if (item.runId) return item.runId === recovered?.runId ? "" : link(item.runId);
     if (item.method === "stock") return btn(ui("生成补货建议","Get suggestion"),"spark","stock:suggest","primary");
     if (!item.stages.length || unresolved) return "";
@@ -173,9 +192,16 @@ const stockAssistant = (() => {
     const {sku,east,west,minimum,reserve,quantity,method:kind,totalCents,availableToTransfer} = item;
     const transfer = kind === "transfer", buy = kind === "purchase";
     const action = transfer ? ui("建议调拨","Transfer") : ui("建议采购","Purchase");
-    const title = transfer || buy ? action + " " + units(quantity) : method(item);
+    const f = item.fulfillment;
+    const urgent = risk(item);
+    const incoming = kind === "ordered" && item.inbound > 0;
+    const title = incoming ? ui("待收 ","Outstanding ") + units(item.inbound) :
+      transfer || buy ? action + " " + units(quantity) : method(item);
     const metric = (label,value) => `<div><small>${label}</small><strong>${value}</strong></div>`;
-    const explanation = transfer
+    const explanation = incoming && f
+      ? [f.supplier, f.expectedDate && ui("预计 ","Due ") + f.expectedDate, businessInbox.overdue(f) && ui("已逾期","Overdue"),
+          ui("已入库 ","Received ") + units(f.received), f.rejected > 0 && ui("累计拒收 ","Rejected ") + units(f.rejected)].filter(Boolean).join(" · ")
+      : transfer
       ? ui(`西仓保留 ${reserve} 件后可调 ${availableToTransfer} 件，足够补齐东仓缺口。`,
         `West can spare ${availableToTransfer} units after reserving ${reserve}, enough to cover the gap.`)
       : buy ? ui(`西仓需保留 ${reserve} 件，只能调出 ${availableToTransfer} 件。按每件 ${money(totalCents / quantity)} 采购 ${quantity} 件，补齐东仓缺口。`,
@@ -183,13 +209,21 @@ const stockAssistant = (() => {
     return `<aside class="stock-plan" id="stock-plan" tabindex="-1">
       <div class="stock-product">${I("box")}${esc(sku)}</div>
       <div class="stock-title"><strong>${title}</strong>${buy ? `<b>${money(totalCents)}</b>` : ""}</div>
+      ${urgent ? `<div class="stock-risk">${ui(
+        `按近期日均销量，现货能支撑 ${urgent.cover} 个整天，预计 ${urgent.days} 天后到货。建议联系供应商提前送一批。`,
+        `Current stock covers ${urgent.cover} full days at recent sales rates. Delivery is ${urgent.days} days away. Ask for an earlier first shipment.`)}</div>` : ""}
       <p>${esc(explanation)}</p>
       <div class="stock-impact">
-        ${transfer ? metric(ui("西仓调出后","West after transfer"),west + " → " + (west - quantity)) +
+        ${incoming ? metric(ui("东仓现有","East now"),east) + metric(ui("全部收齐后","After receipt"), east + item.inbound) :
+          transfer ? metric(ui("西仓调出后","West after transfer"),west + " → " + (west - quantity)) +
           metric(ui("东仓调入后","East after transfer"),east + " → " + (east + quantity)) :
           metric(ui("西仓现有","West now"),west) + metric(buy ? ui("东仓到货后","East on arrival") :
-            ui("东仓 / 安全线","East / Target"), buy ? east + " → " + (east + quantity) : east + " / " + minimum)}
+            ui("东仓 / 目标","East / Target"), buy ? east + " → " + (east + quantity) : east + " / " + minimum)}
       </div>
+      ${item.planning && (buy || transfer || kind === "stock") ? `<details class="stock-basis">
+        <summary>${ui("补货依据","Basis")} · ${buy ? esc(item.planning.supplier) + " · " : ""}${ui("目标 ","Target ")}${units(minimum)}</summary>
+        <div>${esc(businessInbox.planningText(item.planning, buy))}</div>
+      </details>` : ""}
       ${route(item)}
       ${overview.writable ? "" : `<small>${ui("库存快照只读，不能提交申请。","Read-only snapshot. Requests disabled.")}</small>`}
       ${next(item)}
@@ -197,13 +231,14 @@ const stockAssistant = (() => {
   }
 
   function render() {
+    const late = overview?.items.filter((r) => businessInbox.overdue(r.fulfillment)).length;
     const need = overview?.items.filter((r) => stateOf(r) === "need").length;
     const title = need ? ui(`东仓有 ${need} 种商品需要补货`, `${need} items need replenishment in East`)
       : ui("东仓暂无新增补货需求", "No new replenishment needs in East");
     const list = rows();
     return `<section id="stock-assistant" aria-busy="${!!busy}">
       ${overview ? `<div class="stock-heading"><div><h2>${title}</h2>
-        <small>${ui(`共 ${overview.items.length} 种商品 · ${time(updated)} 更新`,
+        <small>${late ? `<button class="stock-late" data-do="stock:filter:ordered">${ui(`${late} 种商品到货逾期`, `${late} overdue`)}</button> · ` : ""}${ui(`共 ${overview.items.length} 种商品 · ${time(updated)} 更新`,
           `${overview.items.length} items · Updated ${time(updated)}`)}</small></div>
         ${questionBox()}</div>` : ""}
       ${busy ? `<p class="stock-progress" role="status">${busy}</p>` : ""}

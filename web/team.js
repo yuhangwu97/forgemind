@@ -20,7 +20,7 @@
     });
     if (response.status === 401 && !token) location.reload();
     const result = await response.json();
-    if (!response.ok) throw Error(result.error);
+    if (!response.ok) throw Object.assign(Error(result.error), { status: response.status });
     return result;
   }
   const error = (e) => {
@@ -52,28 +52,41 @@
     if (dialog.open) return;
     selected = order;
     form.reset();
-    el("officeHeading").textContent = officeName(order) + " · " + officeStatus(order);
+    const heading = (o) => (o.fulfillment ? o.reference : officeName(o)) + " · " + officeStatus(o);
+    el("officeHeading").textContent = heading(order);
     const body = el("officePayload");
     body.replaceChildren();
     text(body, "b", [officeSource(order), t("申请人 ", "Applicant ") + order.owner,
       officeSummary(order)].join(" · "));
-    if (order.reference) text(body, "div", t("业务回执 ", "Receipt ") + order.reference);
-    if (order.message) text(body, "p", businessInbox.basisText(order));
+    if (order.fulfillment) {
+      const panel = text(body, "div", "");
+      purchaseDesk.mount(panel, order, call, (fresh) => {
+        if (panel.isConnected && selected?.runId === fresh.runId) {
+          selected = fresh;
+          el("officeHeading").textContent = heading(fresh);
+        }
+        load().catch(error);
+      });
+    } else {
+      if (order.reference) text(body, "div", t("业务回执 ", "Receipt ") + order.reference);
+      if (order.message) text(body, "p", businessInbox.basisText(order));
+    }
     const details = text(body, "details", "");
     text(details, "summary", t("单据编号与原始记录", "Identifiers and source record"));
     text(details, "div", t("请求号", "Request ID") + " · " + order.requestId);
     text(details, "div", t("运行编号", "Run ID") + " · " + order.runId);
     if (order.basis) text(details, "pre", order.message);
-    if (order.writeCalls) text(body, "div",
+    if (order.writeCalls) text(details, "div",
       t("写入次数 ", "Writes ") + order.writeCalls + t(" · 回执查询次数 ", " · Receipt checks ") + order.receiptQueries);
+    const log = order.fulfillment ? details : body;
     for (const event of order.history || []) {
       const action = {
         approve: t("通过", "Approved"), reject: t("拒绝", "Rejected"),
         withdraw: t("撤回", "Withdrawn"), reconcile: t("核对回执", "Receipt checked"),
         assign: t("分配", "Assigned"),
       }[event.action] || event.action;
-      text(body, "div", [event.role && businessInbox.stage(event.role), event.user, action, event.comment].filter(Boolean).join(" · "));
-      if (event.at) text(body, "small", formatTime(event.at / 1000));
+      text(log, "div", [event.role && businessInbox.stage(event.role), event.user, action, event.comment].filter(Boolean).join(" · "));
+      if (event.at) text(log, "small", formatTime(event.at / 1000));
     }
     const enterprise = order.source === "enterprise";
     const scope = enterprise
@@ -251,8 +264,8 @@
         : t("已发布应用", "Published apps");
       el("hint").textContent = reviewer
         ? t(
-            "集中处理业务单据和工作流审批。请核对申请人、目标系统与请求内容，审批通过后会继续执行。",
-            "Review business and workflow requests. Check the applicant, destination and request before approving.",
+            "在「待我处理」查看审批和到货任务。可按采购单号或送货单号查单。",
+            "Find approvals and deliveries under To do. Search by purchase order or delivery number.",
           )
         : t("选择一个应用开始提问。", "Choose an app to get started.");
       return load();

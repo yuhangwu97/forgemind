@@ -2,6 +2,7 @@
 // can supply an endpoint, SQL, credential, tenant, actor or arbitrary request body.
 import { isAbsolute } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { calendarDate, deliveryKey, normalizeOperation } from './fulfillment.mjs'
 
 const object = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const label = (v, max = 128) => typeof v === 'string' && v.length <= max && !!v.trim() && !/[\x00-\x1f\x7f]/.test(v)
@@ -103,20 +104,34 @@ function snapshot(connector) {
   }
 }
 
+function demandInputs(raw) {
+  if (raw == null) return
+  check(object(raw))
+  const { sales,leadDays,safety,pack,supplier } = raw
+  check(Array.isArray(sales) && sales.length > 0 && sales.length <= 90 && sales.every(nat) &&
+    nat(leadDays) && leadDays > 0 && nat(safety) && nat(pack) && pack > 0 && label(supplier))
+  const demand = sales.reduce((sum,n) => sum+n,0) * leadDays
+  check(nat(demand) && nat(Math.ceil(demand/sales.length) + safety))
+  return { sales,leadDays,safety,pack,supplier }
+}
+
 function inventory(items, requiresOccupancy) {
   check(Array.isArray(items) && items.length <= 500)
   const seen = new Set()
   return items.map(row => {
     check(object(row))
-    const { sku,name,east,west,minimum,reserve,unitCents = null,revision,pending,ordered } = row
+    const { sku,name,east,west,minimum,reserve,unitCents = null,revision,pending,ordered,inbound,expectedDate } = row
     check(label(sku,80) && sku === sku.trim() && !seen.has(sku.toUpperCase()) && label(name) &&
       [east,west,minimum,reserve].every(nat) && (unitCents === null || nat(unitCents)) && label(revision))
     if (requiresOccupancy && (typeof pending !== 'boolean' || typeof ordered !== 'boolean'))
       fail(502, 'ERP 必须返回全局审批与在途采购占用状态，请核对 pending 和 ordered 字段。')
+    check((inbound == null || (nat(inbound) && (inbound === 0 || ordered))) &&
+      (expectedDate == null || calendarDate(expectedDate)))
     seen.add(sku.toUpperCase())
-    const scenario = Math.max(0, minimum-east) > Math.max(0, west-reserve) ? 'purchase' : 'transfer'
+    const scenario = ordered || Math.max(0, minimum-east) > Math.max(0, west-reserve) ? 'purchase' : 'transfer'
     // Occupancy may be tenant-wide. Only the ACL-scoped order lookup may expose identifiers.
-    return { sku,name,east,west,minimum,reserve,unitCents,revision,scenario,pending,ordered }
+    return { sku,name,east,west,minimum,reserve,unitCents,revision,scenario,pending,ordered,
+      inbound, expectedDate, demand:demandInputs(row.demand) }
   })
 }
 
@@ -148,7 +163,57 @@ function validateProgress(order, events) {
   return approved
 }
 
-function readOrder(row, user, connector) {
+// Rebuild the balance from the authorized ERP ledger. A rejected delivery
+// never increases available stock or closes the purchase order.
+function readFulfillment(row, approvedAt) {
+  const f = row.fulfillment
+  if (f == null) return
+  check(row.scenario === 'purchase' && row.status === 'completed' && object(f))
+  const { supplier,expectedDate,version,received,remaining,rejected,status } = f
+  check(label(supplier) && calendarDate(expectedDate) &&
+    Array.isArray(f.receipts) && Array.isArray(f.updates) &&
+    version === 1 + f.receipts.length + f.updates.length &&
+    [received,remaining,rejected].every(nat) && remaining === row.quantity - received &&
+    status === (!remaining ? 'received' : received ? 'partial' : 'ordered'))
+
+  const requests = new Set([row.requestId])
+  const deliveries = new Set()
+  const references = new Set()
+  function event(e,previous) {
+    check(object(e) && typeof e.requestId === 'string' && /^[\w-]{1,64}$/.test(e.requestId) &&
+      !requests.has(e.requestId) && memberName(e.user) &&
+      nat(e.at) && e.at >= (previous?.at ?? approvedAt) &&
+      (e.note == null || (typeof e.note === 'string' && e.note.length <= 500 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(e.note))))
+    requests.add(e.requestId)
+    return { requestId:e.requestId, user:e.user, at:e.at, note:e.note ?? '' }
+  }
+  let acceptedTotal = 0, rejectedTotal = 0
+  const receipts = f.receipts.map((e,i) => {
+    const common = event(e,f.receipts[i-1])
+    const { reference,deliveryNo,accepted,rejected,before,after } = e
+    check(label(reference) && !references.has(reference) && label(deliveryNo,80) &&
+      !deliveries.has(deliveryKey(deliveryNo)) && [accepted,rejected,before,after].every(nat) &&
+      accepted + rejected > 0 && accepted + rejected <= row.quantity - acceptedTotal &&
+      (!rejected || common.note.trim()) && after - before === accepted)
+    references.add(reference)
+    deliveries.add(deliveryKey(deliveryNo))
+    acceptedTotal += accepted
+    rejectedTotal += rejected
+    return { ...common, reference,deliveryNo,accepted,rejected,before,after }
+  })
+  check(acceptedTotal === received && rejectedTotal === rejected)
+  const updates = f.updates.map((e,i) => {
+    const common = event(e,f.updates[i-1])
+    check(calendarDate(e.expectedDate) && (remaining || common.at <= receipts.at(-1).at))
+    return { ...common, expectedDate:e.expectedDate }
+  })
+  if (updates.length) check(updates.at(-1).expectedDate === expectedDate)
+  return { supplier,expectedDate,version,received,remaining,rejected,status,receipts,updates,
+    canReceive:remaining > 0 && f.canReceive === true,
+    canTrack:remaining > 0 && f.canTrack === true }
+}
+
+function readOrder(row, user, connector, submitted) {
   check(object(row))
   const {runId,requestId,owner,sku,quantity,totalCents,created,scenario,status,stage,reference,history} = row
   check(id(runId) && id(requestId) && memberName(owner) && label(sku,80) && nat(quantity) && quantity > 0 &&
@@ -156,7 +221,20 @@ function readOrder(row, user, connector) {
     (scenario === 'purchase' ? nat(totalCents) : totalCents == null) &&
     (status === 'completed' ? label(reference) : reference == null) &&
     Array.isArray(history) && history.length <= 64)
-  if (owner !== user.name && !reviewer(user)) fail(404, '未找到该申请。')
+  // Editors may handle another applicant's PO only by explicit per-order
+  // authorization. Retaining read access after receipt requires canView.
+  const f = row.fulfillment
+  const assigned = user.role === 'editor' && scenario === 'purchase' && status === 'completed' &&
+    object(f) && (f.canView === true || f.canTrack === true || f.canReceive === true)
+  if (owner !== user.name && !reviewer(user) && !assigned) {
+    if (!submitted) fail(404,'未找到该申请。')
+    // Closing can clear the last receiver's flags. Only their just-authorized
+    // POST may return its own final receipt. Future GETs still need a grant.
+    const last = Array.isArray(f?.receipts) && f.receipts.at(-1)
+    check(user.role === 'editor' && submitted.runId === runId && submitted.accepted > 0 &&
+      f?.status === 'received' && f.canView == null && last?.user === user.name &&
+      last.requestId === submitted.requestId)
+  }
   const events = history.map((e,i) => {
     check(object(e) && memberName(e.user) && nat(e.at) && e.at >= (i ? history[i-1].at : created*1000) &&
       ['approve','reject','withdraw','reconcile','assign'].includes(e.action) &&
@@ -166,13 +244,25 @@ function readOrder(row, user, connector) {
   })
   const pending = status === 'pending_approval'
   const approved = validateProgress(row, events)
+  const fulfillment = readFulfillment(row, events.findLast(e => e.action === 'approve')?.at)
   return { runId,requestId,owner,sku,quantity,scenario,created,status,reference,history:events,
+    fulfillment,
     source:'enterprise',connector:connector.info.name,stage:pending ? stage : undefined,
     totalCents:scenario === 'purchase' ? totalCents : undefined,
     message:label(row.message,1000) ? row.message : 'ERP · ' + sku,
     canReview:pending && row.canReview === true && reviewer(user) && owner !== user.name && !approved.has(user.name),
     canWithdraw:pending && row.canWithdraw === true && owner === user.name,
   }
+}
+
+function sameOrder(order, result) {
+  check(['runId','requestId','owner','sku','quantity','scenario','totalCents','created']
+    .every(k => result[k] === order[k]))
+}
+
+function checkHistory(previous, current, added = 0) {
+  check(current.length === previous.length + added &&
+    previous.every((event,i) => Object.keys(event).every(k => event[k] === current[i][k])))
 }
 
 async function approval(connector, user, data) {
@@ -193,14 +283,74 @@ async function approval(connector, user, data) {
   check(response.owner === order.owner)
   const result = readOrder(response, user, connector)
   // A 2xx echo or another reviewer's concurrent decision is not this request's receipt.
-  check(['runId','requestId','sku','quantity','scenario','totalCents','created'].every(k => result[k] === order[k]))
-  check(result.history.length === order.history.length + 1 &&
-    order.history.every((e,i) => Object.keys(e).every(k => e[k] === result.history[i][k])))
+  sameOrder(order,result)
+  checkHistory(order.history,result.history,1)
+  if (result.fulfillment) check(result.fulfillment.version === 1)
   const event = result.history.at(-1)
   check(event.user === user.name && event.action === decision && event.role === stage)
   if (decision !== 'approve') check(result.status === decisionStatus[decision])
   else if (stage === 'buyer') check(result.status === 'pending_approval' && result.stage === 'finance')
   else check(['running','completed'].includes(result.status))
+  return result
+}
+
+// The original request and approval history stay immutable after the PO is
+// issued. A follow-up or a delivery must append exactly its own signed-in actor's event.
+async function fulfill(connector, user, action, data) {
+  authorize(connector,user)
+  const payload = normalizeOperation(action,data)
+  const {runId,version,requestId,expectedDate,deliveryNo,accepted,rejected,note} = payload
+  if (!id(runId)) fail(400,'请核对原单编号。')
+  const path = '/orders/' + runId
+  const order = readOrder(await request(connector,user,path),user,connector)
+  check(order.runId === runId)
+  const po = order.fulfillment
+  if (!po) fail(409,'当前单据没有可办理的采购进度，请在 ERP 核对原单。')
+
+  const receiving = action === 'receive'
+  const ledger = receiving ? po.receipts : po.updates
+  const other = receiving ? po.updates : po.receipts
+  const matches = e => e.requestId === requestId && e.user === user.name && e.note === note &&
+    (receiving ? e.deliveryNo === deliveryNo && e.accepted === accepted && e.rejected === rejected
+      : e.expectedDate === expectedDate)
+  const index = ledger.findIndex(e => e.requestId === requestId)
+  if (index !== -1) {
+    // A lost reply can be recovered from the original order, even after later
+    // splits or closure. Events in different ledgers can share a millisecond.
+    const event = ledger[index]
+    const first = 1 + index + other.filter(e => e.at < event.at).length
+    const last = 1 + index + other.filter(e => e.at <= event.at).length
+    if (!matches(event) || version < first || version > last)
+      fail(409,'请求号与原操作不符，请核对原单记录。')
+    return order
+  }
+  if (requestId === order.requestId || other.some(e => e.requestId === requestId))
+    fail(409,'请求号已用于其他操作，请核对原单记录。')
+  if (!po.remaining || version !== po.version)
+    fail(409,'采购进度已更新，请刷新并核对剩余数量和交期。')
+  if (receiving ? !po.canReceive : !po.canTrack)
+    fail(403,receiving ? '当前成员没有该单的收货权限。' : '当前成员没有该单的跟进权限。')
+  if (receiving) {
+    if (accepted + rejected > po.remaining)
+      fail(409,'合格和拒收合计不能超过待收数量 ' + po.remaining + ' 件。')
+    if (po.receipts.some(e => deliveryKey(e.deliveryNo) === deliveryKey(deliveryNo)))
+      fail(409,'这张送货单已登记，请核对原收货记录。')
+  } else if (expectedDate === po.expectedDate && !note)
+    fail(400,'预计到货日期未变化，请填写跟进情况。')
+
+  const response = await request(connector,user,path + '/' + action,payload,requestId)
+  check(response.owner === order.owner)
+  const result = readOrder(response,user,connector,payload)
+  sameOrder(order,result)
+  check(result.status === order.status && result.reference === order.reference)
+  checkHistory(order.history,result.history)
+  const next = result.fulfillment
+  check(next && next.version === po.version + 1 && next.supplier === po.supplier &&
+    next.expectedDate === (receiving ? po.expectedDate : expectedDate))
+  checkHistory(po.receipts,next.receipts,receiving ? 1 : 0)
+  checkHistory(po.updates,next.updates,receiving ? 0 : 1)
+  const event = (receiving ? next.receipts : next.updates).at(-1)
+  check(matches(event) && event.at >= (other.at(-1)?.at ?? 0))
   return result
 }
 
@@ -269,6 +419,7 @@ export function createConnectors(config) {
       return order
     }
     if (action === 'decision') return approval(erp,user,data)
+    if (action === 'track' || action === 'receive') return fulfill(erp,user,action,data)
     fail(404, '不支持该连接器操作。')
   }
   return {
