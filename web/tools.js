@@ -254,6 +254,104 @@ async function useTool(t, agent) {
   );
 }
 
+// Only summarize a fully local order exercise. A removed binding, mixed graph,
+// or explicit notification must keep the ordinary result and request preview.
+function practiceOrder(run) {
+  const graph = run.flow?.graph;
+  if (!graph || run.approval?.notify) return false;
+  const base = "https://practice.forgemind.invalid/";
+  let startsWithOrder = false;
+  for (const node of graph.nodes) {
+    if (node.notify) return false;
+    if (["approval", "map", "template", "branch", "json"].includes(node.kind))
+      continue;
+    if (node.kind !== "tool") return false;
+    const tool = registeredTool(node.tool_id);
+    if (!tool || tool.method !== node.method || tool.mcp_tool) return false;
+    const order = tool.url === base + "orders" && node.method === "GET";
+    if (node.id === graph.start) startsWithOrder = order;
+    if (
+      !order &&
+      !(tool.url === base + "inventory" && node.method === "GET") &&
+      !(tool.url === base + "tickets" && node.method === "POST")
+    ) return false;
+  }
+  const a = run.approval;
+  if (!a) return startsWithOrder;
+  return (
+    startsWithOrder &&
+    a.tool?.url === base + "tickets" &&
+    a.tool.method === "POST" &&
+    graph.nodes.some((n) => n.id === a.next && n.tool_id === a.tool.id)
+  );
+}
+
+function practiceReceipt(r, inReview = false) {
+  if (!practiceOrder(r)) return "";
+  const waiting = r.status === "waiting";
+  const rejected = r.status === "rejected";
+  const output = r.structured_output;
+  const fields = [[ui("订单号", "Order"), r.question]];
+  let title, hint, raw;
+  if (waiting || rejected) {
+    if (!r.approval) return "";
+    // Use the saved variable map, never the current inventory or a guessed threshold.
+    const nodes = r.flow.graph.nodes;
+    const inventory = nodes.find((node) =>
+      node.kind === "tool" &&
+      registeredTool(node.tool_id)?.url === "https://practice.forgemind.invalid/inventory",
+    );
+    const map = nodes.find((n) => n.id === inventory?.next && n.kind === "map");
+    const value = (path) => r.approval.vars?.[map?.fields.find((f) => f.pointer === path)?.name];
+    const sku = value("/sku");
+    const available = value("/available");
+    if (typeof sku === "string") fields.push([ui("商品编号", "SKU"), sku]);
+    if (Number.isInteger(available)) fields.push([ui("可用库存", "Available"), available]);
+    title = rejected
+      ? ui("申请已拒绝，未创建模拟工单", "Request rejected. No simulated ticket was created.")
+      : ui("创建模拟工单前需要审批", "Approval needed for a simulated ticket");
+    hint = rejected
+      ? ui("可在审批详情查看备注。", "Check the review details for notes.")
+      : state.me.role === "editor"
+        ? ui("等待管理员或审批员处理。", "Waiting for an admin or reviewer.")
+        : ui("通过后仅在本地生成工单编号。", "Approval creates a ticket ID locally.");
+  } else if (
+    r.status === "succeeded" && output?.found === true &&
+    output.input === r.question && typeof output.sku === "string"
+  ) {
+    const stocked = Number.isInteger(output.available);
+    const ticket = r.approval?.decision === true && output.id === "DEMO-" + r.id;
+    if (r.approval && !ticket) return "";
+    fields.push([ui("商品编号", "SKU"), output.sku]);
+    if (stocked) fields.push([ui("可用库存", "Available"), output.available]);
+    if (ticket) fields.push([ui("模拟工单", "Simulated ticket"), output.id]);
+    title = ticket
+      ? ui("已创建模拟工单", "Simulated ticket created")
+      : stocked
+        ? ui("已查到库存", "Stock checked")
+        : ui("已找到订单", "Order found");
+    hint = ticket
+      ? ui("可在审批详情查看提交内容。", "See the submitted request in review details.")
+      : ui("可在运行轨迹查看经过的节点。", "Open the trace to inspect the path taken.");
+    raw = JSON.stringify(output, null, 2);
+  } else if (r.status === "succeeded" && !r.approval && !output &&
+             (r.answer === "没有找到记录，已停止后续操作。输入为 " + r.question ||
+              r.answer === "No record found for " + r.question + ".")) {
+    title = ui("未找到模拟订单", "Practice order not found");
+    hint = ui("换用 FM4096 查看已有订单。", "Try FM4096 to check an existing order.");
+    raw = r.answer;
+  } else return "";
+
+  return `<section class="order-receipt" translate="no">
+    <small>${ui("本地练习", "Local practice")}</small>
+    <strong>${title}</strong>
+    <dl>${fields.map(([label, value]) =>
+      `<dt>${label}</dt><dd>${esc(value)}</dd>`).join("")}</dl>
+    ${!inReview || (waiting && state.me.role !== "editor") ? `<p>${hint}</p>` : ""}
+    ${raw ? `<details><summary>${I("chevron-right", "chev")}${output ? ui("原始 JSON", "Raw JSON") : ui("原始结果", "Raw result")}</summary><pre>${esc(raw)}</pre></details>` : ""}
+  </section>`;
+}
+
 function reviewSource(run) {
   return (
     (run.source === "api" ? "已发布" : "试运行") +
@@ -296,18 +394,25 @@ async function openReview(id) {
   if (!a) throw Error("本次运行没有审批请求。");
   updateReviewedRun(r);
   const waiting = r.status === "waiting";
+  const canDecide = waiting && state.me.role !== "editor";
+  const receipt = practiceReceipt(r, true);
+  const edge = `${esc(a.node_id)} → ${esc(a.next)}`;
   const status = reviewLabels[r.status];
   const notice = fmApprovalNotice(a, id);
   const details = `<div class="review-detail"><div class="spread"><b translate="no">${esc(r.flow.name)} · v${r.version}</b>${tag(status, r.status === "succeeded")}</div>
-  <p class="sm">${reviewSource(r)} · 运行 #${id} · ${esc(a.node_id)} → ${esc(a.next)}</p>
+  <p class="sm">${reviewSource(r)} · 运行 #${id}${receipt ? "" : " · " + edge}</p>
+  ${waiting && !canDecide ? `<p class="review-readonly">${ui("你是编辑，只能查看进度。管理员或审批员处理后，可回到运行记录查看结果。", "Editors can view progress only. Check the run history after an admin or reviewer acts.")}</p>` : ""}
+  ${receipt}
   <h3>审批说明</h3><p class="story" translate="no">${esc(a.prompt)}</p>
-  <h3>原始问题</h3><p class="story" translate="no">${esc(r.question)}</p>
+  ${receipt ? "" : `<h3>原始问题</h3><p class="story" translate="no">${esc(r.question)}</p>`}
+  ${receipt ? `<details><summary>${I("chevron-right", "chev")}${ui("核对模拟请求与工具", "Inspect simulated request and tool")}</summary><small>${edge}</small>` : ""}
   ${a.tool ? `<h3>目标工具 · <span translate="no">${esc(a.tool.name)}</span></h3>${toolInfo(a.tool, true)}` : ""}
   ${a.preview ? `<h3>请求预览</h3><pre id="requestPreview">${esc(a.preview)}</pre>` : ""}
+  ${receipt ? "</details>" : ""}
   ${notice ? `<h3>${esc(notice.title)}</h3><p class="${notice.warning ? "error" : "story"}">${esc(notice.label)}</p>${notice.text ? `<pre id="approvalMessage" translate="no">${esc(notice.text)}</pre>` : ""}` : ""}
   ${!a.preview ? `<h3>当前文本</h3><pre>${esc(a.text)}</pre>` : ""}
   ${
-    waiting
+    canDecide
       ? field(
           "审批备注（可选）",
           '<textarea id="approvalNote" rows="2" maxlength="2000"></textarea>',
@@ -319,23 +424,24 @@ async function openReview(id) {
               "仅随本次审批请求提交。",
             )
           : "")
-      : `<h3>${a.decision == null ? "审批状态" : a.decision ? "已通过" : "已拒绝"}${a.decided_at ? " · " + date(a.decided_at) : ""}</h3>
+      : waiting ? "" : `<h3>${a.decision == null ? "审批状态" : a.decision ? "已通过" : "已拒绝"}${a.decided_at ? " · " + date(a.decided_at) : ""}</h3>
     ${a.note ? `<p class="story" translate="no">${esc(a.note)}</p>` : '<p class="story">无备注</p>'}
     ${r.status === "processing" ? '<p class="error">正在执行。若服务曾中断，请先核对外部系统的实际结果，系统不会自动重试。</p>' : ""}
     ${r.error ? `<p class="error">${esc(r.error)}</p>` : ""}
-    ${r.answer ? `<h3>运行结果</h3><pre>${esc(r.answer)}</pre>` : ""}`
+    ${r.answer && !receipt ? `<h3>运行结果</h3><pre>${esc(r.answer)}</pre>` : ""}`
   }
   </div>`;
   showDialog(
-    waiting ? "审核请求" : "审批详情",
+    canDecide ? "审核请求" : waiting ? ui("审批进度", "Approval progress") : "审批详情",
     details,
-    waiting
+    canDecide
       ? btn("拒绝", "x", "reject:" + id, "border error") +
           btn("通过并执行", "check", "approve:" + id, "primary")
       : btn("关闭", "", "close", "border"),
   );
 }
 async function decide(id, approve) {
+  if (state.me.role === "editor") throw Error("当前角色没有此权限");
   const body = { approve, note: $("approvalNote").value.trim() };
   if (state.approver_protected) {
     body.credential = $("approvalCredential").value;

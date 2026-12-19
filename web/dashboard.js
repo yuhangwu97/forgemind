@@ -189,7 +189,8 @@ const dashboard = (() => {
         <small>${ui("按工作流版本和最后一步分组，点击查看最近一次失败", "Grouped by workflow version and last step. Open the latest failure.")}</small>
         ${groups.join("") || none}
       </section>
-      <section><h3>${ui("最近失败", "Recent failures")}</h3>
+      <section><div class="dash-heading"><h3>${ui("最近失败", "Recent failures")}</h3>
+        ${runs.length ? btn(ui("查看全部失败", "View all failures"), "arrow-up-right", "dashboard:failures", "blue") : ""}</div>
         <small>${ui("点击记录查看错误和运行轨迹", "Select a run to inspect its error and trace.")}</small>
         ${runs.join("") || none}
       </section></div>`;
@@ -200,7 +201,32 @@ const dashboard = (() => {
       state.me.role === "editor"
         ? ui("我的运行", "My runs")
         : ui("工作区运行", "Workspace runs");
-    const noRuns = `<section class="dash-empty">${I("activity")}${ui("所选时段没有运行记录。试运行工作流后再查看。", "No runs in this period. Try running a workflow.")}${btn(ui("打开工作流", "Open workflow"), "workflow", "nav:1", "border")}</section>`;
+    const selected = state.flows.find((w) => w.id === data.workflow);
+    const noRuns = `<section class="dash-empty">${I("activity")}
+      ${ui("所选时段没有运行记录。", "No runs in this period.")}
+      ${
+        selected
+          ? btn(
+              ui("打开所选工作流", "Open selected workflow"),
+              "workflow",
+              "pick:" + selected.id,
+              "border",
+            )
+          : data.workflow
+            ? btn(
+                ui("查看全部工作流", "Show all workflows"),
+                "filter",
+                "dashboard:workflow:",
+                "border",
+              )
+            : btn(
+                ui("选择工作流", "Choose a workflow"),
+                "workflow",
+                "switch",
+                "border",
+              )
+      }
+      </section>`;
     return `<div id="dash" class="page" translate="no">
       <header><div><h2>${ui("运行概览", "Run overview")}</h2><p class="desc">${scope} · ${period} · UTC+8</p></div>${filters()}</header>
       ${metrics()}
@@ -251,6 +277,17 @@ const dashboard = (() => {
     const filters = q("#dash .dash-filters");
     filters.inert = true;
     try {
+      if (field === "failures") {
+        const name = $("dash-workflow").selectedOptions[0].textContent;
+        await navigate(5, {
+          status: "failed",
+          workflow: data.workflow,
+          start: data.start,
+          end: data.now,
+          label: `${name} · ${day(0)} – ${stamp(data.now)} UTC+8`,
+        });
+        return true;
+      }
       if (field === "days") await load(Number(value));
       else await load(data.days, Number(value) || null);
       last = null;

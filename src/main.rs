@@ -708,6 +708,7 @@ fn ui_assets() -> Router<App> {
         "dashboard.js",
         "versions.js",
         "diagnostics.js",
+        "start.js",
         "workspace.js"
     );
     assets!(
@@ -721,6 +722,7 @@ fn ui_assets() -> Router<App> {
         "dashboard.css",
         "versions.css",
         "diagnostics.css",
+        "start.css",
         "workspace.css"
     );
     routes

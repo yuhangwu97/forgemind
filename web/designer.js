@@ -540,5 +540,15 @@ const designerAction = (() => {
     if (action === "design-save") await save();
     return true;
   }
-  return Object.assign(handle, { close, hasUnsavedChanges });
+  return Object.assign(handle, {
+    close,
+    hasUnsavedChanges,
+    practicePlan: (ids) =>
+      api("/designer/preview", "POST", {
+        requirement: examples().practice,
+        mode: "local",
+        language: fmLang,
+        tool_ids: ids,
+      }),
+  });
 })();

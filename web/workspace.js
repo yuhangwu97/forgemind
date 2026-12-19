@@ -30,7 +30,11 @@ function confirmReload() {
     )
   );
 }
-window.fmLanguageGuard = () => !pending && !busy && confirmReload();
+window.fmLanguageGuard = () => {
+  if (pending || busy || !confirmReload()) return false;
+  if (tab === 11) history.replaceState(null, "", "#start");
+  return true;
+};
 function chatBar() {
   return `<div class="memory-bar">${btn(activeChat ? ui("会话 · ", "Chat · ") + activeChat.count : ui("会话记录", "Chats"), "files", "chats", "", ui("切换会话", "Switch chat"))}${activeChat ? ib("refresh-cw", "resume:" + activeChat.id, ui("刷新会话", "Refresh chat")) : ""}<span class="grow"></span>${btn(ui("新建会话", "New chat"), "plus", "newChat", "blue")}</div>`;
 }
@@ -344,7 +348,8 @@ function practiceIntro() {
             "Uses simulated tools. No model required.",
           )
     }</small>
-    ${btn(ui("预览订单流程", "Preview order flow"), "play", "practicePreview", "border")}
+    ${btn(ui("选择订单试运行", "Try an order"), "play", "nav:11", "border")}
+    ${btn(ui("预览编排", "Preview design"), "", "practicePreview", "blue")}
   </section>`;
 }
 

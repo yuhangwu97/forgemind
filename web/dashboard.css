@@ -212,9 +212,9 @@
   margin-left: 5px;
 }
 .dash-heading button {
-  height: auto;
-  padding: 2px;
-  font-size: 12px;
+  height: 32px;
+  padding: 0 5px;
+  font-size: 13px;
 }
 #dash section > small {
   display: block;

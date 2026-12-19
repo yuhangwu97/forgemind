@@ -4,6 +4,12 @@
 
 Describe a task in a sentence. ForgeMind selects registered tools and builds an editable workflow with field mappings and approval steps. Import OpenAPI and Swagger, connect remote MCP tools, search documents and inspect proposed writes before approval. Rust serves the visual editor and stores workflows, runs and conversations in SQLite. The interface supports English and Simplified Chinese.
 
+## Run a sample order
+
+Open [Quick start](http://127.0.0.1:18788/#start) and select **Run this order**. The default order `FM4096` returns 8 units. Try `FM2048` to see a pause for approval at 2 units. Only approval creates a simulated ticket. Try `FM404` to see the workflow stop before inventory lookup.
+
+The demo runs locally without a model. It saves a draft and a run record, adding missing practice tools for administrators. Later runs reuse an identical unpublished draft when available. Expand the raw result or inspect the workflow on the canvas.
+
 ## Diagnose a failure and compare versions
 
 1. Create a **Normalize customer data** draft from [Templates](http://127.0.0.1:18788/#templates). Send `{"name":"Cedar","account":{"seats":12,"tags":["trial","design"]},"channel":"web"}`. This input deliberately puts `name` at the top level.
@@ -60,7 +66,7 @@ Open [Studio](http://127.0.0.1:18788), choose **English** in the sidebar, then o
 
 ## Design a workflow from a sentence
 
-In a new workspace, choose **Preview order flow** in the test panel. You can also open [AI design](http://127.0.0.1:18788/#designer) and choose **Try order flow** followed by **Generate preview**. This example defaults to **Local rules** and adds any missing simulated tools for administrators. Inspect the field mappings and approval path. **Save draft & edit** creates an unpublished workflow. Pick an order number to fill the input, then send it to run the workflow.
+In a new workspace, choose **Preview design** in the test panel. You can also open [AI design](http://127.0.0.1:18788/#designer) and choose **Try order flow** followed by **Generate preview**. This example defaults to **Local rules** and adds any missing simulated tools for administrators. Inspect the field mappings and approval path. **Save draft & edit** creates an unpublished workflow. Pick an order number to fill the input, then send it to run the workflow.
 
 | Send | Expected result |
 | --- | --- |
@@ -75,7 +81,7 @@ For your own task, select only the real tools you permit. The planner sends the 
 
 Search by name or ID in the workflow switcher. Press `⌘S` or `Ctrl+S` to save changes in the canvas, YAML editor or agent settings. Regenerating a preview retains a custom name and test input. Save before leaving the page as previews live only in the open dialog.
 
-[Run history](http://127.0.0.1:18788/#history) shows 50 runs per page. Filter the current page by status, run ID, workflow name or question excerpt. Select a run to inspect its answer, sources and trace. Existing workspaces build two indexes on first launch, which can take longer for large histories.
+[Run history](http://127.0.0.1:18788/#history) searches all visible runs before pagination, showing 50 results per page. Filter by status and search by ID, workflow name, owner or full question. Use `#12` for an exact run ID. Opening all failures from the dashboard preserves the time window and workflow. Select a run to inspect its answer, sources and trace. Existing workspaces build two indexes on first launch, which can take longer for large histories.
 
 For API clients, `GET /api/runs` still returns up to 200 summaries. Set `limit` to 1–200 and pass the last ID as `before_id` to load older runs. The approval queue and reviewer view always include all open requests and up to 200 closed requests. Use `GET /api/state?scope=index` for just the documents and embedding progress.
 

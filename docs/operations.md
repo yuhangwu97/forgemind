@@ -15,6 +15,8 @@
 
 管理员查看全工作区，编辑只查看自己的记录。删除运行记录会改变统计。删除工作流后若仍有运行记录，可按历史名称筛选。审批员和运行成员沿用已有审批和应用入口。
 
+从「查看全部失败」进入运行记录，时间、工作流和失败状态会一起带入。可在此范围内搜索问题全文，命中长问题时，摘要会显示关键词附近的内容。输入 `#12` 精确定位运行编号，清除筛选可恢复全部可见记录。编辑成员可查看本人的审批进度，审批操作由有权限的成员完成。
+
 ## 从记录回到画布
 
 在试运行结果、运行轨迹或看板打开失败记录，点击「调试助手」。本地规则会检查记录中的最后一步与错误，在版本匹配时可定位画布节点。若草稿已更新且旧快照仍在，可直接对比当前草稿。
@@ -43,6 +45,8 @@
 | 请求 | 参数及返回 |
 | --- | --- |
 | `GET /api/dashboard?days=7&workflow=3` | `days` 支持 7、30，默认 7。省略 `workflow` 汇总可见运行 |
+| `GET /api/runs?workflow=3&status=failed&limit=50` | 限于当前身份可见的运行。可选 `start`、`end` 为包含边界的 Unix 秒，`status` 支持 `waiting`、`processing`、`rejected`、`succeeded`、`failed`。先按条件筛选，再按编号倒序返回。用上一页末条的编号作为 `before_id` 继续查询，`limit` 为 1 至 200，默认 200 |
+| `GET /api/runs?q=%2312` | 查询运行 `#12`。普通 `q` 在编号、工作流名称、发起人和问题全文中按字面匹配，最多 4000 个字符。摘要最多返回 128 个字符。审批队列（`approvals=true` 或审批员身份）单独返回所有未办结申请与最近 200 条已办结申请，不受列表筛选和分页影响 |
 | `POST /api/runs/{rid}/diagnose` | `{"mode":"local","language":"zh"}`。AI 模式传 `mode: "ai"` 和 `/api/state` 返回的 `provider` 对象作为 `expected_provider` |
 | `POST /api/runs/{rid}/diagnose/confirm` | `confirm: true`、运行对应的 `version` 和预览的 `fix.proposal`。预览有效期 30 分钟，服务重启后需重新获取 |
 | `GET /api/flows/{id}/versions` | 当前版本、发布版本、可见待审数量及历史摘要 |

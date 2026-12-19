@@ -159,6 +159,17 @@ html[lang="en"] .page .desc {
 .practice-intro button {
   font-size: 13px;
 }
+.practice-next {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.practice-next button {
+  padding: 0 7px;
+  font-size: 13px;
+}
 .practice-inputs {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

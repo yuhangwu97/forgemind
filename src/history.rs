@@ -34,16 +34,41 @@ pub struct HistoryFilter {
     approvals: bool,
     before_id: Option<i64>,
     limit: Option<i64>,
+    q: Option<String>,
+    status: Option<String>,
+    workflow: Option<i64>,
+    start: Option<i64>,
+    end: Option<i64>,
 }
 
 const SELECT: &str = "SELECT id,created,workflow,version,source,json_extract(data,'$.flow.name'),
-       substr(json_extract(data,'$.question'),1,128),json_extract(data,'$.ms'),
+       json_extract(data,'$.question'),json_extract(data,'$.ms'),
        json_extract(data,'$.tokens'),json_extract(data,'$.error') IS NOT NULL,
-       coalesce(json_extract(data,'$.status'),
-         CASE WHEN json_extract(data,'$.error') IS NULL THEN 'succeeded' ELSE 'failed' END),
+       coalesce(nullif(json_extract(data,'$.status'),''),
+         CASE WHEN json_extract(data,'$.error') IS NULL THEN 'succeeded' ELSE 'failed' END) AS run_status,
        owner,reviewer FROM runs";
 
-fn summary(row: &Row<'_>) -> rusqlite::Result<Value> {
+// Keep the excerpt small, but don't hide a match beyond the first line.
+fn excerpt(question: &str, term: &str) -> String {
+    let offset = if term.is_empty() {
+        0
+    } else {
+        question.to_ascii_lowercase().find(term).unwrap_or(0)
+    };
+    let start = question[..offset]
+        .char_indices()
+        .rev()
+        .nth(6)
+        .map_or(0, |(i, _)| i);
+    let mut text = String::new();
+    if start > 0 {
+        text.push('…');
+    }
+    text.extend(question[start..].chars().take(128 - usize::from(start > 0)));
+    text
+}
+
+fn summary(row: &Row<'_>, term: &str) -> rusqlite::Result<Value> {
     Ok(json!({
         "id": row.get::<_, i64>(0)?,
         "created": row.get::<_, i64>(1)?,
@@ -51,7 +76,7 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<Value> {
         "version": row.get::<_, i64>(3)?,
         "source": row.get::<_, String>(4)?,
         "name": row.get::<_, String>(5)?,
-        "question": row.get::<_, String>(6)?,
+        "question": excerpt(row.get_ref(6)?.as_str()?, term),
         "ms": row.get::<_, i64>(7)?,
         "tokens": row.get::<_, Option<u64>>(8)?,
         "failed": row.get::<_, bool>(9)?,
@@ -69,7 +94,7 @@ fn queue(db: &Connection, owner: Option<&str>) -> Result<Vec<Value>> {
         "{SELECT} WHERE {scope} ORDER BY {PRIORITY},id DESC
          LIMIT 200 + (SELECT count(*) FROM runs WHERE {scope} AND ({PRIORITY}) < 2)"
     ))?;
-    let rows = statement.query_map([owner], summary)?;
+    let rows = statement.query_map([owner], |row| summary(row, ""))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -83,15 +108,62 @@ fn page(db: &Connection, owner: Option<&str>, filter: HistoryFilter) -> Result<V
         }
         None => i64::MAX,
     };
-    // Keep both the primary key range and the editor's owner index usable.
-    let scope = if owner.is_some() { "AND owner=?3" } else { "" };
-    let mut statement = db.prepare(&format!(
-        "{SELECT} WHERE id<=?1 {scope} ORDER BY id DESC LIMIT ?2"
-    ))?;
-    let rows = match owner {
-        Some(name) => statement.query_map(params![latest, limit, name], summary)?,
-        None => statement.query_map(params![latest, limit], summary)?,
+    let status = filter.status.as_deref().filter(|s| !s.is_empty());
+    ensure!(
+        matches!(
+            status,
+            None | Some("waiting" | "processing" | "rejected" | "succeeded" | "failed")
+        ),
+        "运行状态无效 / Invalid run status"
+    );
+    ensure!(
+        filter.workflow.is_none_or(|id| id > 0),
+        "workflow 应为正整数"
+    );
+    if let (Some(start), Some(end)) = (filter.start, filter.end) {
+        ensure!(start <= end, "起始时间晚于结束时间 / Invalid time range");
+    }
+    let term = filter.q.as_deref().unwrap_or_default().to_ascii_lowercase();
+    ensure!(
+        term.chars().count() <= 4000,
+        "搜索内容最多 4000 字 / Search is limited to 4000 characters"
+    );
+    // Preserve the editor's indexed owner lookup. instr() matches literal
+    // spaces, % and _ in the full question, while the response stays compact.
+    let scope = if owner.is_some() {
+        "owner=?3"
+    } else {
+        "?3 IS NULL"
     };
+    let exact_id = term.strip_prefix('#').and_then(|id| id.parse::<i64>().ok());
+    let search = if exact_id.is_some() {
+        "id=?8"
+    } else {
+        "(?8='' OR instr('#'||id,?8)>0 OR instr(lower(owner),?8)>0
+              OR instr(lower(json_extract(data,'$.flow.name')),?8)>0
+              OR instr(lower(json_extract(data,'$.question')),?8)>0)"
+    };
+    let mut statement = db.prepare(&format!(
+        "{SELECT} WHERE id<=?1 AND {scope}
+         AND (?4 IS NULL OR workflow=?4)
+         AND (?5 IS NULL OR created>=?5) AND (?6 IS NULL OR created<=?6)
+         AND (?7 IS NULL OR run_status=?7)
+         AND {search}
+         ORDER BY id DESC LIMIT ?2"
+    ))?;
+    let rows = statement.query_map(
+        params![
+            latest,
+            limit,
+            owner,
+            filter.workflow,
+            filter.start,
+            filter.end,
+            status,
+            exact_id.map_or_else(|| term.clone(), |id| id.to_string())
+        ],
+        |row| summary(row, &term),
+    )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 

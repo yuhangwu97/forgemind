@@ -299,6 +299,7 @@ const navs = [
   ["自动化", "timer"],
   ["团队成员", "layers"],
   ["运行看板", "layout-dashboard"],
+  [ui("快速开始", "Quick start"), "play"],
 ];
 const nodes = {
   agent: ["多工具 Agent", "bot", "#7555d6", "wrench"],
@@ -440,8 +441,8 @@ function nav() {
   $("nav").innerHTML =
     `<div class="brand">${logo}ForgeMind</div><button class="space flex border" data-do="switch">${I("layers", "blue")}<span class="trunc">${esc(f.name)}</span>${I("chevrons-up-down")}</button>
  ${(state.me.role === "editor"
-   ? [0, 1, 2, 6, 3, 10, 5]
-   : [0, 1, 2, 6, 3, 8, 4, 7, 10, 5, ...(state.me.team ? [9] : [])]
+   ? [11, 0, 1, 2, 6, 3, 10, 5]
+   : [11, 0, 1, 2, 6, 3, 8, 4, 7, 10, 5, ...(state.me.team ? [9] : [])]
  )
    .map((k) => {
      const [v, i] = navs[k];
@@ -455,7 +456,7 @@ function head() {
   $("top").innerHTML =
     `<button class="ib" id="menu" data-do="menu" aria-label="导航">${I("menu")}</button>
  ${tab < 2 ? `<span class="crumb">${navs[tab][0]}${I("chevron-right")}</span><button class="flowbtn" data-do="switch"><span class="trunc">${esc(f.name)}</span>${I("chevrons-up-down")}</button>${tag("v" + entry.version + (entry.version === entry.published ? " · 已发布" : " · 草稿"), entry.version === entry.published)}` : `<h1>${navs[tab][0]}</h1>`}
- <div class="actions">${tab < 2 ? `<span class="sm flex" id="saved">${dirty ? "未保存" : ""}</span>${btn(ui("版本", "Versions"), "layers", "versions", "border", ui("版本管理", "Version history"))}${btn(busy ? "运行中" : "试运行", "play", "run", "border")}${btn("发布", "upload", "publish", "primary")}` : tab === 2 ? btn("检索测试", "search", "search", "border") + btn("导入文档", "plus", "import", "primary") : btn("刷新", "refresh-cw", "refresh", "border")}</div>`;
+ <div class="actions">${tab < 2 ? `<span class="sm flex" id="saved">${dirty ? "未保存" : ""}</span>${btn(ui("版本", "Versions"), "layers", "versions", "border", ui("版本管理", "Version history"))}${btn(busy ? "运行中" : "试运行", "play", "run", "primary")}${btn("发布", "upload", "publish", "border")}` : tab === 11 ? btn(ui("进入画布", "Open canvas"), "workflow", "nav:1", "border") : tab === 2 ? btn("检索测试", "search", "search", "border") + btn("导入文档", "plus", "import", "primary") : btn("刷新", "refresh-cw", "refresh", "border")}</div>`;
 }
 function wires() {
   if (f.graph) return GraphCanvas.wires(f, pos, last);
@@ -838,6 +839,13 @@ function answer() {
     : r.flow.graph
       ? "本地工作流"
       : "原文检索";
+  const receipt = practiceReceipt(r);
+  const review =
+    r.status !== "waiting"
+      ? "审批详情"
+      : state.me.role === "editor"
+        ? ui("查看审批进度", "View review status")
+        : "审核请求";
   const content = r.structured_output
     ? `<pre>${esc(JSON.stringify(r.structured_output, null, 2))}</pre>`
     : esc(r.answer).replace(/\[(\d+)\]/g, (m, i) =>
@@ -846,19 +854,21 @@ function answer() {
           : m,
       );
   return `<div class="question">${esc(r.question)}</div><div class="identity">${glyph("bot", "#8656eb")}<b class="trunc" translate="no">${esc(r.flow.name)}</b>${tag("v" + r.version)}</div><small>${esc(engine || "本地工作流")} · #${r.id}</small>
- ${r.approval ? `<div class="review-link">${runTag(r)}${btn(r.status === "waiting" ? "审核请求" : "审批详情", "circle-check", "review:" + r.id, r.status === "waiting" ? "primary" : "border")}</div>` : ""}
- ${r.error ? `<p class="error" style="margin-top:15px">${esc(r.error)}</p><div class="diagnostic-links">${diagnostics.button(r)}${help}</div>` : `<div class="answer" id="answerText">${r.status === "waiting" ? "已暂停，等待人工审批。" : r.status === "processing" ? "正在执行，请勿重复提交。" : content}</div>`}
+ ${r.approval ? `<div class="review-link">${runTag(r)}${btn(review, "circle-check", "review:" + r.id, r.status === "waiting" ? "primary" : "border")}</div>` : ""}
+ ${r.error ? `<p class="error" style="margin-top:15px">${esc(r.error)}</p><div class="diagnostic-links">${diagnostics.button(r)}${help}</div>` : receipt || `<div class="answer" id="answerText">${r.status === "waiting" ? "已暂停，等待人工审批。" : r.status === "processing" ? "正在执行，请勿重复提交。" : content}</div>`}
  ${r.hits.length ? `<div class="sources"><small>检索来源 · ${r.hits.length}</small>${r.hits.map((h, i) => `<button class="doc" data-do="src:${i}">${I("file-text", "blue")}<span class="trunc">[${i + 1}] ${esc(h.name)} · 第 ${h.chunk} 段</span>${I("arrow-up-right")}</button>`).join("")}</div>` : ""}
+ ${receipt && !inspectingRun() ? `<div class="practice-next">${btn(ui("查看运行记录", "Run history"), "activity", "nav:5", "blue")}${tab === 1 ? btn(ui("回到画布", "View canvas"), "workflow", "dismiss", "border") : ""}</div>` : ""}
  <div class="stats">${I("timer")}${time(r.ms)}${r.tokens == null ? "" : ` · ${r.tokens} tokens`}<span class="grow"></span>${r.answer ? ib("copy", "copy", "复制结果") : ""}${inspectingRun() || r.approval ? "" : ib("refresh-cw", "rerun", "再次运行")}</div>`;
 }
 function chat() {
   const memory = inspectingRun() ? null : activeChat;
   const blocked = chatBlock(memory);
   const disabled = busy || blocked ? "disabled" : "";
+  const examples = inspectingRun() || disabled ? "" : practiceInputs();
   const send = btn("", "arrow-up", "send", "primary", "发送问题");
   return `${inspectingRun() ? "" : chatBar()}<div class="scroll" id="chatScroll">${memory ? chatHistory(memory) : ""}${busy ? `<div class="question">${esc(buffer)}</div><p role="status" class="flex">${glyph("bot", "#8656eb")}工作流执行中…</p>` : last ? answer() : memory?.messages.length ? "" : emptyChat()}</div>
- ${inspectingRun() || disabled ? "" : practiceInputs()}
- ${inspectingRun() ? "" : `<div class="compose"><textarea rows="2" id="message" placeholder="输入问题…" maxlength="4000" aria-label="试运行问题" ${disabled}>${busy ? "" : esc(buffer)}</textarea><div class="spread"><small>${blocked || (memory ? "会话记忆 · Enter 发送" : "单次问答 · Enter 发送")}</small>${disabled ? send.replace("<button ", "<button disabled ") : send}</div></div>`}`;
+ ${examples}
+ ${inspectingRun() ? "" : `<div class="compose"><textarea rows="2" id="message" placeholder="${examples ? ui("输入订单号或选择上方示例…", "Choose a sample or enter an order ID…") : "输入问题…"}" maxlength="4000" aria-label="试运行问题" ${disabled}>${busy ? "" : esc(buffer)}</textarea><div class="spread"><small>${blocked || (memory ? "会话记忆 · Enter 发送" : "单次问答 · Enter 发送")}</small>${disabled ? send.replace("<button ", "<button disabled ") : send}</div></div>`}`;
 }
 function trace() {
   if (busy || !last)
@@ -1064,6 +1074,7 @@ function services() {
 function pages() {
   nav();
   head();
+  if (tab === 11) return quickStart.render();
   if (tab === 1) return board();
   if (tab === 10) {
     $("surface").innerHTML = dashboard.render();
@@ -1094,7 +1105,7 @@ function pages() {
                 : runHistory.render();
   if (tab === 5) runHistory.bind();
 }
-async function navigate(i) {
+async function navigate(i, historyScope) {
   $("app").classList.remove("show");
   if (state.me.role === "editor" && [4, 7, 8, 9].includes(i))
     throw Error("当前角色没有此权限");
@@ -1105,7 +1116,8 @@ async function navigate(i) {
     approvals = await api("/runs?approvals=true");
     state.waiting = approvals.filter((r) => r.status === "waiting").length;
   }
-  if (i === 5) await runHistory.load(tab === 5 ? "refresh" : "first");
+  if (i === 5)
+    await runHistory.load(tab === 5 ? "refresh" : "first", historyScope);
   if (i === 10) await dashboard.load();
   if (inspectingRun() || inspectingRun(i)) last = null;
   if (i < 2 && activeChat) {
@@ -1116,6 +1128,7 @@ async function navigate(i) {
       notify(error.message);
     }
   }
+  if (tab === 11 && i !== 11) quickStart.dismiss();
   tab = i;
   dirty = false;
   pages();
@@ -1335,7 +1348,7 @@ function guideOptions() {
  <h3>4　运行与核对</h3><p class="empty">发送问题，核对回答、引用和轨迹。默认单次运行。选择「新建会话」可让模型参考之前成功的问答。</p>
  <h3>5　接入业务 API</h3><p class="empty">在「业务工具」导入 OpenAPI、连接 MCP 或手动注册接口。在画布中插入「多工具 Agent」「变量映射」或「结构化输出」。写入前请在「人工审批」核对请求，试运行也可能操作外部系统。</p>
  <h3>6　自动运行</h3><p class="empty">发布工作流后，在「自动化」绑定发布版本，选择 Webhook、按间隔或每日定时，可选群机器人通知。重新发布后请创建新的触发器。</p>
- <h3>${ui("7　排查失败与恢复版本","7　Diagnose failures and restore versions")}</h3><p class="empty">${ui("在「运行看板」点开失败记录，选择「调试助手」查看失败节点与修复建议。通过工作流顶部的「版本」对比、复制或恢复草稿。修复和恢复都不会自动发布。","Open a failure in Dashboard and choose Debug assistant. Use Versions in the workflow toolbar to compare, copy or restore drafts. Fixes and restores never auto-publish.")}</p>
+ <h3>${ui("7　排查失败与恢复版本", "7　Diagnose failures and restore versions")}</h3><p class="empty">${ui("在「运行看板」点开失败记录，选择「调试助手」查看失败节点与修复建议。通过工作流顶部的「版本」对比、复制或恢复草稿。修复和恢复都不会自动发布。", "Open a failure in Dashboard and choose Debug assistant. Use Versions in the workflow toolbar to compare, copy or restore drafts. Fixes and restores never auto-publish.")}</p>
  <small>记录会保存问题、回答、命中的原文片段与流程快照。删除资料后，已有快照仍保留，需在运行记录中单独删除。</small>`,
     btn("打开知识库", "book-open", "nav:2", "primary"),
   );
@@ -1404,6 +1417,7 @@ async function action(a) {
     showSide("");
   }
   if (await diagnostics.action(a)) return;
+  if (await quickStart.action(a)) return;
   if (await workflowVersions.action(a)) return;
   if (await dashboard.action(a)) return;
   if (await workflowEdits.action(a)) return;
@@ -2032,6 +2046,7 @@ async function updateQueue() {
 }
 function openTemplatesLink() {
   const target = {
+    "#start": "nav:11",
     "#edit": "edit-flow",
     "#designer": "designer",
     "#templates": "templates",
@@ -2056,7 +2071,7 @@ function openTemplatesLink() {
   return dispatch(target);
 }
 refresh()
-  .then(() => navigate(1))
+  .then(() => navigate(quickStart.firstVisit() ? 11 : 1))
   .then(() => {
     window.addEventListener("hashchange", openTemplatesLink);
     window.addEventListener("focus", updateQueue);

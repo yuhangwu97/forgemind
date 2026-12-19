@@ -433,5 +433,6 @@ async function createTemplate() {
   mode = "graph";
   await refresh(saved.id);
   await navigate(1);
+  if (innerWidth <= 880 && buffer) showSide("chat");
   notify("已创建草稿，点击节点编辑流程");
 }
