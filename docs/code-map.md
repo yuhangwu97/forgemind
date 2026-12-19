@@ -1,0 +1,26 @@
+# ForgeMind 前后端代码导览
+
+工作台使用普通 JavaScript 脚本和同源 HTTP 接口。Rust 编译时把页面、脚本、样式和内置示例嵌入可执行文件，业务数据保存在工作区的 `studio.sqlite3`。修改 `web/` 后需要重新编译。官网使用 `docs/index.html`，与工作台分开。
+
+## 从用户操作定位代码
+
+| 操作 | 浏览器入口 | 接口与服务端处理 |
+| --- | --- | --- |
+| 打开工作台、切换工作流 | [app.js](../web/app.js) 的 `refresh`、[navigation.js](../web/navigation.js) 的 `navigate` | `GET /api/state` → [workspace.rs](../src/workspace.rs)，`GET /api/tools` → [tools.rs](../src/tools.rs) |
+| 快速开始、预览订单 | [start.js](../web/start.js)、[practice.js](../web/practice.js)、[designer.js](../web/designer.js) | `POST /api/designer/practice` → [practice.rs](../src/practice.rs)，`POST /api/designer/preview` → [designer.rs](../src/designer.rs) |
+| 模板、画布、YAML | [workflow.js](../web/workflow.js)、[graph.js](../web/graph.js)、`app.js` 的 `saveFlow` | `/api/templates`、`/api/flows`、`/api/flows/{id}` → [workflows.rs](../src/workflows.rs) 和 [drafts.rs](../src/drafts.rs) |
+| 对话修改、确认修复 | [editing.js](../web/editing.js)、[diagnostics.js](../web/diagnostics.js) | `/api/flows/{id}/edits/…` → [editing.rs](../src/editing.rs)，`/api/runs/{id}/diagnose` 及其确认接口 → [diagnostics.rs](../src/diagnostics.rs) |
+| 恢复或复制历史版本 | [versions.js](../web/versions.js) | `/api/flows/{id}/versions` → [versions.rs](../src/versions.rs)，读取服务端快照并写入草稿 |
+| 试运行、发布、使用应用 | [trial.js](../web/trial.js)、[published.js](../web/published.js) | `PUT /api/flows/{id}/publish` → `workflows.rs`，草稿与发布应用的 `/run` → [execution.rs](../src/execution.rs) → [runtime.rs](../src/runtime.rs) |
+| 会话和人工审批 | [workspace.js](../web/workspace.js)、[tools.js](../web/tools.js)、[team.js](../web/team.js) | `/conversations` 相关路由 → [conversation.rs](../src/conversation.rs)，`POST /api/runs/{id}/decision` → [approvals.rs](../src/approvals.rs) |
+| 看板与记录 | [dashboard.js](../web/dashboard.js)、[history.js](../web/history.js) | `GET /api/dashboard` → [dashboard.rs](../src/dashboard.rs)，`GET /api/runs` 及详情 → [history.rs](../src/history.rs) |
+| 导入、检索、补齐索引 | [knowledge.js](../web/knowledge.js) | `/api/docs`、`/api/search`、`/api/index` → [documents.rs](../src/documents.rs)，分段和检索分别见 [rag.rs](../src/rag.rs)、[retrieval.rs](../src/retrieval.rs) |
+| 业务工具与自动化 | [connectors.js](../web/connectors.js)、[automation.js](../web/automation.js) | [openapi.rs](../src/openapi.rs)、[mcp_client.rs](../src/mcp_client.rs)、[automation.rs](../src/automation.rs) |
+
+## 改动时需要一起核对的地方
+
+- **页面与资源**　[index.html](../web/index.html) 决定脚本加载顺序，[web.rs](../src/web.rs) 注册静态资源，`app.js` 最后启动工作台。页面编号还用于已有的 `data-do="nav:…"`，调整菜单排序时保留原编号。菜单、页面加载、渲染和直达链接集中在 `navigation.js`。
+- **身份与可见范围**　[main.rs](../src/main.rs) 组装路由和中间件，[auth.rs](../src/auth.rs) 按身份、请求方法和路由模板授权。工作台的管理员与编辑、独立门户的审批员与运行成员使用不同入口。记录、看板和调试在进入数据库线程前确定可见范围。详见[团队权限](team.md)。
+- **草稿与发布**　传入 JSON 或 YAML 时先保留文档范围、检索方式是否显式指定，再做校验。确认对话修改和诊断修复时，由服务端重算变更。写事务内复核版本、文档和工具绑定，版本快照随写入一起提交。恢复会生成新版本，复制会生成独立工作流，发布快照只有显式发布时才会改变。
+- **执行与回执**　预览、保存、运行、审批是独立操作。练习工具沿用保留地址并在本地执行，真实工具和已配置通知需单独核对。会话请求中断时先读取已保存的运行状态，避免重复提交。详见[审批与恢复](../README.md#审批与恢复)。
+- **状态与查询**　旧记录的状态缺失或为空时，`history.rs` 的 `STATUS_SQL` 依据错误字段推断状态。看板、列表、详情和诊断共同使用该规则。历史筛选先限定可见数据，再按编号分页。审批队列有独立排序和数量规则。详见[看板与运行记录](operations.md)。

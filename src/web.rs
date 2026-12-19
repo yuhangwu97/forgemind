@@ -1,0 +1,75 @@
+//! Explicit allowlist for the embedded Studio, login and published pages.
+//! Keep static resources on the same router and middleware as the API.
+use crate::App;
+use axum::{Router, response::Html, routing::get};
+
+pub fn routes() -> Router<App> {
+    let mut routes = Router::new()
+        .route(
+            "/",
+            get(|| async { Html(include_str!("../web/index.html")) }),
+        )
+        .route(
+            "/app/{id}",
+            get(|| async { Html(include_str!("../web/published.html")) }),
+        )
+        .route(
+            "/guide.md",
+            get(|| async { include_str!("../examples/入门指南.md") }),
+        );
+    macro_rules! assets {
+        ($mime:literal, $($name:literal),+ $(,)?) => {
+            $(
+                routes = routes.route(concat!("/", $name), get(|| async {
+                    (
+                        [("content-type", concat!($mime, "; charset=utf-8"))],
+                        include_str!(concat!("../web/", $name)),
+                    )
+                }));
+            )+
+        };
+    }
+
+    assets!(
+        "text/javascript",
+        "i18n.js",
+        "tools-en.js",
+        "graph-en.js",
+        "graph.js",
+        "workflow.js",
+        "connectors.js",
+        "practice.js",
+        "tools.js",
+        "automation.js",
+        "workspace.js",
+        "history.js",
+        "designer.js",
+        "editing.js",
+        "dashboard.js",
+        "versions.js",
+        "diagnostics.js",
+        "start.js",
+        "knowledge.js",
+        "trial.js",
+        "navigation.js",
+        "app.js",
+        "published.js",
+        "team.js",
+    );
+    assets!(
+        "text/css",
+        "graph.css",
+        "tools.css",
+        "team.css",
+        "automation.css",
+        "workspace.css",
+        "history.css",
+        "designer.css",
+        "editing.css",
+        "dashboard.css",
+        "versions.css",
+        "diagnostics.css",
+        "start.css",
+    );
+    routes
+}

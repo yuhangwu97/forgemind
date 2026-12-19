@@ -1,13 +1,13 @@
 //! Saved definitions live alongside the workflow. A save and its snapshot
 //! commit together, regardless of whether it came from YAML, canvas or chat.
-use crate::{App, Change, Flow, Reply, approvals, auth, conflict, missing, retrieval};
+use crate::{App, Flow, Reply, auth, conflict, drafts, missing, retrieval};
 use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
     extract::{Path, State},
     routing::{get, post},
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -84,12 +84,7 @@ async fn list(State(app): State<App>, Path(id): Path<i64>) -> Reply {
             else {
                 return Ok(None);
             };
-            let pending: i64 = tx.query_row(
-                "SELECT count(*) FROM runs WHERE workflow=?1 AND version=?2 AND source!='api'
-                 AND json_extract(data,'$.status')='waiting' AND (?3 IS NULL OR owner=?3)",
-                params![id, current, owner],
-                |r| r.get(0),
-            )?;
+            let pending = drafts::pending(&tx, id, current, owner.as_deref())?;
             // Do not deserialize every prompt and graph to display the timeline.
             let mut stmt = tx.prepare(
                 "SELECT version,saved_at,name,restored_from FROM workflow_versions
@@ -211,12 +206,7 @@ async fn apply(app: App, id: i64, source: i64, input: Selection, action: Action)
                 raw["name"] = json!(name.trim());
             }
         }
-        let definition = Change {
-            version: None,
-            flow: Some(raw),
-            yaml: None,
-        }
-        .parse()?;
+        let definition = drafts::Definition::parse(raw)?;
         if matches!(action, Action::Restore) {
             let old: Flow = serde_json::from_str(&current)?;
             ensure!(
@@ -229,16 +219,9 @@ async fn apply(app: App, id: i64, source: i64, input: Selection, action: Action)
             );
         }
         let flow = definition.flow;
-        retrieval::check_scope(&tx, &flow.document_ids)?;
-        approvals::check_bindings(&tx, &flow)?;
-        let data = serde_json::to_string(&flow)?;
         let (id, version) = match action {
             Action::Restore => {
-                let changed = tx.execute(
-                    "UPDATE workflows SET flow=?,version=version+1 WHERE id=? AND version=?",
-                    params![data, id, version],
-                )?;
-                if changed == 0 {
+                if !drafts::update(&tx, id, version, &flow)? {
                     return Ok(Err(conflict()));
                 }
                 let next = version + 1;
@@ -248,10 +231,7 @@ async fn apply(app: App, id: i64, source: i64, input: Selection, action: Action)
                 )?;
                 (id, next)
             }
-            Action::Copy => {
-                tx.execute("INSERT INTO workflows(flow) VALUES (?)", [data])?;
-                (tx.last_insert_rowid(), 1)
-            }
+            Action::Copy => (drafts::insert(&tx, &flow)?, 1),
         };
         tx.commit()?;
         Ok(Ok(Json(json!({"id": id, "version": version}))))

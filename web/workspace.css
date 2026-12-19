@@ -67,7 +67,6 @@ body[data-role="editor"]
     [data-do="mcpConnect"],
     [data-do^="toolToken:"],
     [data-do^="deleteTool:"],
-    [data-do="fillVectors"],
     .practice-api
   ) {
   display: none;

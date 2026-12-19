@@ -1,8 +1,9 @@
 //! Read a failed run, explain it and optionally preview a narrowly scoped edit.
 //! Only a fresh, server-recomputed candidate can be saved. Model output is text.
 use crate::{
-    App, Change, Error, Flow, Provider, Reply, auth, conflict,
+    App, Error, Flow, Provider, Reply, auth, conflict, drafts,
     graph::{self, Action},
+    history::{STATUS_SQL, run_owner},
     missing, model, retrieval,
 };
 use anyhow::{Context, Result, anyhow};
@@ -91,16 +92,11 @@ struct Failure {
 // A database lookup is required both for preview and for confirmation. Do not
 // accept steps, errors, providers of past runs or a replacement graph from a client.
 async fn load(app: &App, id: i64) -> Result<Failure, Error> {
-    let user = auth::current();
-    let owner = match user.role.as_str() {
-        "admin" => None,
-        "editor" => Some(user.name),
-        _ => return Err(Error(StatusCode::FORBIDDEN, "当前角色没有此权限".into())),
-    };
+    let owner = run_owner(auth::current())?;
     let run = app
         .db(move |db| {
             let tx = db.transaction()?;
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare(&format!(
                 "SELECT r.workflow,r.version,w.version,r.source,
                     json_extract(data,'$.events[#-1].step'),
                     json_extract(data,'$.events[#-2].step'),
@@ -115,9 +111,9 @@ async fn load(app: &App, id: i64) -> Result<Failure, Error> {
                            WHERE v.workflow=r.workflow AND v.version=r.version)
              FROM runs r LEFT JOIN workflows w ON w.id=r.workflow
              WHERE r.id=?1 AND (?2 IS NULL OR r.owner=?2)
-               AND coalesce(json_extract(data,'$.status'),'failed')='failed'
-               AND json_extract(data,'$.error') IS NOT NULL",
-            )?;
+               AND ({STATUS_SQL})='failed'
+               AND json_extract(data,'$.error') IS NOT NULL"
+            ))?;
             let mut rows = stmt.query(params![id, owner])?;
             let Some(row) = rows.next()? else {
                 return Ok(None);
@@ -379,16 +375,6 @@ struct Candidate {
     flow: Flow,
 }
 
-impl Candidate {
-    fn change(&self, version: i64) -> Change {
-        Change {
-            version: Some(version),
-            flow: Some(json!(self.flow)),
-            yaml: None,
-        }
-    }
-}
-
 // Infer object paths only. Never choose an array element, copy a value into
 // a workflow, or guess between two identically named fields.
 fn unique_path(input: &str, old: &str) -> Option<String> {
@@ -579,7 +565,7 @@ async fn diagnose(
     let lang = request.language;
     let (category, cause, advice) = finding(&run, lang);
     // A longer pointer can put a near-limit draft over the save limit.
-    let fix = candidate(&run, category, lang).filter(|f| f.change(run.version).parse().is_ok());
+    let fix = candidate(&run, category, lang).filter(|f| drafts::validate(&f.flow).is_ok());
     // Only allowlisted enums and static catalog text can reach the provider.
     // Raw messages, graph/node names, pointers, URLs and records stay local.
     let ai = if request.mode == Mode::Ai {
@@ -652,12 +638,6 @@ async fn confirm(
         &BASE64.decode(tag).map_err(|_| conflict())?,
     )
     .map_err(|_| conflict())?;
-    // save() rechecks bindings, document scope and version under the write lock.
-    let _ = crate::save(
-        State(app),
-        Path(run.workflow),
-        Json(fix.change(run.version)),
-    )
-    .await?;
+    drafts::save_generated(&app, run.workflow, run.version, fix.flow).await?;
     Ok(Json(json!({"id":run.workflow,"version":run.version+1})))
 }

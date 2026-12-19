@@ -1,0 +1,266 @@
+//! Template preview, working drafts and immutable published snapshots.
+use crate::{
+    App, Error, Flow, Provider, Reply, conflict,
+    drafts::{self, Definition},
+    missing,
+};
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, post, put},
+};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/api/templates", get(templates))
+        .route("/api/templates/preview", post(preview))
+        .route("/api/flows", post(create))
+        .route("/api/flows/{id}", put(save).delete(remove_flow))
+        .route("/api/flows/{id}/publish", put(publish))
+        .route("/api/published", get(published))
+        .route("/api/published/{id}", get(published_app))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    version: Option<i64>,
+    flow: Option<Value>,
+    yaml: Option<String>,
+}
+impl Change {
+    fn parse(self) -> Result<Definition> {
+        let value = match (self.flow, self.yaml) {
+            (Some(f), None) => f,
+            (None, Some(y)) => {
+                ensure!(y.len() <= drafts::MAX_BYTES, "配置文件超过 256 KiB");
+                serde_yaml_ng::from_str(&y)?
+            }
+            _ => anyhow::bail!("只接受一种工作流定义"),
+        };
+        Definition::parse(value)
+    }
+}
+
+async fn templates() -> Reply {
+    let examples = [
+        (
+            "工单按关键词交给财务或客服，共用一个摘要。无需模型和文档。",
+            include_str!("../examples/ticket-router.yaml"),
+            "",
+        ),
+        (
+            "命中资料时调用模型，未命中时提示补充信息。",
+            include_str!("../examples/knowledge-router.yaml"),
+            "",
+        ),
+        (
+            "汇总带来源的原文，查无结果时给出提示。无需生成模型。",
+            include_str!("../examples/source-lookup.yaml"),
+            "",
+        ),
+        (
+            "Agent 选择是否查物流，人工核对后创建工单。需绑定 GET、POST 两个工具。",
+            include_str!("../examples/order-approval.yaml"),
+            "",
+        ),
+        (
+            "把嵌套客户资料转换为标准字段。无需模型或工具，保留数字与数组。",
+            include_str!("../examples/normalize-lead.yaml"),
+            r#"{"account":{"name":"云杉工作室","tags":["试用","设计"],"seats":12},"channel":"官网"}"#,
+        ),
+        (
+            "根据订单号查商品，再使用商品编号查库存。按顺序绑定订单、库存两个只读工具，均保留完整 JSON。",
+            include_str!("../examples/order-inventory.yaml"),
+            "FM1024",
+        ),
+        (
+            "将客户与席位数整理成工单，审批后写入，返回结构化回执。绑定创建客服工单，保留完整 JSON。",
+            include_str!("../examples/sales-intake.yaml"),
+            r#"{"company":"云杉工作室","seats":12}"#,
+        ),
+        (
+            "按商品编号生成库存报告。绑定库存 GET 或只读 MCP stock_lookup，保留完整 JSON。",
+            include_str!("../examples/stock-report.yaml"),
+            "SKU-7",
+        ),
+        (
+            "模型决定调用顺序，最多查询三次。依次绑定订单查询与库存查询。",
+            include_str!("../examples/business-agent.yaml"),
+            "先用订单号 FM1024 查订单，再用订单返回的 sku 查询库存",
+        ),
+    ];
+    let mut result = Vec::new();
+    for (description, yaml, sample) in examples {
+        let flow: Flow = serde_yaml_ng::from_str(yaml).context("内置模板读取失败")?;
+        flow.validate()?;
+        result.push(json!({"description":description,"flow":flow,"sample":sample}));
+    }
+    Ok(Json(json!(result)))
+}
+
+async fn preview(Json(change): Json<Change>) -> Reply {
+    // A template can come from another workspace. Its document IDs are not
+    // looked up here. The editor maps them to local documents before creating.
+    Ok(Json(json!(change.parse()?.flow)))
+}
+
+async fn create(State(app): State<App>, Json(change): Json<Change>) -> Reply {
+    let f = change.parse()?.flow;
+    let id = app
+        .db(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let id = drafts::insert(&tx, &f)?;
+            tx.commit()?;
+            Ok(id)
+        })
+        .await?;
+    Ok(Json(json!({"id":id})))
+}
+
+async fn save(State(app): State<App>, Path(id): Path<i64>, Json(change): Json<Change>) -> Reply {
+    let version = change.version;
+    let draft = change.parse()?;
+    draft.save(&app, id, version.ok_or_else(conflict)?).await?;
+    Ok(Json(json!({"id":id})))
+}
+
+#[derive(Deserialize)]
+struct Removal {
+    version: i64,
+}
+
+async fn remove_flow(State(app): State<App>, Path(id): Path<i64>, Json(r): Json<Removal>) -> Reply {
+    let changed = app
+        .db(move |db| {
+            Ok(db.execute(
+                "DELETE FROM workflows WHERE id=? AND version=?
+           AND published IS NULL AND (SELECT count(*) FROM workflows)>1",
+                params![id, r.version],
+            )?)
+        })
+        .await?;
+    if changed == 0 {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "只能删除未发布的最新草稿，并需保留至少一个工作流。".into(),
+        ));
+    }
+    Ok(Json(json!({"deleted":true})))
+}
+
+#[derive(Deserialize)]
+struct Publish {
+    expected_provider: Option<Provider>,
+    // 0 means unpublished. Legacy clients do not send this precondition.
+    expected_published: Option<i64>,
+    expected_revision: Option<String>,
+    version: i64,
+    enabled: bool,
+}
+
+async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<Publish>) -> Reply {
+    let p = app.provider.read().await;
+    if input.enabled
+        && input
+            .expected_provider
+            .is_some_and(|current| current != p.0)
+    {
+        return Err(conflict());
+    }
+    let provider = json!(p.0).to_string();
+    let n = app
+        .db(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if input.enabled {
+                let raw: Option<String> = tx
+                    .query_row(
+                        "SELECT flow FROM workflows WHERE id=? AND version=?",
+                        [id, input.version],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(raw) = raw {
+                    let flow: Flow = serde_json::from_str(&raw)?;
+                    flow.validate()?;
+                    drafts::check_bindings(&tx, &flow)?;
+                }
+            }
+            let sql = "UPDATE workflows SET published = CASE WHEN ?
+            THEN json_object('release',lower(hex(randomblob(16))),'version',version,'flow',json(flow),'provider',json(?))
+            END WHERE id=? AND version=?
+            AND (?5 IS NULL OR coalesce(json_extract(published,'$.version'),0)=?5)
+            AND (?6 IS NULL OR coalesce(json_extract(published,'$.release'),'')=?6)";
+            let n = tx.execute(
+                sql,
+                params![
+                    input.enabled,
+                    provider,
+                    id,
+                    input.version,
+                    input.expected_published,
+                    input.expected_revision
+                ],
+            )?;
+            tx.commit()?;
+            Ok(n)
+        })
+        .await?;
+    if n == 0 {
+        return Err(conflict());
+    }
+    Ok(Json(json!({"enabled":input.enabled})))
+}
+
+async fn published(State(app): State<App>) -> Reply {
+    let list = app
+        .db(|db| {
+            let mut stmt = db.prepare(
+                "SELECT id,json_extract(published,'$.flow.name') FROM workflows
+               WHERE published IS NOT NULL ORDER BY id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(json!({"id": r.get::<_,i64>(0)?, "name": r.get::<_,String>(1)?}))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await?;
+    Ok(Json(json!(list)))
+}
+
+async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
+    let info = app
+        .db(move |db| {
+            let sql = "SELECT json_extract(published,'$.flow.name'),
+                              json_extract(published,'$.version'),
+                              EXISTS (SELECT 1 FROM json_each(published,'$.flow.graph.nodes') n
+                                      WHERE json_extract(n.value,'$.kind') IN ('tool','agent_tool','agent')),
+                              EXISTS (SELECT 1 FROM json_each(published,'$.flow.graph.nodes') n
+                                      WHERE json_extract(n.value,'$.kind')='approval')
+                       FROM workflows WHERE id=? AND published IS NOT NULL";
+            Ok(db.query_row(sql, [id], |r| {
+                let mut info = json!({
+                    "id": id, "name": r.get::<_, String>(0)?, "version": r.get::<_, i64>(1)?
+                });
+                let mut notice = String::new();
+                if r.get::<_, bool>(2)? {
+                    notice.push_str("输入可能发送给业务接口。");
+                }
+                if r.get::<_, bool>(3)? {
+                    notice.push_str("等待审批时请勿重复提交。");
+                }
+                if !notice.is_empty() {
+                    info["notice"] = json!(notice);
+                }
+                Ok(info)
+            }).optional()?)
+        })
+        .await?
+        .ok_or_else(missing)?;
+    Ok(Json(info))
+}

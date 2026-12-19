@@ -287,20 +287,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 const esc = escapeHTML;
 const fmConfirm = (s) => window.confirm(fmText(s));
-const navs = [
-  ["智能体", "bot"],
-  ["工作流", "workflow"],
-  ["知识库", "book-open"],
-  ["API 与 MCP", "blocks"],
-  ["模型服务", "box"],
-  ["运行记录", "activity"],
-  ["业务工具", "plug"],
-  ["人工审批", "circle-check"],
-  ["自动化", "timer"],
-  ["团队成员", "layers"],
-  ["运行看板", "layout-dashboard"],
-  [ui("快速开始", "Quick start"), "play"],
-];
 const nodes = {
   agent: ["多工具 Agent", "bot", "#7555d6", "wrench"],
   map: ["变量映射", "braces", "#157ab2", "list-tree"],
@@ -339,18 +325,12 @@ let state,
   mode = "graph",
   busy = false,
   buffer = "",
-  hits = [],
-  keyword = "",
   timer,
   z = 1,
   dx = 0,
   dy = 0,
   scale = 1,
   dirty = false;
-const retrievalNames = { keyword: "关键词", semantic: "语义", hybrid: "混合" };
-let testSettings,
-  indexTimer,
-  indexing = false;
 const flowPath = () => "/flows/" + entry.id;
 const time = (ms) => (ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(2) + " s");
 const date = (t) =>
@@ -421,8 +401,7 @@ async function refresh(
   const next = state.flows.find((w) => w.id === id) || state.flows[0];
   if (next.id !== entry?.id || entry.version !== next.version) {
     activeChat = null;
-    testSettings = null;
-    hits = [];
+    resetRetrieval();
     last = null;
     undoStack = [];
     redoStack = [];
@@ -435,28 +414,6 @@ async function refresh(
   localStorage.setItem("selected", String(entry.id));
   dirty = false;
   scheduleIndexRefresh();
-}
-function nav() {
-  document.body.dataset.role = state.me.role;
-  $("nav").innerHTML =
-    `<div class="brand">${logo}ForgeMind</div><button class="space flex border" data-do="switch">${I("layers", "blue")}<span class="trunc">${esc(f.name)}</span>${I("chevrons-up-down")}</button>
- ${(state.me.role === "editor"
-   ? [11, 0, 1, 2, 6, 3, 10, 5]
-   : [11, 0, 1, 2, 6, 3, 8, 4, 7, 10, 5, ...(state.me.team ? [9] : [])]
- )
-   .map((k) => {
-     const [v, i] = navs[k];
-     return `${k === 0 ? '<div class="label">构建</div>' : k === 3 ? '<div class="label">服务与监测</div>' : ""}${btn(v + (k === 7 && state.waiting ? " · " + state.waiting : ""), i, "nav:" + k, "nav " + (tab === k ? "active" : ""))}`;
-   })
-   .join("")}
- <div class="navfoot"><div class="foot-actions"><button type="button" data-language>${fmLang === "en" ? "中文" : "English"}</button>${state.me.team ? btn("退出", "", "logout", "", esc(state.me.name)) : ""}</div>${btn("使用指南", "circle-help", "help", "nav")}${btn(document.body.classList.contains("dark") ? "浅色模式" : "深色模式", document.body.classList.contains("dark") ? "sun" : "moon", "theme", "nav")}
- <div class="runtime flex"><span class="dot"></span><div class="grow"><b>${state.me.team ? esc(state.me.name) : "本地运行时"}</b><small>Rust · v${esc(state.version)}</small></div>${ib("settings-2", "nav:4", "模型服务")}</div></div>`;
-}
-function head() {
-  $("top").innerHTML =
-    `<button class="ib" id="menu" data-do="menu" aria-label="导航">${I("menu")}</button>
- ${tab < 2 ? `<span class="crumb">${navs[tab][0]}${I("chevron-right")}</span><button class="flowbtn" data-do="switch"><span class="trunc">${esc(f.name)}</span>${I("chevrons-up-down")}</button>${tag("v" + entry.version + (entry.version === entry.published ? " · 已发布" : " · 草稿"), entry.version === entry.published)}` : `<h1>${navs[tab][0]}</h1>`}
- <div class="actions">${tab < 2 ? `<span class="sm flex" id="saved">${dirty ? "未保存" : ""}</span>${btn(ui("版本", "Versions"), "layers", "versions", "border", ui("版本管理", "Version history"))}${btn(busy ? "运行中" : "试运行", "play", "run", "primary")}${btn("发布", "upload", "publish", "border")}` : tab === 11 ? btn(ui("进入画布", "Open canvas"), "workflow", "nav:1", "border") : tab === 2 ? btn("检索测试", "search", "search", "border") + btn("导入文档", "plus", "import", "primary") : btn("刷新", "refresh-cw", "refresh", "border")}</div>`;
 }
 function wires() {
   if (f.graph) return GraphCanvas.wires(f, pos, last);
@@ -513,138 +470,6 @@ function board() {
     q("[data-do=undo]").disabled = !undoStack.length;
     q("[data-do=redo]").disabled = !redoStack.length;
   }
-}
-function missingIds(ids) {
-  const known = new Set(state.docs.map((d) => d.id));
-  return ids.filter((id) => !known.has(id));
-}
-function retrievalLabel(flow, snapshot = false) {
-  const ids = flow.document_ids || [];
-  const missing = snapshot ? [] : missingIds(ids);
-  const scope = missing.length
-    ? `缺失 ${missing.length} 份`
-    : ids.length
-      ? `指定 ${ids.length} 份`
-      : "全部文档";
-  return `${retrievalNames[flow.retrieval || "keyword"]} · ${scope}`;
-}
-function docChoices(ids) {
-  const selected = new Set(ids);
-  const missing = missingIds(ids).map((id) => ({
-    id,
-    name: "文档已删除或不存在",
-    missing: true,
-  }));
-  return (
-    [...missing, ...state.docs]
-      .map(
-        (d) =>
-          `<label class="doc-choice ${d.missing ? "error" : ""}"><input type="checkbox" value="${d.id}" ${selected.has(d.id) ? "checked" : ""}><span class="grow">${esc(d.name)}</span><small>#${d.id}</small></label>`,
-      )
-      .join("") || "<small>还没有可选文档，请先导入资料。</small>"
-  );
-}
-function readRetrieval() {
-  const limited = $("docscope").value === "selected";
-  return {
-    retrieval: $("retrieval").value,
-    top_k: +$("topk").value,
-    document_ids: limited
-      ? all("#doclist input:checked").map((el) => +el.value)
-      : [],
-    limited,
-  };
-}
-function scopeWarning({ limited, document_ids: ids }) {
-  if (limited && !ids.length)
-    return "请至少勾选一份文档。如需检索全库，请选择「全部文档」。";
-  if (missingIds(ids).length)
-    return "已选文档缺失，请取消勾选缺失项，重新指定范围。";
-  return "";
-}
-function checkedRetrieval() {
-  const form = readRetrieval();
-  const warning = scopeWarning(form);
-  if (warning) throw Error(warning);
-  const { retrieval, document_ids, top_k } = form;
-  return { retrieval, document_ids, top_k };
-}
-function vectorWarning(settings) {
-  if ((settings.retrieval || "keyword") === "keyword") return "";
-  const e = state.embedding;
-  if (!e?.enabled) return "向量服务未启用，请切换到关键词检索。";
-  if (!e.available) return "向量服务离线，请恢复服务或切换到关键词检索。";
-  const ids = settings.document_ids || [];
-  if (
-    state.docs.some(
-      (d) => (!ids.length || ids.includes(d.id)) && d.indexed < d.chunks,
-    )
-  )
-    return e.running || indexing
-      ? "所选范围的向量正在生成，请稍后再试或切换到关键词检索。"
-      : "所选范围的向量不完整，请到知识库补齐向量或切换到关键词检索。";
-  return "";
-}
-function updateRetrieval() {
-  if (!$("retrieval")) return;
-  if ($("retrieveFields") && $("kind"))
-    $("retrieveFields").hidden =
-      !kinds[+$("kind").value][1].includes("retrieve") &&
-      !f.document_ids?.length;
-  const settings = readRetrieval();
-  const warning = scopeWarning(settings);
-  $("doclist").hidden = !settings.limited;
-  $("scopeHint").textContent =
-    warning ||
-    (settings.limited
-      ? `已选 ${settings.document_ids.length} 份。只检索所选文档，不包含新增文档。`
-      : "包括今后导入的文档。");
-  $("scopeHint").classList.toggle("error", !!warning);
-  const problem = vectorWarning(settings);
-  $("retrievalHint").textContent =
-    problem ||
-    {
-      keyword: "中英文全文匹配，按 BM25 排序，适合名称和编号。",
-      semantic: "查找含义相近的片段，适合换一种说法提问。",
-      hybrid: "结合关键词与语义检索，兼顾精确匹配与近义表达。",
-    }[settings.retrieval];
-  $("retrievalHint").classList.toggle("error", !!problem);
-}
-function retrievalFields(settings) {
-  const ids = settings.document_ids || [];
-  const limited = settings.limited ?? !!ids.length;
-  return `<div class="retrieval">
-  <div class="search-pair">${field("检索方式", select("retrieval", Object.entries(retrievalNames), settings.retrieval || "keyword"))}${field(
-    "Top K",
-    select(
-      "topk",
-      Array.from({ length: 8 }, (_, i) => [i + 1, i + 1]),
-      settings.top_k,
-    ),
-  )}</div>
-  <small id="retrievalHint" aria-live="polite"></small>
-  ${field(
-    "文档范围",
-    select(
-      "docscope",
-      [
-        ["all", "全部文档"],
-        ["selected", "指定文档"],
-      ],
-      limited ? "selected" : "all",
-    ),
-  )}
-  <div id="doclist" role="group" aria-label="指定文档" ${limited ? "" : "hidden"}>${docChoices(ids)}</div>
-  <small id="scopeHint" aria-live="polite"></small>
-  </div>`;
-}
-function rankInfo(h) {
-  return [
-    h.keyword_rank == null ? "" : `关键词第 ${h.keyword_rank} 名`,
-    h.similarity == null ? "" : `余弦相似度 ${Number(h.similarity).toFixed(3)}`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
 }
 function flowFields() {
   return (
@@ -717,188 +542,6 @@ function nodePanel(i) {
     `<div class="scroll">${content[k]}</div><div class="panelfoot spread">${btn("调整流程", "settings-2", "config")}${["generate", "retrieve"].includes(k) ? btn("保存版本", "check", "save", "primary") : btn("试运行", "play", "run", "primary")}</div>`
   );
 }
-function branchSample(yes) {
-  const root = f.graph?.nodes.find((n) => n.id === f.graph.start);
-  if (root?.kind !== "branch" || !["contains", "equals"].includes(root.op))
-    return "";
-  if (yes) return root.value;
-  return ["修改地址", "补开发票", "咨询售后"].find(
-    (q) => !q.includes(root.value),
-  );
-}
-function branchExamples() {
-  if (!branchSample(true)) return "";
-  return (
-    item(esc(branchSample(true)), "试试条件成立时的路径", "play", "sampleYes") +
-    item(esc(branchSample(false)), "试试没有匹配时的路径", "play", "sampleNo")
-  );
-}
-function toolNotice(flow) {
-  const bound = (flow.graph?.nodes || [])
-    .filter(isToolNode)
-    .flatMap((n) =>
-      n.kind === "agent"
-        ? n.tool_ids.map((tool_id) => ({ tool_id, method: "GET" }))
-        : [n],
-    );
-  const review = flowUses(flow, "approval");
-  const bot = flow.graph?.nodes.find((n) => n.kind === "approval")?.notify;
-  const approvalNotice = bot
-    ? `<p>${ui("审批通过后，已配置的机器人会发送真实群通知", "Approving sends a real group notice if the bot is configured")} · ${fmBotName(bot)}</p>`
-    : "";
-  if (!bound.length && !review) return "";
-  if (
-    bound.length &&
-    bound.every((n) =>
-      registeredTool(n.tool_id)?.url.startsWith(
-        "https://practice.forgemind.invalid/",
-      ),
-    )
-  ) {
-    return `<div class="tool-notice"><b>${ui("本地练习", "Local practice")}</b><p>${ui("订单、库存和工单均为本地模拟数据。", "Orders, inventory and tickets are simulated locally.")}</p>${approvalNotice}</div>`;
-  }
-  return `<div class="tool-notice"><b>${bound.length ? "运行会调用实际业务接口" : "此流程含人工审批"}</b>${bound
-    .map((n) => {
-      const t = registeredTool(n.tool_id);
-      return `<div>${esc(t ? toolMethod(t) : n.method)} · ${esc(t?.name || "未绑定")}</div><small>${esc(t?.url || "请检查工具配置")}</small>`;
-    })
-    .join(
-      "",
-    )}${approvalNotice}<p>${bound.some((n) => n.method === "GET") ? "查询可能直接发送当前文本，请检查数据范围。" : ""}${review ? "进入审批后暂停，通过后继续执行。" : ""}</p></div>`;
-}
-function emptyChat() {
-  const useDocs = flowUses(f, "retrieve");
-  const ids = f.document_ids || [];
-  const intro = !state.docs.length && !ids.length && useDocs;
-  const warning =
-    useDocs && (scopeWarning({ document_ids: ids }) || vectorWarning(f));
-  return (
-    `<div class="identity">${glyph("bot", "#8656eb")}<b class="trunc" translate="no">${esc(f.name)}</b></div><p class="muted">${intro ? "先添加资料，再问一个需要查阅原文的问题。" : f.graph ? "按画布连线执行，运行轨迹会显示实际经过的节点。" : esc(kinds[stepsMode()][2]) + "。"}</p><div class="line"></div>` +
-    toolNotice(f) +
-    (useDocs
-      ? `<p class="sm">${retrievalLabel(f)} · Top ${f.top_k}</p><p id="chatWarning" class="error">${esc(warning)}</p>`
-      : "") +
-    (intro
-      ? practiceIntro() +
-        item(
-          "导入我的文档",
-          "支持 Markdown、TXT 和含文字的 PDF",
-          "upload",
-          "import",
-        ) +
-        item("试用入门指南", "导入一份真实的本地说明文档", "book-open", "guide")
-      : (useDocs &&
-        state.docs.some(
-          (d) =>
-            d.name === "ForgeMind-入门指南.md" &&
-            (!ids.length || ids.includes(d.id)),
-        )
-          ? item("单个文档上限为多少？", "填入示例问题", "file-text", "example")
-          : "") +
-        (useDocs
-          ? item(
-              "查看知识库",
-              `${state.docs.length} 份文档`,
-              "book-open",
-              "nav:2",
-            )
-          : branchExamples())) +
-    (flowUses(f, "generate") ||
-    flowUses(f, "agent_tool") ||
-    flowUses(f, "agent")
-      ? item("模型服务", esc(state.provider.model), "box", "nav:4")
-      : "")
-  );
-}
-function runTag(r) {
-  return tag(
-    reviewLabels[r.status] || (r.error || r.failed ? "失败" : "执行成功"),
-    r.status ? r.status === "succeeded" : !r.error && !r.failed,
-  );
-}
-const inspectingRun = (i = tab) => i === 5 || i === 10;
-function answer() {
-  const r = last;
-  const failedStep = r.events.at(-1)?.step;
-  const help =
-    failedStep === "retrieve"
-      ? btn("知识库", "book-open", "nav:2", "border")
-      : failedStep === "tool"
-        ? btn("业务工具", "plug", "nav:6", "border")
-        : ["plan", "generate", "agent_tool", "agent"].includes(failedStep)
-          ? btn("模型服务", "box", "nav:4", "border")
-          : btn("运行轨迹", "activity", "trace", "border");
-  const engine = r.events.some(
-    (e) =>
-      e.step === "plan" ||
-      e.step === "agent_tool" ||
-      e.step === "agent" ||
-      (e.step === "generate" && !e.detail.includes("已跳过生成")),
-  )
-    ? r.provider?.model
-    : r.flow.graph
-      ? "本地工作流"
-      : "原文检索";
-  const receipt = practiceReceipt(r);
-  const review =
-    r.status !== "waiting"
-      ? "审批详情"
-      : state.me.role === "editor"
-        ? ui("查看审批进度", "View review status")
-        : "审核请求";
-  const content = r.structured_output
-    ? `<pre>${esc(JSON.stringify(r.structured_output, null, 2))}</pre>`
-    : esc(r.answer).replace(/\[(\d+)\]/g, (m, i) =>
-        r.hits[+i - 1]
-          ? btn(i, "", "src:" + (i - 1), "ref", "查看检索片段")
-          : m,
-      );
-  return `<div class="question">${esc(r.question)}</div><div class="identity">${glyph("bot", "#8656eb")}<b class="trunc" translate="no">${esc(r.flow.name)}</b>${tag("v" + r.version)}</div><small>${esc(engine || "本地工作流")} · #${r.id}</small>
- ${r.approval ? `<div class="review-link">${runTag(r)}${btn(review, "circle-check", "review:" + r.id, r.status === "waiting" ? "primary" : "border")}</div>` : ""}
- ${r.error ? `<p class="error" style="margin-top:15px">${esc(r.error)}</p><div class="diagnostic-links">${diagnostics.button(r)}${help}</div>` : receipt || `<div class="answer" id="answerText">${r.status === "waiting" ? "已暂停，等待人工审批。" : r.status === "processing" ? "正在执行，请勿重复提交。" : content}</div>`}
- ${r.hits.length ? `<div class="sources"><small>检索来源 · ${r.hits.length}</small>${r.hits.map((h, i) => `<button class="doc" data-do="src:${i}">${I("file-text", "blue")}<span class="trunc">[${i + 1}] ${esc(h.name)} · 第 ${h.chunk} 段</span>${I("arrow-up-right")}</button>`).join("")}</div>` : ""}
- ${receipt && !inspectingRun() ? `<div class="practice-next">${btn(ui("查看运行记录", "Run history"), "activity", "nav:5", "blue")}${tab === 1 ? btn(ui("回到画布", "View canvas"), "workflow", "dismiss", "border") : ""}</div>` : ""}
- <div class="stats">${I("timer")}${time(r.ms)}${r.tokens == null ? "" : ` · ${r.tokens} tokens`}<span class="grow"></span>${r.answer ? ib("copy", "copy", "复制结果") : ""}${inspectingRun() || r.approval ? "" : ib("refresh-cw", "rerun", "再次运行")}</div>`;
-}
-function chat() {
-  const memory = inspectingRun() ? null : activeChat;
-  const blocked = chatBlock(memory);
-  const disabled = busy || blocked ? "disabled" : "";
-  const examples = inspectingRun() || disabled ? "" : practiceInputs();
-  const send = btn("", "arrow-up", "send", "primary", "发送问题");
-  return `${inspectingRun() ? "" : chatBar()}<div class="scroll" id="chatScroll">${memory ? chatHistory(memory) : ""}${busy ? `<div class="question">${esc(buffer)}</div><p role="status" class="flex">${glyph("bot", "#8656eb")}工作流执行中…</p>` : last ? answer() : memory?.messages.length ? "" : emptyChat()}</div>
- ${examples}
- ${inspectingRun() ? "" : `<div class="compose"><textarea rows="2" id="message" placeholder="${examples ? ui("输入订单号或选择上方示例…", "Choose a sample or enter an order ID…") : "输入问题…"}" maxlength="4000" aria-label="试运行问题" ${disabled}>${busy ? "" : esc(buffer)}</textarea><div class="spread"><small>${blocked || (memory ? "会话记忆 · Enter 发送" : "单次问答 · Enter 发送")}</small>${disabled ? send.replace("<button ", "<button disabled ") : send}</div></div>`}`;
-}
-function trace() {
-  if (busy || !last)
-    return `<div class="scroll muted">${busy ? "运行结束后可查看轨迹。" : "先发送一个问题，查看各步骤的实际执行情况。"}</div>`;
-  const r = last;
-  return `<div class="scroll"><div class="spread"><b>运行 #${r.id}</b>${runTag(r)}</div><p class="muted" style="margin:10px 0 20px">${time(r.ms)}${r.tokens == null ? "" : ` · ${r.tokens} tokens`} · v${r.version}</p>
- ${diagnostics.button(r)}
- ${flowUses(r.flow, "retrieve") ? `<div class="sm">检索设置 · ${retrievalLabel(r.flow, true)} · Top ${r.flow.top_k}</div>${r.hits.map((h, i) => item(esc(h.name) + " · 第 " + h.chunk + " 段", rankInfo(h), "file-text", "src:" + i)).join("")}` : ""}
- ${r.events.map((ev, i) => `<details ${i === 1 || (r.error && i === r.events.length - 1) ? "open" : ""}><summary><span class="flex">${I("chevron-right", "chev")}${nodes[ev.step][0]}${ev.node_id ? ` <small class="trunc">${esc(ev.node_id)}</small>` : ""}<span class="grow"></span>${time(ev.ms)}</span><div class="water"><i style="background:${nodes[ev.step][2]};width:${(100 * ev.ms) / Math.max(r.ms, 1)}%"></i></div></summary><pre>${esc(ev.detail)}</pre></details>`).join("")}
- <details><summary>运行配置快照</summary><pre>${esc(JSON.stringify(r.flow, null, 2))}</pre></details></div>`;
-}
-function testPanel() {
-  testSettings ??= { ...f };
-  return (
-    panelHead("检索测试") +
-    `<div class="scroll">${field("查询内容", `<textarea id="query" rows="2" placeholder="输入关键词或问题">${esc(keyword)}</textarea>`)}${retrievalFields(testSettings)}<div class="flex">${btn("测试检索", "search", "test", "primary")}<small>仅用于测试，不改工作流</small></div><div class="line"></div><div id="hits" aria-live="polite">${hits.length ? hitResults() : ""}</div></div>`
-  );
-}
-function hitResults() {
-  return `<small>命中 ${hits.length} 个片段</small>${hits
-    .map((h, i) =>
-      item(
-        esc(h.name) + " · 第 " + h.chunk + " 段",
-        (rankInfo(h) ? rankInfo(h) + "<br>" : "") + esc(h.text.slice(0, 175)),
-        "file-text",
-        "hit:" + i,
-      ),
-    )
-    .join("")}`;
-}
 function showSide(v = side) {
   side = v;
   $("panel").hidden = !v;
@@ -920,121 +563,6 @@ function showSide(v = side) {
   fit();
 }
 
-function indexStatus() {
-  const e = state.embedding;
-  const running = indexing || e?.running;
-  const ready = e?.available && e.total === e.indexed;
-  const text = !e?.enabled
-    ? "未启用"
-    : running
-      ? "正在生成向量"
-      : !e.available
-        ? "服务离线"
-        : !e.total
-          ? "等待导入"
-          : ready
-            ? "已就绪"
-            : "待补齐";
-  const note = !e?.enabled
-    ? "设置 FORGEMIND_EMBED_PORT 后重启。Mac 启动器自动配置。关键词检索仍可使用。"
-    : !e.available
-      ? "请检查向量模型服务，恢复后刷新状态。关键词检索仍可使用。"
-      : `${esc(e.model)} · ${e.indexed} / ${e.total} 个片段${!ready ? " · 可先用关键词检索" : ""}`;
-  return `<div class="vector-status"><div class="grow"><div class="flex"><b>向量索引</b>${tag(text, ready && e.total && !running)}</div>
-    <small>${note}</small>${e?.error ? `<small class="error">${esc(e.error)}</small>` : ""}</div>
-    <div class="flex">${ib("refresh-cw", "indexRefresh", "刷新索引状态")}<button class="border" data-do="index" ${!e?.enabled || !e.available || running || ready ? "disabled" : ""}>${I("layers")}补齐向量</button></div></div>`;
-}
-function scheduleIndexRefresh(force = false) {
-  clearTimeout(indexTimer);
-  if (force || state.embedding?.running || indexing) {
-    indexTimer = setTimeout(() => refreshIndex().catch(failure), 1500);
-  }
-}
-async function refreshIndex() {
-  // Do not re-render forms or replace the current workflow while editing.
-  const current = state;
-  const next = await api("/state?scope=index");
-  if (current !== state) return;
-  const docsChanged =
-    next.docs.length !== state.docs.length ||
-    next.docs.some(
-      (d, i) =>
-        d.id !== state.docs[i].id || d.created_at !== state.docs[i].created_at,
-    );
-  state.embedding = next.embedding;
-  state.docs = next.docs;
-  if (docsChanged) {
-    if ($("doclist")) {
-      const selected = all("#doclist input:checked").map((el) => +el.value);
-      $("doclist").innerHTML = docChoices(selected);
-    }
-    hits = [];
-    if ($("hits")) $("hits").replaceChildren();
-    if (tab === 2) {
-      const filter = $("filter")?.value;
-      $("surface").innerHTML = knowledge();
-      if (filter && $("filter")) {
-        $("filter").value = filter;
-        $("filter").dispatchEvent(new Event("input", { bubbles: true }));
-      }
-    } else drawGraph();
-  }
-  if ($("indexStatus")) {
-    $("indexStatus").innerHTML = indexStatus();
-    for (const d of state.docs) {
-      const el = $("count-" + d.id);
-      if (el) el.textContent = vectorCount(d);
-    }
-  }
-  if ($("chatWarning"))
-    $("chatWarning").textContent =
-      scopeWarning({ document_ids: f.document_ids || [] }) || vectorWarning(f);
-  updateRetrieval();
-  scheduleIndexRefresh();
-}
-function vectorCount(d) {
-  return state.embedding?.enabled
-    ? `${d.indexed ?? 0} / ${d.chunks}`
-    : "未启用";
-}
-async function fillVectors() {
-  if (indexing || state.embedding?.running) return;
-  indexing = true;
-  $("indexStatus").innerHTML = indexStatus();
-  scheduleIndexRefresh();
-  let result;
-  try {
-    result = await api("/index", "POST", {});
-  } finally {
-    indexing = false;
-    await refreshIndex();
-  }
-  notify(`本次补齐 ${result.indexed} 个片段`);
-}
-function knowledge() {
-  const docs = state.docs;
-  return page(
-    "本地知识库",
-    `${docs.length} 份文档 · ${docs.reduce((a, d) => a + d.chunks, 0)} 个片段 · 当前工作区共享`,
-    `<div id="indexStatus" aria-live="polite">${indexStatus()}</div>` +
-      (docs.length
-        ? `<label class="search">${I("search")}<input type="search" id="filter" placeholder="搜索文档名称" aria-label="搜索文档名称"></label>` +
-          table(
-            ["文档名称", "ID", "分段", "向量进度", "大小", "更新时间", "操作"],
-            docs.map((d) => [
-              linkTitle(d.name, "file-text", "doc:" + d.id),
-              "#" + d.id,
-              d.chunks,
-              `<span id="count-${d.id}">${vectorCount(d)}</span>`,
-              Math.ceil(d.size / 1024) + " KB",
-              date(d.created_at),
-              btn("删除", "", "removeDoc:" + d.id),
-            ]),
-          ) +
-          '<p class="empty" id="empty" hidden>没有匹配的文档。</p>'
-        : `<div class="empty">导入资料后可查看正文、检索片段，并在工作流中引用。</div>${btn("导入入门指南", "book-open", "guide", "border")}`),
-  );
-}
 function providerPage() {
   const p = state.provider;
   return page(
@@ -1071,211 +599,12 @@ function services() {
  <h3>MCP · 标准输入输出</h3>${!["127.0.0.1", "localhost"].includes(location.hostname) ? ui("请在运行 Studio 的主机配置本地 stdio 客户端或使用上方 HTTPS API。", "Configure stdio on the Studio host or use the HTTPS API above.") : `<p>保持工作台运行，将以下配置中的服务器添加到本机 MCP 客户端。客户端可调用所有已发布的工具，回答可能包含资料原文。工作流暂停时会返回待审批的运行编号，请到人工审批查看。</p><pre id="mcp">${esc(JSON.stringify({ mcpServers: { forgemind: { command: state.me.team ? "forgemind" : state.executable, args: ["mcp"], env: { FORGEMIND_PORT: location.port, ...(state.me.team ? { FORGEMIND_ACCESS_TOKEN: "<personal-access-token>" } : {}) } } } }, null, 2))}</pre>${btn("复制配置", "copy", "copyMcp", "border")}`}`,
   );
 }
-function pages() {
-  nav();
-  head();
-  if (tab === 11) return quickStart.render();
-  if (tab === 1) return board();
-  if (tab === 10) {
-    $("surface").innerHTML = dashboard.render();
-    dashboard.bind();
-    return;
-  }
-  if (tab === 8 || tab === 9) {
-    $("surface").innerHTML = tab === 8 ? automationPage() : membersPage();
-    return;
-  }
-  $("surface").innerHTML =
-    tab === 0
-      ? page(
-          "智能体配置",
-          "配置当前工作流的模型行为和检索策略。切换工作流可以维护不同的助手。",
-          `<div class="config">${flowFields()}${btn("保存版本", "check", "save", "primary")}<div class="line"></div>${item("模型服务", esc(state.provider.model), "box", "nav:4")}${item("本地知识库", state.docs.length + " 份文档", "book-open", "nav:2")}${item("业务工具", "从 OpenAPI、Swagger 或 MCP 接入工具", "plug", "nav:6")}</div>`,
-        )
-      : tab === 2
-        ? knowledge()
-        : tab === 3
-          ? services()
-          : tab === 4
-            ? providerPage()
-            : tab === 6
-              ? toolsPage()
-              : tab === 7
-                ? approvalsPage()
-                : runHistory.render();
-  if (tab === 5) runHistory.bind();
-}
-async function navigate(i, historyScope) {
-  $("app").classList.remove("show");
-  if (state.me.role === "editor" && [4, 7, 8, 9].includes(i))
-    throw Error("当前角色没有此权限");
-  if (i === 8) await loadAutomations();
-  if (i === 9) members = await api("/members");
-  if (i === 6) tools = await api("/tools");
-  if (i === 7) {
-    approvals = await api("/runs?approvals=true");
-    state.waiting = approvals.filter((r) => r.status === "waiting").length;
-  }
-  if (i === 5)
-    await runHistory.load(tab === 5 ? "refresh" : "first", historyScope);
-  if (i === 10) await dashboard.load();
-  if (inspectingRun() || inspectingRun(i)) last = null;
-  if (i < 2 && activeChat) {
-    try {
-      await readChat(activeChat.id);
-    } catch (error) {
-      activeChat.uncertain = true;
-      notify(error.message);
-    }
-  }
-  if (tab === 11 && i !== 11) quickStart.dismiss();
-  tab = i;
-  dirty = false;
-  pages();
-  showSide(innerWidth > 880 ? (i < 2 ? "chat" : i === 2 ? "search" : "") : "");
-  $("surface").scrollTop = 0;
-}
-async function execute(s) {
-  if (busy) return;
-  const blocked = chatBlock(activeChat);
-  if (blocked) {
-    showSide("chat");
-    notify(blocked);
-    return;
-  }
-  if (!s.trim()) {
-    showSide("chat");
-    $("message")?.focus();
-    return;
-  }
-  busy = true;
-  buffer = s.trim();
-  head();
-  showSide("chat");
-  try {
-    if (activeChat) {
-      const previous = activeChat;
-      await readChat(previous.id);
-      if (chatChanged(previous) || chatBlock(activeChat)) {
-        notify(
-          chatBlock(activeChat) ||
-            ui(
-              "会话已更新。请先核对最新结果，本次未发送。",
-              "Chat updated. Check the latest result. Your message was not sent.",
-            ),
-        );
-        return;
-      }
-    }
-    const previous = activeChat;
-    last = null;
-    try {
-      last = await api(flowPath() + "/run", "POST", {
-        question: buffer,
-        conversation_id: previous?.id,
-        expected_provider: state.provider,
-        version: entry.version,
-      });
-    } catch (error) {
-      if (!previous) throw error;
-      // The server may have committed a turn even if its HTTP reply was lost.
-      // Only read receipts here. Never retry the workflow automatically.
-      try {
-        await readChat(previous.id);
-      } catch {
-        previous.uncertain = true;
-        throw error;
-      }
-      if (chatChanged(previous)) {
-        if (last?.question === buffer) setTestInput("");
-        notify(
-          ui(
-            "已恢复会话，请核对最新结果，勿重复发送。",
-            "Chat restored. Check the latest result before sending again.",
-          ),
-        );
-        return;
-      }
-      if (activeChat.status === "running") activeChat.uncertain = true;
-      throw error;
-    }
-    setTestInput("");
-    if (activeChat) {
-      activeChat.count++;
-      activeChat.last_run_id = last.id;
-      activeChat.messages.push({ id: last.id, question: last.question });
-      syncChatRun(last);
-    }
-    if (last.status === "waiting") {
-      state.waiting++;
-      nav();
-    }
-  } finally {
-    busy = false;
-    head();
-    showSide("chat");
-  }
-}
 function publication() {
   showDialog(
     "发布到本机",
     `<h2>${esc(f.name)} · v${entry.version}</h2><p class="empty">本机应用页、API 和 MCP 客户端可调用此版本。以后修改草稿需重新发布。重新发布将使旧发布中的待审批申请失效。</p>${toolNotice(f)}${flowUses(f, "retrieve") ? `<p class="story">${retrievalLabel(f)} · Top ${f.top_k}。使用范围内文档的最新内容。</p>` : ""}${entry.published ? tag("将替换已发布的 v" + entry.published) : ""}<pre>${esc(endpoint(entry.id))}</pre>`,
     btn("取消", "", "close", "border") +
       btn("确认发布", "upload", "on", "primary"),
-  );
-}
-function importDialog() {
-  showDialog(
-    "导入知识库",
-    field(
-      "选择文件",
-      '<input type="file" id="files" multiple accept=".md,.markdown,.txt,.pdf">',
-      "支持 UTF-8 文本、Markdown 和带文字的 PDF。每份 ≤10 MiB，正文 ≤8 MiB。成功后同名文档将被替换。" +
-        (state.embedding?.enabled
-          ? "导入后后台生成向量，关键词检索可立即使用。"
-          : ""),
-    ) + '<p id="progress"></p>',
-    btn("取消", "", "close", "border") +
-      btn("导入并索引", "upload", "add", "primary"),
-  );
-}
-async function upload(files) {
-  if (!files.length) throw Error("请选择文档");
-  const failed = [];
-  let ok = 0;
-  for (const file of files) {
-    if ($("progress")) $("progress").textContent = "正在处理 " + file.name;
-    const data = new FormData();
-    data.append("file", file);
-    try {
-      await api("/docs", "POST", data);
-      ok++;
-    } catch (e) {
-      failed.push(file.name + " · " + e.message);
-    }
-  }
-  $("dialog").close();
-  hits = [];
-  keyword = "";
-  last = null;
-  await refresh();
-  await navigate(tab);
-  if (ok && state.embedding?.enabled) scheduleIndexRefresh(true);
-  if (failed.length)
-    showDialog(
-      `已导入 ${ok} 个文件`,
-      `<p class="error">${esc(failed.join("\n"))}</p>`,
-    );
-  else notify(`已导入 ${ok} 个文件`);
-}
-function docExcerpt(hit) {
-  showDialog(
-    "检索片段",
-    `<b>${esc(hit.name)} · 第 ${hit.chunk} 段</b><p class="sm">${rankInfo(hit)}</p><div class="line"></div><p translate="no" class="story">${esc(hit.text)}</p>`,
-    (state.docs.some((d) => d.id === hit.id)
-      ? btn("查看当前原文", "file-text", "doc:" + hit.id, "border")
-      : "<small>原文已删除，当前为运行快照。</small>") +
-      btn("关闭", "", "close", "primary"),
   );
 }
 async function copy(s) {
@@ -1360,6 +689,7 @@ async function action(a) {
     notify("请等待当前运行完成");
     return;
   }
+  if (key === "nav" && !canVisit(n)) throw Error("当前角色没有此权限");
   const editing = Boolean(f.graph && tab === 1 && mode === "graph");
   const keepDraft =
     editing && ["config", "node", "dismiss", "graph"].includes(key);
@@ -1423,6 +753,8 @@ async function action(a) {
   if (await workflowEdits.action(a)) return;
   if (await designerAction(a)) return;
   if (await workspaceAction(a)) return;
+  if (await knowledgeAction(key, n)) return;
+  if (await trialAction(key, val)) return;
   if (await automationAction(a)) return;
   if (await toolAction(a)) {
     if (key === "approve" || key === "reject") {
@@ -1653,46 +985,6 @@ async function action(a) {
       }
       break;
     }
-    case "run":
-      if (side !== "chat" && !$("sampleQ")) {
-        showSide("chat");
-        $("message")?.focus();
-        break;
-      }
-      await execute($("sampleQ")?.value ?? buffer);
-      break;
-    case "send":
-      await execute(buffer);
-      break;
-    case "rerun":
-      if (canReplaceInput(last.question)) await execute(last.question);
-      break;
-    case "sampleYes":
-    case "sampleNo":
-    case "sampleOrder":
-    case "example": {
-      const sample =
-        key === "example"
-          ? "单个文档上限为多少？"
-          : key === "sampleOrder"
-            ? val
-            : branchSample(key === "sampleYes");
-      if (!canReplaceInput(sample)) break;
-      setTestInput(sample);
-      $("message").value = buffer;
-      $("message").focus();
-      break;
-    }
-    case "clear":
-      if (!canReplaceInput("")) break;
-      activeChat = null;
-      last = null;
-      setTestInput("");
-      showSide("chat");
-      break;
-    case "copy":
-      await copy(last.answer);
-      break;
     case "publish":
       publication();
       break;
@@ -1725,103 +1017,6 @@ async function action(a) {
       break;
     case "copyMcp":
       await copy($("mcp").textContent);
-      break;
-    case "import":
-      importDialog();
-      break;
-    case "index":
-      fillVectors().catch(failure);
-      break;
-    case "indexRefresh":
-      await refreshIndex();
-      notify("已刷新索引状态");
-      break;
-    case "add":
-      {
-        const files = [...$("files").files];
-        const duplicates = files
-          .map((d) => d.name.trim())
-          .filter(
-            (name, i, all) =>
-              state.docs.some((d) => d.name === name) ||
-              all.indexOf(name) !== i,
-          );
-        if (
-          duplicates.length &&
-          !confirm("确认替换以下同名文档？\n" + duplicates.join("\n"))
-        )
-          break;
-        await upload(files);
-      }
-      break;
-    case "guide": {
-      const name = "ForgeMind-入门指南.md";
-      if (
-        state.docs.some((d) => d.name === name) &&
-        !confirm("将替换同名文档，继续？")
-      )
-        return;
-      const response = await fetch("/guide.md");
-      if (!response.ok) throw Error("入门指南读取失败");
-      await upload([new File([await response.text()], name)]);
-      break;
-    }
-    case "doc": {
-      const d = await api("/docs/" + n);
-      showDialog(
-        esc(d.doc.name),
-        `<p class="sm">${d.doc.chunks} 个片段 · ${date(d.doc.created_at)}</p><div class="line"></div><p translate="no" class="story">${esc(d.body)}</p>`,
-      );
-      break;
-    }
-    case "src":
-      docExcerpt(last.hits[n]);
-      break;
-    case "hit":
-      docExcerpt(hits[n]);
-      break;
-    case "test": {
-      const testButton = q('[data-do="test"]');
-      testButton.disabled = true;
-      const settings = testSettings;
-      const query = (keyword = $("query").value);
-      hits = [];
-      $("hits").textContent = "正在检索…";
-      try {
-        if (!query.trim()) throw Error("请输入查询内容。");
-        const { retrieval, document_ids, top_k } = checkedRetrieval();
-        const result = await api("/search", "POST", {
-          query,
-          k: top_k,
-          retrieval,
-          document_ids,
-        });
-        if (settings !== testSettings || keyword !== query || !$("hits")) break;
-        hits = result;
-        $("hits").innerHTML = hits.length
-          ? hitResults()
-          : "<p class='muted'>所选范围没有匹配片段，请调整查询内容或文档范围。</p>";
-      } catch (e) {
-        if (settings === testSettings && keyword === query && $("hits"))
-          $("hits").innerHTML = `<p class="error">${esc(e.message)}</p>`;
-      } finally {
-        testButton.disabled = false;
-        if (state.embedding?.running) refreshIndex().catch(failure);
-      }
-      break;
-    }
-    case "removeDoc":
-      if (
-        confirm(
-          "删除此文档和检索索引？指定此文档的工作流需要重新配置范围。已有运行记录中的快照会保留。",
-        )
-      ) {
-        await api("/docs/" + n, "DELETE");
-        hits = [];
-        last = null;
-        await refresh();
-        await navigate(2);
-      }
       break;
     case "saveModel": {
       const provider = {
@@ -1900,28 +1095,7 @@ document.addEventListener("input", (e) => {
   const t = e.target;
   if (t.id === "message" || t.id === "sampleQ") setTestInput(t.value, true);
   if (t.id === "temp") $("tempval").textContent = t.value;
-  if (t.id === "kind" && $("kindhint")) {
-    $("kindhint").textContent = kinds[+t.value][2];
-    updateRetrieval();
-  }
-  if (t.closest(".retrieval")) updateRetrieval();
-  if (side === "search" && (t.id === "query" || t.closest(".retrieval"))) {
-    keyword = $("query").value;
-    testSettings = readRetrieval();
-    hits = [];
-    $("hits").replaceChildren();
-    return;
-  }
-  if (t.id === "filter") {
-    let count = 0;
-    all("tbody tr").forEach((row) => {
-      row.hidden = !row.cells[0].textContent
-        .toLowerCase()
-        .includes(t.value.toLowerCase());
-      if (!row.hidden) count++;
-    });
-    $("empty").hidden = !!count;
-  }
+  if (knowledgeInput(t)) return;
   if (
     !t.closest("dialog") &&
     ((t.closest(".graph-editor") && t.id !== "sampleQ") ||
@@ -1997,85 +1171,12 @@ document.body.classList.toggle(
   "dark",
   localStorage.getItem("theme") === "dark",
 );
-// Refresh pending requests from an app or MCP without discarding local edits.
-let checkingQueue = false;
-async function updateQueue() {
-  const blocked = () =>
-    !state || document.hidden || pending || busy || dirty || $("dialog").open;
-  if (checkingQueue || blocked()) return;
-  checkingQueue = true;
-  try {
-    const summary = await api("/approvals/waiting");
-    if (blocked()) return;
-    if (state.waiting !== summary.count) {
-      state.waiting = summary.count;
-      nav();
-    }
-    if (
-      tab === 7 &&
-      (summary.latest !==
-        (approvals.find((r) => r.status === "waiting")?.id ?? null) ||
-        summary.count !==
-          approvals.filter((r) => r.status === "waiting").length ||
-        approvals.some((r) => r.status === "processing"))
-    ) {
-      const rows = await api("/runs?approvals=true");
-      if (!blocked() && tab === 7) {
-        approvals = rows;
-        $("surface").innerHTML = approvalsPage();
-      }
-    }
-    if (
-      last?.approval &&
-      ["waiting", "processing"].includes(last.status) &&
-      !blocked()
-    ) {
-      const current = await api("/runs/" + last.id);
-      if (
-        !blocked() &&
-        current.id === last?.id &&
-        current.status !== last.status
-      )
-        updateReviewedRun(current);
-    }
-  } catch {
-    // A background check must never hide the editor or resend a request.
-  } finally {
-    checkingQueue = false;
-  }
-}
-function openTemplatesLink() {
-  const target = {
-    "#start": "nav:11",
-    "#edit": "edit-flow",
-    "#designer": "designer",
-    "#templates": "templates",
-    "#tools": "nav:6",
-    "#automations": "nav:8",
-    "#history": "nav:5",
-    "#dashboard": "nav:10",
-    "#versions": "versions",
-    "#members": state.me.team ? "nav:9" : null,
-    "#approvals": "nav:7",
-  }[location.hash];
-  if (!target) return;
-  history.replaceState(null, "", location.pathname + location.search);
-  if (
-    pending ||
-    !designerAction.close() ||
-    !workflowEdits.close() ||
-    !workflowVersions.close() ||
-    !diagnostics.close()
-  )
-    return;
-  return dispatch(target);
-}
 refresh()
   .then(() => navigate(quickStart.firstVisit() ? 11 : 1))
   .then(() => {
-    window.addEventListener("hashchange", openTemplatesLink);
+    window.addEventListener("hashchange", openStudioLink);
     window.addEventListener("focus", updateQueue);
     setInterval(updateQueue, 15000);
-    return openTemplatesLink();
+    return openStudioLink();
   })
   .catch(failure);

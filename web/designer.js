@@ -2,7 +2,13 @@
 // Kept separate from the open workflow. Only Save creates a new entry.
 const designerAction = (() => {
   let session;
-  const demo = (t) => t.url.startsWith("https://practice.forgemind.invalid/");
+  const demo = orderPractice.isDemo;
+  // Match the preview endpoint's default scope. Never combine practice tools
+  // and a live catalog in a preselected example.
+  function defaultTools() {
+    const live = tools.filter((t) => !demo(t));
+    return live.length ? live : tools;
+  }
   const examples = () => ({
     practice: ui(
       "输入订单号，查订单，再按商品编号查库存。库存低于 5 时，经人工审批创建客服工单，否则返回库存。",
@@ -26,7 +32,7 @@ const designerAction = (() => {
           text: "Create support ticket",
         }[t.input_field] || t.name
       : t.name;
-  const pick = (id) => tools.find((t) => t.id === id);
+  const pick = registeredTool;
   const input = (t) =>
     t.request_schema
       ? Object.values(t.request_schema)
@@ -129,10 +135,10 @@ const designerAction = (() => {
     if (dirty)
       throw Error(ui("请先保存当前编辑内容。", "Save current changes first."));
     tools = await api("/tools");
-    const ids = tools
-      .filter((t) => !demo(t) || tools.every(demo))
-      .map((t) => t.id);
-    const practice = state.me.role === "admin" || tools.some(demo);
+    const ids = defaultTools().map((t) => t.id);
+    const admin = state.me.role === "admin";
+    const practice = admin || orderPractice.select(tools);
+    const starter = practice || orderPractice.select(tools, true);
     showDialog(
       I("spark", "blue") + " " + ui("AI 生成工作流", "AI workflow designer"),
       `
@@ -141,12 +147,12 @@ const designerAction = (() => {
         <label for="design-request">${ui("你想自动完成什么？", "What should this workflow do?")}</label>
         <textarea id="design-request" rows="4" maxlength="1000" placeholder="${esc(ui("例如，查询订单后按商品编号查库存，库存低于 5 时经审批创建工单。", "Example: Find an order, check stock by SKU, and request approval to create a ticket if stock is below 5."))}"></textarea>
         <div class="design-examples">
-          ${practice ? btn(ui("试用对话修改", "Try AI editing"), "spark", "design-starter", "blue") : ""}
+          ${starter ? btn(ui("试用对话修改", "Try AI editing"), "spark", "design-starter", "blue") : ""}
           ${practice ? btn(ui("试用订单流程", "Try order flow"), "play", "design-practice", "blue") : ""}
           ${btn(ui("知识库问答", "Knowledge base"), "book-open", "design-search", "blue")}
           ${tools.length ? btn(ui("查订单与库存", "Stock lookup"), "search", "design-stock", "blue") : ""}
         </div>
-        <small id="design-help">${state.me.role === "admin" && !tools.some(demo) ? ui("试用会添加 3 个本地练习工具，数据为模拟数据。", "The order example adds three local tools with simulated data.") : ""}</small>
+        <small id="design-help">${admin && !tools.some(demo) ? ui("试用会添加 3 个本地练习工具，数据为模拟数据。", "The order example adds three local tools with simulated data.") : ""}</small>
         <div class="design-mode"><label for="design-mode">${ui("生成方式", "Planner")}</label>${select(
           "design-mode",
           [
@@ -200,11 +206,12 @@ const designerAction = (() => {
       $("design-mode").value = "local";
     const ids = items?.map((t) => t.id);
     if (ids) $("design-list").innerHTML = toolRows(ids);
+    const { low, normal, high } = orderPractice.orders;
     $("design-help").textContent =
       kind === "practice"
         ? ui(
-            "默认用本地规则，可切换到 AI。FM2048 的模拟库存为 2，FM4096 为 8，FM1024 为 12。",
-            "Starts with local rules. You can switch to AI. FM2048 has 2 simulated units, FM4096 has 8, FM1024 has 12.",
+            `默认用本地规则，可切换到 AI。${low.id} 的模拟库存为 ${low.stock}，${normal.id} 为 ${normal.stock}，${high.id} 为 ${high.stock}。`,
+            `Starts with local rules. You can switch to AI. ${low.id} has ${low.stock} simulated units, ${normal.id} has ${normal.stock}, ${high.id} has ${high.stock}.`,
           )
         : kind === "search"
           ? ui(
@@ -342,6 +349,22 @@ const designerAction = (() => {
     q('[data-do="design-save"]').hidden = false;
     $("design-result").scrollIntoView({ block: "nearest" });
   }
+  function preview(requirement, ids, mode, pointers, signal) {
+    return api(
+      "/designer/preview",
+      "POST",
+      {
+        requirement,
+        mode,
+        language: fmLang,
+        expected_provider: mode === "ai" ? state.provider : undefined,
+        tool_ids: ids,
+        pointers,
+      },
+      signal,
+    );
+  }
+
   async function design() {
     const s = session,
       starter = s.example === "starter",
@@ -369,21 +392,15 @@ const designerAction = (() => {
       "Checking tools, fields and approval paths…",
     );
     try {
-      const result = await api(
-        "/designer/preview",
-        "POST",
-        {
-          requirement,
-          mode: $("design-mode").value,
-          language: fmLang,
-          expected_provider: state.provider,
-          tool_ids: ids,
-          pointers,
-        },
+      const result = await preview(
+        requirement,
+        ids,
+        $("design-mode").value,
+        pointers,
         s.controller.signal,
       );
       if (session === s && $("dialog").open && layout.isConnected) {
-        if (starter) result.sample = "FM4096";
+        if (starter) result.sample = orderPractice.orders.normal.id;
         render(result);
         q('[data-do="design-save"]').textContent = starter
           ? ui("保存草稿并开始对话", "Save draft & start editing")
@@ -496,46 +513,29 @@ const designerAction = (() => {
     }
     if (action === "design-practice" || action === "design-starter") {
       const s = session;
+      const starter = action === "design-starter";
       const layout = $("design-layout");
       layout.inert = true;
-      let items;
+      let selection;
       try {
-        items =
-          state.me.role === "admin"
-            ? await api("/designer/practice", "POST", {})
-            : tools.filter(demo);
-        if (session !== s) return true;
-        tools = await api("/tools");
+        selection = await orderPractice.prepare({ starter, withCatalog: true });
         if (session !== s) return true;
       } finally {
         layout.inert = false;
       }
-      if (action === "design-starter") {
-        const start = items.find((t) => t.input_field === "order" && demo(t));
-        if (!start)
-          throw Error(
-            ui(
-              "请管理员安装练习工具。",
-              "Ask an administrator to add the practice tools.",
-            ),
-          );
-        setExample("starter", [start]);
+      tools = selection.catalog;
+      setExample(starter ? "starter" : "practice", selection.items);
+      if (starter) {
         $("design-help").textContent = ui(
           "默认用本地规则，可切换到 AI。保存后继续对话，添加库存查询和低库存审批。",
           "Starts with local rules. You can switch to AI. Save to add a stock check and approval in conversation.",
         );
         await design();
-      } else setExample("practice", items);
+      }
     }
     if (action === "design-search") setExample("search", []);
     if (action === "design-stock")
-      setExample(
-        "stock",
-        tools.filter(
-          (t) =>
-            t.method === "GET" && (!tools.some((u) => !demo(u)) || !demo(t)),
-        ),
-      );
+      setExample("stock", defaultTools().filter((t) => t.method === "GET"));
     if (action === "design-preview") await design();
     if (action === "design-save") await save();
     return true;
@@ -543,12 +543,6 @@ const designerAction = (() => {
   return Object.assign(handle, {
     close,
     hasUnsavedChanges,
-    practicePlan: (ids) =>
-      api("/designer/preview", "POST", {
-        requirement: examples().practice,
-        mode: "local",
-        language: fmLang,
-        tool_ids: ids,
-      }),
+    practicePlan: (ids) => preview(examples().practice, ids, "local"),
   });
 })();

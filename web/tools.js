@@ -250,106 +250,10 @@ async function useTool(t, agent) {
       ? "已创建带审批的工作流。试运行时需先核对并批准请求。"
       : agent
         ? "已创建 Agent 工作流，请使用支持工具调用的模型。"
-        : "已创建工具工作流。试运行会发送真实请求。",
+        : orderPractice.isDemo(t)
+          ? ui("已创建本地练习工作流。试运行使用模拟数据。", "Practice workflow created. Runs use simulated data.")
+          : "已创建工具工作流。试运行会发送真实请求。",
   );
-}
-
-// Only summarize a fully local order exercise. A removed binding, mixed graph,
-// or explicit notification must keep the ordinary result and request preview.
-function practiceOrder(run) {
-  const graph = run.flow?.graph;
-  if (!graph || run.approval?.notify) return false;
-  const base = "https://practice.forgemind.invalid/";
-  let startsWithOrder = false;
-  for (const node of graph.nodes) {
-    if (node.notify) return false;
-    if (["approval", "map", "template", "branch", "json"].includes(node.kind))
-      continue;
-    if (node.kind !== "tool") return false;
-    const tool = registeredTool(node.tool_id);
-    if (!tool || tool.method !== node.method || tool.mcp_tool) return false;
-    const order = tool.url === base + "orders" && node.method === "GET";
-    if (node.id === graph.start) startsWithOrder = order;
-    if (
-      !order &&
-      !(tool.url === base + "inventory" && node.method === "GET") &&
-      !(tool.url === base + "tickets" && node.method === "POST")
-    ) return false;
-  }
-  const a = run.approval;
-  if (!a) return startsWithOrder;
-  return (
-    startsWithOrder &&
-    a.tool?.url === base + "tickets" &&
-    a.tool.method === "POST" &&
-    graph.nodes.some((n) => n.id === a.next && n.tool_id === a.tool.id)
-  );
-}
-
-function practiceReceipt(r, inReview = false) {
-  if (!practiceOrder(r)) return "";
-  const waiting = r.status === "waiting";
-  const rejected = r.status === "rejected";
-  const output = r.structured_output;
-  const fields = [[ui("订单号", "Order"), r.question]];
-  let title, hint, raw;
-  if (waiting || rejected) {
-    if (!r.approval) return "";
-    // Use the saved variable map, never the current inventory or a guessed threshold.
-    const nodes = r.flow.graph.nodes;
-    const inventory = nodes.find((node) =>
-      node.kind === "tool" &&
-      registeredTool(node.tool_id)?.url === "https://practice.forgemind.invalid/inventory",
-    );
-    const map = nodes.find((n) => n.id === inventory?.next && n.kind === "map");
-    const value = (path) => r.approval.vars?.[map?.fields.find((f) => f.pointer === path)?.name];
-    const sku = value("/sku");
-    const available = value("/available");
-    if (typeof sku === "string") fields.push([ui("商品编号", "SKU"), sku]);
-    if (Number.isInteger(available)) fields.push([ui("可用库存", "Available"), available]);
-    title = rejected
-      ? ui("申请已拒绝，未创建模拟工单", "Request rejected. No simulated ticket was created.")
-      : ui("创建模拟工单前需要审批", "Approval needed for a simulated ticket");
-    hint = rejected
-      ? ui("可在审批详情查看备注。", "Check the review details for notes.")
-      : state.me.role === "editor"
-        ? ui("等待管理员或审批员处理。", "Waiting for an admin or reviewer.")
-        : ui("通过后仅在本地生成工单编号。", "Approval creates a ticket ID locally.");
-  } else if (
-    r.status === "succeeded" && output?.found === true &&
-    output.input === r.question && typeof output.sku === "string"
-  ) {
-    const stocked = Number.isInteger(output.available);
-    const ticket = r.approval?.decision === true && output.id === "DEMO-" + r.id;
-    if (r.approval && !ticket) return "";
-    fields.push([ui("商品编号", "SKU"), output.sku]);
-    if (stocked) fields.push([ui("可用库存", "Available"), output.available]);
-    if (ticket) fields.push([ui("模拟工单", "Simulated ticket"), output.id]);
-    title = ticket
-      ? ui("已创建模拟工单", "Simulated ticket created")
-      : stocked
-        ? ui("已查到库存", "Stock checked")
-        : ui("已找到订单", "Order found");
-    hint = ticket
-      ? ui("可在审批详情查看提交内容。", "See the submitted request in review details.")
-      : ui("可在运行轨迹查看经过的节点。", "Open the trace to inspect the path taken.");
-    raw = JSON.stringify(output, null, 2);
-  } else if (r.status === "succeeded" && !r.approval && !output &&
-             (r.answer === "没有找到记录，已停止后续操作。输入为 " + r.question ||
-              r.answer === "No record found for " + r.question + ".")) {
-    title = ui("未找到模拟订单", "Practice order not found");
-    hint = ui("换用 FM4096 查看已有订单。", "Try FM4096 to check an existing order.");
-    raw = r.answer;
-  } else return "";
-
-  return `<section class="order-receipt" translate="no">
-    <small>${ui("本地练习", "Local practice")}</small>
-    <strong>${title}</strong>
-    <dl>${fields.map(([label, value]) =>
-      `<dt>${label}</dt><dd>${esc(value)}</dd>`).join("")}</dl>
-    ${!inReview || (waiting && state.me.role !== "editor") ? `<p>${hint}</p>` : ""}
-    ${raw ? `<details><summary>${I("chevron-right", "chev")}${output ? ui("原始 JSON", "Raw JSON") : ui("原始结果", "Raw result")}</summary><pre>${esc(raw)}</pre></details>` : ""}
-  </section>`;
 }
 
 function reviewSource(run) {

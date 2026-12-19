@@ -1,0 +1,128 @@
+//! Draft and published invocations share execution and receipt persistence.
+use crate::{
+    App, Error, Flow, Provider, Reply, approvals, auth, conflict, conversation, missing, runtime,
+};
+use anyhow::{Context, anyhow};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::post,
+};
+use rusqlite::{OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/api/flows/{id}/run", post(draft))
+        .route("/api/published/{id}/run", post(live))
+}
+
+#[derive(Deserialize)]
+struct Question {
+    conversation_id: Option<String>,
+    expected_provider: Option<Provider>,
+    question: String,
+    version: Option<i64>,
+}
+async fn draft(State(app): State<App>, Path(id): Path<i64>, Json(q): Json<Question>) -> Reply {
+    execute(app, id, q, false).await
+}
+async fn live(State(app): State<App>, Path(id): Path<i64>, Json(q): Json<Question>) -> Reply {
+    execute(app, id, q, true).await
+}
+async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
+    let _slot = app.slots.try_acquire().map_err(|_| {
+        Error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "同时最多运行 3 个任务".into(),
+        )
+    })?;
+    let question = q.question.trim().to_owned();
+    if question.is_empty() || question.chars().count() > 4000 {
+        return Err(anyhow!("问题应为 1 到 4000 字").into());
+    }
+    let (provider, key) = app.provider.read().await.clone();
+    let (version, f, expected, release) = app
+        .db(move |db| {
+            let sql = if live {
+                "SELECT json_extract(published,'$.version'),json_extract(published,'$.flow'),
+                    json_extract(published,'$.provider'),json_extract(published,'$.release')
+               FROM workflows WHERE id=? AND published IS NOT NULL"
+            } else {
+                "SELECT version,flow,NULL,NULL FROM workflows WHERE id=?"
+            };
+            Ok(db
+                .query_row(sql, [id], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                })
+                .optional()?)
+        })
+        .await?
+        .ok_or_else(missing)?;
+    let flow: Flow = serde_json::from_str(&f).context("工作流读取失败")?;
+    flow.validate()?;
+    if !live && flow.uses_model() && q.expected_provider.is_some_and(|p| p != provider) {
+        return Err(conflict());
+    }
+    if q.version.is_some_and(|v| v != version) {
+        return Err(conflict());
+    }
+    if let Some(snapshot) = expected
+        && flow.uses_model()
+        && json!(provider)
+            != serde_json::from_str::<Value>(&snapshot).context("模型快照读取失败")?
+    {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "模型配置已更改，请核对后重新发布".into(),
+        ));
+    }
+    let source = if live { "api" } else { "studio" };
+    let owner = auth::principal();
+    let turn = conversation::begin(
+        &app,
+        q.conversation_id,
+        id,
+        version,
+        source,
+        release.as_deref(),
+        &provider,
+    )
+    .await?;
+    let run = runtime::run_with_history(&app, flow, question, provider, &key, turn.history()).await;
+    let raw = approvals::stored(&run, &release);
+    let rid = app
+        .db(move |db| {
+            let tx = db.transaction()?;
+            tx.execute(
+                "INSERT INTO runs(workflow,version,source,data,owner) VALUES(?,?,?,?,?)",
+                params![id, version, source, raw, owner],
+            )?;
+            let rid = tx.last_insert_rowid();
+            turn.finish(&tx, rid)?;
+            tx.commit()?;
+            Ok(rid)
+        })
+        .await?;
+    let mut result = json!(run);
+    result["id"] = json!(rid);
+    result["version"] = json!(version);
+    if live && let Some(error) = run.error {
+        return Err(Error(StatusCode::BAD_GATEWAY, error));
+    }
+    if live && (run.approval.is_some() || auth::current().role == "runner") {
+        return Ok(Json(approvals::receipt(&result)));
+    }
+    if run.approval.is_some() {
+        result["source"] = json!(source);
+        result["workflow"] = json!(id);
+    }
+    Ok(Json(result))
+}

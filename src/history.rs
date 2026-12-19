@@ -15,6 +15,27 @@ const APPROVAL: &str = "json_type(data,'$.approval')='object'";
 const PRIORITY: &str = "CASE json_extract(data,'$.status')
                         WHEN 'waiting' THEN 0 WHEN 'processing' THEN 1 ELSE 2 END";
 
+// Match runtime::Run for records saved before explicit statuses existed.
+// Keep this identical for dashboard counts, history filters and run details.
+pub(crate) const STATUS_SQL: &str = "coalesce(nullif(json_extract(data,'$.status'),''),
+    CASE WHEN json_extract(data,'$.error') IS NULL THEN 'succeeded' ELSE 'failed' END)";
+
+// Resolve the task-local identity before crossing App::db's thread boundary.
+pub(crate) fn run_owner(viewer: auth::Identity) -> Result<Option<String>, Error> {
+    match viewer.role.as_str() {
+        "admin" => Ok(None),
+        "editor" => Ok(Some(viewer.name)),
+        _ => Err(Error(StatusCode::FORBIDDEN, "当前角色没有此权限".into())),
+    }
+}
+
+fn history_scope(viewer: auth::Identity) -> Result<(Option<String>, bool), Error> {
+    if viewer.role == "reviewer" {
+        return Ok((None, true));
+    }
+    Ok((run_owner(viewer)?, false))
+}
+
 pub fn init(db: &Connection) -> Result<()> {
     // auth::init adds the owner column to legacy workspaces. Keep the queue
     // index partial so ordinary runs never need a sort key for approvals.
@@ -41,21 +62,23 @@ pub struct HistoryFilter {
     end: Option<i64>,
 }
 
-const SELECT: &str = "SELECT id,created,workflow,version,source,json_extract(data,'$.flow.name'),
-       json_extract(data,'$.question'),json_extract(data,'$.ms'),
-       json_extract(data,'$.tokens'),json_extract(data,'$.error') IS NOT NULL,
-       coalesce(nullif(json_extract(data,'$.status'),''),
-         CASE WHEN json_extract(data,'$.error') IS NULL THEN 'succeeded' ELSE 'failed' END) AS run_status,
-       owner,reviewer FROM runs";
+fn summary_query(conditions: &str) -> String {
+    format!(
+        "SELECT id,created,workflow,version,source,json_extract(data,'$.flow.name'),
+          json_extract(data,'$.question'),json_extract(data,'$.ms'),
+          json_extract(data,'$.tokens'),{STATUS_SQL} AS run_status,owner,reviewer
+         FROM runs WHERE {conditions}"
+    )
+}
 
 // Keep the excerpt small, but don't hide a match beyond the first line.
 fn excerpt(question: &str, term: &str) -> String {
-    let offset = if term.is_empty() {
-        0
+    let offset = if term.bytes().any(|b| b.is_ascii_lowercase()) {
+        question.to_ascii_lowercase().find(term)
     } else {
-        question.to_ascii_lowercase().find(term).unwrap_or(0)
+        question.find(term)
     };
-    let start = question[..offset]
+    let start = question[..offset.unwrap_or(0)]
         .char_indices()
         .rev()
         .nth(6)
@@ -69,6 +92,7 @@ fn excerpt(question: &str, term: &str) -> String {
 }
 
 fn summary(row: &Row<'_>, term: &str) -> rusqlite::Result<Value> {
+    let status = row.get_ref(9)?.as_str()?;
     Ok(json!({
         "id": row.get::<_, i64>(0)?,
         "created": row.get::<_, i64>(1)?,
@@ -79,10 +103,10 @@ fn summary(row: &Row<'_>, term: &str) -> rusqlite::Result<Value> {
         "question": excerpt(row.get_ref(6)?.as_str()?, term),
         "ms": row.get::<_, i64>(7)?,
         "tokens": row.get::<_, Option<u64>>(8)?,
-        "failed": row.get::<_, bool>(9)?,
-        "status": row.get::<_, String>(10)?,
-        "owner": row.get::<_, String>(11)?,
-        "reviewer": row.get::<_, Option<String>>(12)?,
+        "failed": status == "failed",
+        "status": status,
+        "owner": row.get::<_, String>(10)?,
+        "reviewer": row.get::<_, Option<String>>(11)?,
     }))
 }
 
@@ -90,10 +114,11 @@ fn queue(db: &Connection, owner: Option<&str>) -> Result<Vec<Value>> {
     // Always return every open approval, then the latest 200 closed ones.
     // Use the same scope in the count and the listing, including for editors.
     let scope = format!("{APPROVAL} AND (?1 IS NULL OR owner=?1)");
-    let mut statement = db.prepare(&format!(
-        "{SELECT} WHERE {scope} ORDER BY {PRIORITY},id DESC
+    let conditions = format!(
+        "{scope} ORDER BY {PRIORITY},id DESC
          LIMIT 200 + (SELECT count(*) FROM runs WHERE {scope} AND ({PRIORITY}) < 2)"
-    ))?;
+    );
+    let mut statement = db.prepare(&summary_query(&conditions))?;
     let rows = statement.query_map([owner], |row| summary(row, ""))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -135,22 +160,25 @@ fn page(db: &Connection, owner: Option<&str>, filter: HistoryFilter) -> Result<V
     } else {
         "?3 IS NULL"
     };
-    let exact_id = term.strip_prefix('#').and_then(|id| id.parse::<i64>().ok());
-    let search = if exact_id.is_some() {
-        "id=?8"
-    } else {
-        "(?8='' OR instr('#'||id,?8)>0 OR instr(lower(owner),?8)>0
-              OR instr(lower(json_extract(data,'$.flow.name')),?8)>0
-              OR instr(lower(json_extract(data,'$.question')),?8)>0)"
+    let (search, query, excerpt_term) = match term.strip_prefix('#') {
+        Some(id) if id.parse::<i64>().is_ok() => ("id=?8", id, ""),
+        _ => (
+            "(?8='' OR instr('#'||id,?8)>0 OR instr(lower(owner),?8)>0
+                OR instr(lower(json_extract(data,'$.flow.name')),?8)>0
+                OR instr(lower(json_extract(data,'$.question')),?8)>0)",
+            term.as_str(),
+            term.as_str(),
+        ),
     };
-    let mut statement = db.prepare(&format!(
-        "{SELECT} WHERE id<=?1 AND {scope}
+    let conditions = format!(
+        "id<=?1 AND {scope}
          AND (?4 IS NULL OR workflow=?4)
          AND (?5 IS NULL OR created>=?5) AND (?6 IS NULL OR created<=?6)
          AND (?7 IS NULL OR run_status=?7)
          AND {search}
          ORDER BY id DESC LIMIT ?2"
-    ))?;
+    );
+    let mut statement = db.prepare(&summary_query(&conditions))?;
     let rows = statement.query_map(
         params![
             latest,
@@ -160,19 +188,18 @@ fn page(db: &Connection, owner: Option<&str>, filter: HistoryFilter) -> Result<V
             filter.start,
             filter.end,
             status,
-            exact_id.map_or_else(|| term.clone(), |id| id.to_string())
+            query
         ],
-        |row| summary(row, &term),
+        |row| summary(row, excerpt_term),
     )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub async fn list(State(app): State<App>, Query(filter): Query<HistoryFilter>) -> Reply {
-    let viewer = auth::current();
-    let owner = (viewer.role == "editor").then_some(viewer.name);
+    let (owner, reviewer_only) = history_scope(auth::current())?;
     let rows = app
         .db(move |db| {
-            if filter.approvals || viewer.role == "reviewer" {
+            if filter.approvals || reviewer_only {
                 queue(db, owner.as_deref())
             } else {
                 page(db, owner.as_deref(), filter)
@@ -185,15 +212,16 @@ pub async fn list(State(app): State<App>, Query(filter): Query<HistoryFilter>) -
 pub async fn record(State(app): State<App>, Path(id): Path<i64>) -> Reply {
     let viewer = auth::current();
     let team = viewer.team;
-    let editor = (viewer.role == "editor").then_some(viewer.name);
-    let reviewer_only = viewer.role == "reviewer";
-    let (data, version, source, workflow, owner, reviewer) = app
+    let (editor, reviewer_only) = history_scope(viewer)?;
+    let (data, version, source, workflow, owner, reviewer, status) = app
         .db(move |db| {
             Ok(db
                 .query_row(
-                    "SELECT data,version,source,workflow,owner,reviewer
-                     FROM runs WHERE id=?1 AND (?2 IS NULL OR owner=?2)
-                     AND (?3=0 OR json_type(data,'$.approval')='object')",
+                    &format!(
+                        "SELECT data,version,source,workflow,owner,reviewer,{STATUS_SQL}
+                         FROM runs WHERE id=?1 AND (?2 IS NULL OR owner=?2)
+                         AND (?3=0 OR {APPROVAL})"
+                    ),
                     params![id, editor, reviewer_only],
                     |row| {
                         Ok((
@@ -203,6 +231,7 @@ pub async fn record(State(app): State<App>, Path(id): Path<i64>) -> Reply {
                             row.get::<_, i64>(3)?,
                             row.get::<_, String>(4)?,
                             row.get::<_, Option<String>>(5)?,
+                            row.get::<_, String>(6)?,
                         ))
                     },
                 )
@@ -225,13 +254,7 @@ pub async fn record(State(app): State<App>, Path(id): Path<i64>) -> Reply {
         r["source"] = json!(source);
         r["workflow"] = json!(workflow);
     }
-    if r["status"].is_null() {
-        r["status"] = json!(if r["error"].is_null() {
-            "succeeded"
-        } else {
-            "failed"
-        });
-    }
+    r["status"] = Value::String(status);
     Ok(Json(r))
 }
 

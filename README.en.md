@@ -54,6 +54,8 @@ Open a saved order workflow and choose **AI edit**. To create your first draft, 
 
 ## Run locally
 
+The [code map (Chinese)](docs/code-map.md) links Studio actions to the corresponding browser modules, HTTP routes and database writes.
+
 Install a current stable Rust toolchain and a C compiler. No model or API key is required for your first workflow.
 
 ```sh

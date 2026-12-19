@@ -7,9 +7,8 @@ mod intent;
 mod topology;
 
 use crate::{
-    App, Change, Error, Flow, Provider, Reply, approvals, auth, automation, conflict, missing,
+    App, Error, Flow, Provider, Reply, auth, automation, conflict, drafts, missing,
     model::{self, Edit},
-    retrieval,
     tools::{self, Tool},
 };
 use anyhow::{Context, Result, anyhow, ensure};
@@ -336,19 +335,9 @@ async fn preview(
             if !current {
                 return Ok(None);
             }
-            retrieval::check_scope(&tx, &next.document_ids)?;
-            approvals::check_bindings(&tx, &next)?;
-            let waiting = tx.query_row(
-                "SELECT count(*) FROM runs
-                 WHERE workflow=? AND version=? AND source!='api'
-                   AND json_extract(data,'$.status')='waiting' AND (?3 IS NULL OR owner=?3)",
-                rusqlite::params![
-                    id,
-                    version,
-                    (viewer.role == "editor").then_some(viewer.name)
-                ],
-                |row| row.get::<_, usize>(0),
-            )?;
+            drafts::check_bindings(&tx, &next)?;
+            let owner = (viewer.role == "editor").then_some(viewer.name.as_str());
+            let waiting = drafts::pending(&tx, id, version, owner)?;
             Ok(Some((next, waiting)))
         })
         .await?
@@ -378,15 +367,6 @@ async fn confirm(
     }
     // Recreate only the signed operations. Do not accept a flow from the
     // client, re-run the model, or touch the published snapshot here.
-    let _ = crate::save(
-        State(app),
-        Path(id),
-        Json(Change {
-            version: Some(p.version),
-            flow: Some(json!(next)),
-            yaml: None,
-        }),
-    )
-    .await?;
+    drafts::save_generated(&app, id, p.version, next).await?;
     Ok(Json(json!({"id":id,"version":p.version+1})))
 }

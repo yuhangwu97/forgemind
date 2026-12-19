@@ -1,0 +1,340 @@
+"use strict";
+
+// The trial panel and read-only run inspector render the same saved response.
+function branchSample(yes) {
+  const root = f.graph?.nodes.find((n) => n.id === f.graph.start);
+  if (root?.kind !== "branch" || !["contains", "equals"].includes(root.op))
+    return "";
+  if (yes) return root.value;
+  return ["修改地址", "补开发票", "咨询售后"].find(
+    (q) => !q.includes(root.value),
+  );
+}
+function branchExamples() {
+  if (!branchSample(true)) return "";
+  return (
+    item(esc(branchSample(true)), "试试条件成立时的路径", "play", "sampleYes") +
+    item(esc(branchSample(false)), "试试没有匹配时的路径", "play", "sampleNo")
+  );
+}
+function toolNotice(flow) {
+  const bound = (flow.graph?.nodes || [])
+    .filter(isToolNode)
+    .flatMap((n) =>
+      n.kind === "agent"
+        ? n.tool_ids.map((tool_id) => ({ tool_id, method: "GET" }))
+        : [n],
+    );
+  const review = flowUses(flow, "approval");
+  const bot = flow.graph?.nodes.find((n) => n.kind === "approval")?.notify;
+  const approvalNotice = bot
+    ? `<p>${ui("审批通过后，已配置的机器人会发送真实群通知", "Approving sends a real group notice if the bot is configured")} · ${fmBotName(bot)}</p>`
+    : "";
+  if (!bound.length && !review) return "";
+  if (
+    bound.length &&
+    bound.every((n) => orderPractice.isDemo(registeredTool(n.tool_id)))
+  ) {
+    return `<div class="tool-notice"><b>${ui("本地练习", "Local practice")}</b><p>${ui("订单、库存和工单均为本地模拟数据。", "Orders, inventory and tickets are simulated locally.")}</p>${approvalNotice}</div>`;
+  }
+  return `<div class="tool-notice"><b>${bound.length ? "运行会调用实际业务接口" : "此流程含人工审批"}</b>${bound
+    .map((n) => {
+      const t = registeredTool(n.tool_id);
+      return `<div>${esc(t ? toolMethod(t) : n.method)} · ${esc(t?.name || "未绑定")}</div><small>${esc(t?.url || "请检查工具配置")}</small>`;
+    })
+    .join(
+      "",
+    )}${approvalNotice}<p>${bound.some((n) => n.method === "GET") ? "查询可能直接发送当前文本，请检查数据范围。" : ""}${review ? "进入审批后暂停，通过后继续执行。" : ""}</p></div>`;
+}
+function emptyChat() {
+  const useDocs = flowUses(f, "retrieve");
+  const ids = f.document_ids || [];
+  const intro = !state.docs.length && !ids.length && useDocs;
+  const warning =
+    useDocs && (scopeWarning({ document_ids: ids }) || vectorWarning(f));
+  return (
+    `<div class="identity">${glyph("bot", "#8656eb")}<b class="trunc" translate="no">${esc(f.name)}</b></div><p class="muted">${intro ? "先添加资料，再问一个需要查阅原文的问题。" : f.graph ? "按画布连线执行，运行轨迹会显示实际经过的节点。" : esc(kinds[stepsMode()][2]) + "。"}</p><div class="line"></div>` +
+    toolNotice(f) +
+    (useDocs
+      ? `<p class="sm">${retrievalLabel(f)} · Top ${f.top_k}</p><p id="chatWarning" class="error">${esc(warning)}</p>`
+      : "") +
+    (intro
+      ? practiceIntro() +
+        item(
+          "导入我的文档",
+          "支持 Markdown、TXT 和含文字的 PDF",
+          "upload",
+          "import",
+        ) +
+        item("试用入门指南", "导入一份真实的本地说明文档", "book-open", "guide")
+      : (useDocs &&
+        state.docs.some(
+          (d) =>
+            d.name === "ForgeMind-入门指南.md" &&
+            (!ids.length || ids.includes(d.id)),
+        )
+          ? item("单个文档上限为多少？", "填入示例问题", "file-text", "example")
+          : "") +
+        (useDocs
+          ? item(
+              "查看知识库",
+              `${state.docs.length} 份文档`,
+              "book-open",
+              "nav:2",
+            )
+          : branchExamples())) +
+    (flowUses(f, "generate") ||
+    flowUses(f, "agent_tool") ||
+    flowUses(f, "agent")
+      ? item("模型服务", esc(state.provider.model), "box", "nav:4")
+      : "")
+  );
+}
+function runTag(r) {
+  return tag(
+    reviewLabels[r.status] || (r.error || r.failed ? "失败" : "执行成功"),
+    r.status ? r.status === "succeeded" : !r.error && !r.failed,
+  );
+}
+const inspectingRun = (i = tab) => i === 5 || i === 10;
+function answer() {
+  const r = last;
+  const failedStep = r.events.at(-1)?.step;
+  const help =
+    failedStep === "retrieve"
+      ? btn("知识库", "book-open", "nav:2", "border")
+      : failedStep === "tool"
+        ? btn("业务工具", "plug", "nav:6", "border")
+        : ["plan", "generate", "agent_tool", "agent"].includes(failedStep)
+          ? btn("模型服务", "box", "nav:4", "border")
+          : btn("运行轨迹", "activity", "trace", "border");
+  const engine = r.events.some(
+    (e) =>
+      e.step === "plan" ||
+      e.step === "agent_tool" ||
+      e.step === "agent" ||
+      (e.step === "generate" && !e.detail.includes("已跳过生成")),
+  )
+    ? r.provider?.model
+    : r.flow.graph
+      ? "本地工作流"
+      : "原文检索";
+  const receipt = practiceReceipt(r);
+  const review =
+    r.status !== "waiting"
+      ? "审批详情"
+      : state.me.role === "editor"
+        ? ui("查看审批进度", "View review status")
+        : "审核请求";
+  const content = r.structured_output
+    ? `<pre>${esc(JSON.stringify(r.structured_output, null, 2))}</pre>`
+    : esc(r.answer).replace(/\[(\d+)\]/g, (m, i) =>
+        r.hits[+i - 1]
+          ? btn(i, "", "src:" + (i - 1), "ref", "查看检索片段")
+          : m,
+      );
+  return `<div class="question">${esc(r.question)}</div><div class="identity">${glyph("bot", "#8656eb")}<b class="trunc" translate="no">${esc(r.flow.name)}</b>${tag("v" + r.version)}</div><small>${esc(engine || "本地工作流")} · #${r.id}</small>
+ ${r.approval ? `<div class="review-link">${runTag(r)}${btn(review, "circle-check", "review:" + r.id, r.status === "waiting" ? "primary" : "border")}</div>` : ""}
+ ${r.error ? `<p class="error" style="margin-top:15px">${esc(r.error)}</p><div class="diagnostic-links">${diagnostics.button(r)}${help}</div>` : receipt || `<div class="answer" id="answerText">${r.status === "waiting" ? "已暂停，等待人工审批。" : r.status === "processing" ? "正在执行，请勿重复提交。" : content}</div>`}
+ ${r.hits.length ? `<div class="sources"><small>检索来源 · ${r.hits.length}</small>${r.hits.map((h, i) => `<button class="doc" data-do="src:${i}">${I("file-text", "blue")}<span class="trunc">[${i + 1}] ${esc(h.name)} · 第 ${h.chunk} 段</span>${I("arrow-up-right")}</button>`).join("")}</div>` : ""}
+ ${receipt && !inspectingRun() ? `<div class="practice-next">${btn(ui("查看运行记录", "Run history"), "activity", "nav:5", "blue")}${tab === 1 ? btn(ui("回到画布", "View canvas"), "workflow", "dismiss", "border") : ""}</div>` : ""}
+ <div class="stats">${I("timer")}${time(r.ms)}${r.tokens == null ? "" : ` · ${r.tokens} tokens`}<span class="grow"></span>${r.answer ? ib("copy", "copy", "复制结果") : ""}${inspectingRun() || r.approval ? "" : ib("refresh-cw", "rerun", "再次运行")}</div>`;
+}
+function chat() {
+  const memory = inspectingRun() ? null : activeChat;
+  const blocked = chatBlock(memory);
+  const disabled = busy || blocked ? "disabled" : "";
+  const examples = inspectingRun() || disabled ? "" : practiceInputs();
+  const send = btn("", "arrow-up", "send", "primary", "发送问题");
+  return `${inspectingRun() ? "" : chatBar()}<div class="scroll" id="chatScroll">${memory ? chatHistory(memory) : ""}${busy ? `<div class="question">${esc(buffer)}</div><p role="status" class="flex">${glyph("bot", "#8656eb")}工作流执行中…</p>` : last ? answer() : memory?.messages.length ? "" : emptyChat()}</div>
+ ${examples}
+ ${inspectingRun() ? "" : `<div class="compose"><textarea rows="2" id="message" placeholder="${examples ? ui("输入订单号或选择上方示例…", "Choose a sample or enter an order ID…") : "输入问题…"}" maxlength="4000" aria-label="试运行问题" ${disabled}>${busy ? "" : esc(buffer)}</textarea><div class="spread"><small>${blocked || (memory ? "会话记忆 · Enter 发送" : "单次问答 · Enter 发送")}</small>${disabled ? send.replace("<button ", "<button disabled ") : send}</div></div>`}`;
+}
+function trace() {
+  if (busy || !last)
+    return `<div class="scroll muted">${busy ? "运行结束后可查看轨迹。" : "先发送一个问题，查看各步骤的实际执行情况。"}</div>`;
+  const r = last;
+  return `<div class="scroll"><div class="spread"><b>运行 #${r.id}</b>${runTag(r)}</div><p class="muted" style="margin:10px 0 20px">${time(r.ms)}${r.tokens == null ? "" : ` · ${r.tokens} tokens`} · v${r.version}</p>
+ ${diagnostics.button(r)}
+ ${flowUses(r.flow, "retrieve") ? `<div class="sm">检索设置 · ${retrievalLabel(r.flow, true)} · Top ${r.flow.top_k}</div>${r.hits.map((h, i) => item(esc(h.name) + " · 第 " + h.chunk + " 段", rankInfo(h), "file-text", "src:" + i)).join("")}` : ""}
+ ${r.events.map((ev, i) => `<details ${i === 1 || (r.error && i === r.events.length - 1) ? "open" : ""}><summary><span class="flex">${I("chevron-right", "chev")}${nodes[ev.step][0]}${ev.node_id ? ` <small class="trunc">${esc(ev.node_id)}</small>` : ""}<span class="grow"></span>${time(ev.ms)}</span><div class="water"><i style="background:${nodes[ev.step][2]};width:${(100 * ev.ms) / Math.max(r.ms, 1)}%"></i></div></summary><pre>${esc(ev.detail)}</pre></details>`).join("")}
+ <details><summary>运行配置快照</summary><pre>${esc(JSON.stringify(r.flow, null, 2))}</pre></details></div>`;
+}
+
+async function execute(s) {
+  if (busy) return;
+  const blocked = chatBlock(activeChat);
+  if (blocked) {
+    showSide("chat");
+    notify(blocked);
+    return;
+  }
+  if (!s.trim()) {
+    showSide("chat");
+    $("message")?.focus();
+    return;
+  }
+  busy = true;
+  buffer = s.trim();
+  head();
+  showSide("chat");
+  try {
+    if (activeChat) {
+      const previous = activeChat;
+      await readChat(previous.id);
+      if (chatChanged(previous) || chatBlock(activeChat)) {
+        notify(
+          chatBlock(activeChat) ||
+            ui(
+              "会话已更新。请先核对最新结果，本次未发送。",
+              "Chat updated. Check the latest result. Your message was not sent.",
+            ),
+        );
+        return;
+      }
+    }
+    const previous = activeChat;
+    last = null;
+    try {
+      last = await api(flowPath() + "/run", "POST", {
+        question: buffer,
+        conversation_id: previous?.id,
+        expected_provider: state.provider,
+        version: entry.version,
+      });
+    } catch (error) {
+      if (!previous) throw error;
+      // The server may have committed a turn even if its HTTP reply was lost.
+      // Only read receipts here. Never retry the workflow automatically.
+      try {
+        await readChat(previous.id);
+      } catch {
+        previous.uncertain = true;
+        throw error;
+      }
+      if (chatChanged(previous)) {
+        if (last?.question === buffer) setTestInput("");
+        notify(
+          ui(
+            "已恢复会话，请核对最新结果，勿重复发送。",
+            "Chat restored. Check the latest result before sending again.",
+          ),
+        );
+        return;
+      }
+      if (activeChat.status === "running") activeChat.uncertain = true;
+      throw error;
+    }
+    setTestInput("");
+    if (activeChat) {
+      activeChat.count++;
+      activeChat.last_run_id = last.id;
+      activeChat.messages.push({ id: last.id, question: last.question });
+      syncChatRun(last);
+    }
+    if (last.status === "waiting") {
+      state.waiting++;
+      nav();
+    }
+  } finally {
+    busy = false;
+    head();
+    showSide("chat");
+  }
+}
+
+async function trialAction(key, val) {
+  switch (key) {
+    case "run":
+      if (side !== "chat" && !$("sampleQ")) {
+        showSide("chat");
+        $("message")?.focus();
+        break;
+      }
+      await execute($("sampleQ")?.value ?? buffer);
+      break;
+    case "send":
+      await execute(buffer);
+      break;
+    case "rerun":
+      if (canReplaceInput(last.question)) await execute(last.question);
+      break;
+    case "sampleYes":
+    case "sampleNo":
+    case "sampleOrder":
+    case "example": {
+      const sample =
+        key === "example"
+          ? "单个文档上限为多少？"
+          : key === "sampleOrder"
+            ? val
+            : branchSample(key === "sampleYes");
+      if (!canReplaceInput(sample)) break;
+      setTestInput(sample);
+      $("message").value = buffer;
+      $("message").focus();
+      break;
+    }
+    case "clear":
+      if (!canReplaceInput("")) break;
+      activeChat = null;
+      last = null;
+      setTestInput("");
+      showSide("chat");
+      break;
+    case "copy":
+      await copy(last.answer);
+      break;
+    default:
+      return false;
+  }
+  return true;
+}
+
+// Refresh pending requests from an app or MCP without discarding local edits.
+let checkingQueue = false;
+async function updateQueue() {
+  const blocked = () =>
+    !state || document.hidden || pending || busy || dirty || $("dialog").open;
+  if (checkingQueue || blocked()) return;
+  checkingQueue = true;
+  try {
+    const summary = await api("/approvals/waiting");
+    if (blocked()) return;
+    if (state.waiting !== summary.count) {
+      state.waiting = summary.count;
+      nav();
+    }
+    if (
+      tab === 7 &&
+      (summary.latest !==
+        (approvals.find((r) => r.status === "waiting")?.id ?? null) ||
+        summary.count !==
+          approvals.filter((r) => r.status === "waiting").length ||
+        approvals.some((r) => r.status === "processing"))
+    ) {
+      const rows = await api("/runs?approvals=true");
+      if (!blocked() && tab === 7) {
+        approvals = rows;
+        $("surface").innerHTML = approvalsPage();
+      }
+    }
+    if (
+      last?.approval &&
+      ["waiting", "processing"].includes(last.status) &&
+      !blocked()
+    ) {
+      const current = await api("/runs/" + last.id);
+      if (
+        !blocked() &&
+        current.id === last?.id &&
+        current.status !== last.status
+      )
+        updateReviewedRun(current);
+    }
+  } catch {
+    // A background check must never hide the editor or resend a request.
+  } finally {
+    checkingQueue = false;
+  }
+}

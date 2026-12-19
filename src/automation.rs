@@ -22,24 +22,6 @@ use std::{
 
 pub fn routes() -> Router<App> {
     Router::new()
-        .route(
-            "/automation.js",
-            get(|| async {
-                (
-                    [("content-type", "text/javascript; charset=utf-8")],
-                    include_str!("../web/automation.js"),
-                )
-            }),
-        )
-        .route(
-            "/automation.css",
-            get(|| async {
-                (
-                    [("content-type", "text/css; charset=utf-8")],
-                    include_str!("../web/automation.css"),
-                )
-            }),
-        )
         .route("/api/automations", get(list).post(create))
         .route("/api/automations/{id}", put(toggle).delete(remove))
         .route("/api/automations/{id}/rotate", post(rotate))

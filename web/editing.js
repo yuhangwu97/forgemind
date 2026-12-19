@@ -254,16 +254,12 @@ const workflowEdits = (() => {
       const stock =
         canReview && list.find((n) => n.kind === "tool" && hasStock(n));
       const order = list.find(
-        (n) =>
-          registeredTool(n.tool_id)?.url ===
-          "https://practice.forgemind.invalid/orders",
+        (n) => orderPractice.route(registeredTool(n.tool_id)) === "orders",
       );
       const lookup =
         order &&
         !list.some(hasStock) &&
-        tools.find(
-          (t) => t.url === "https://practice.forgemind.invalid/inventory",
-        );
+        tools.find((t) => orderPractice.route(t) === "inventory");
       const suggested =
         added?.after || stock || (lookup && order) || branch || terminal;
       const current = list.find((n) => n.id === session.selected) || suggested;

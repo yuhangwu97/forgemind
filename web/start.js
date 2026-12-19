@@ -22,56 +22,42 @@ const quickStart = (() => {
     localStorage.setItem(key, "1");
   }
 
-  // Reuse the same local designer recipe as the advanced preview. Never
-  // select tools by their display names or run a previously edited graph.
-  function practiceTools(items) {
-    return [
-      ["orders", "GET"],
-      ["inventory", "GET"],
-      ["tickets", "POST"],
-    ]
-      .map(([path, method]) =>
-        items.find(
-          (t) =>
-            t.url === "https://practice.forgemind.invalid/" + path &&
-            t.method === method,
-        ),
-      )
-      .filter(Boolean);
+  const { normal, low, missing } = orderPractice.orders;
+  const cases = [normal, low, missing];
+  let selected = normal;
+  const quantity = ({ stock }) =>
+    stock == null
+      ? ui("查无订单", "No match")
+      : ui(stock + " 件", stock + " units");
+  function label(item) {
+    if (item === missing) return ui("订单不存在", "Order not found");
+    return item === low ? ui("库存不足", "Low stock") : ui("库存充足", "In stock");
   }
-  const cases = () => [
-    ["FM4096", ui("库存充足", "In stock"), ui("8 件", "8 units")],
-    ["FM2048", ui("库存不足", "Low stock"), ui("2 件", "2 units")],
-    ["FM404", ui("订单不存在", "Order not found"), ui("查无订单", "No match")],
-  ];
-  let selected = 0;
 
   function diagram() {
-    const [order, , quantity] = cases()[selected];
-    const missing = selected === 2;
     const node = (icon, title, extra = "") =>
       `<div class="start-node">${I(icon)}<b>${title}</b>${extra ? `<span>${extra}</span>` : ""}</div>`;
     const next = ' <span class="start-wire"></span> ';
     return `<div class="start-path">
-       ${node("search", ui("查询订单", "Find order"), order)}
+       ${node("search", ui("查询订单", "Find order"), selected.id)}
        ${next}
        ${
-         missing
+         selected === missing
            ? node("flag", ui("未找到订单，结束", "No match · stop"))
-           : node("box", ui("查询库存", "Check stock"), quantity) +
+           : node("box", ui("查询库存", "Check stock"), quantity(selected)) +
              next +
              node("list-tree", ui("库存低于 5 件？", "Fewer than 5 units?")) +
              `<div class="start-split">
-          <div class="${selected === 1 ? "is-route" : ""}"><span>${ui("是", "Yes")}</span>${node("circle-check", ui("人工审批", "Review"))}</div>
-          <div class="${selected === 0 ? "is-route" : ""}"><span>${ui("否", "No")}</span>${node("flag", ui("返回库存", "Return stock"))}</div>
+          <div class="${selected === low ? "is-route" : ""}"><span>${ui("是", "Yes")}</span>${node("circle-check", ui("人工审批", "Review"))}</div>
+          <div class="${selected === normal ? "is-route" : ""}"><span>${ui("否", "No")}</span>${node("flag", ui("返回库存", "Return stock"))}</div>
         </div>`
        }
     </div>`;
   }
 
   function render() {
-    const available =
-      state.me.role === "admin" || practiceTools(tools).length === 3;
+    const installed = orderPractice.select(tools);
+    const available = state.me.role === "admin" || installed;
     const link = (
       action,
       icon,
@@ -80,7 +66,7 @@ const quickStart = (() => {
     ) => `<button data-do="${action}" class="start-task">
       ${I(icon)}<span><b>${title}</b><small>${desc}</small></span>${I("chevron-right")}</button>`;
     const hint =
-      state.me.role === "admin" && practiceTools(tools).length < 3
+      state.me.role === "admin" && !installed
         ? ui(
             "会添加缺少的本地练习工具，保存草稿和运行记录。",
             "Adds missing practice tools and saves the draft and run.",
@@ -99,13 +85,13 @@ const quickStart = (() => {
          <div class="start-label">${I("workflow")}${ui("订单处理", "Order processing")} <span>${ui("本地模拟", "Local demo")}</span></div>
          <p>${ui("无需模型，不连接真实业务系统。", "No model or live business connection required.")}</p>
          <div class="start-orders" role="group" aria-label="${ui("选择订单", "Choose an order")}">
-            ${cases()
+            ${cases
               .map(
                 (
-                  [id, label, hint],
+                  item,
                   i,
-                ) => `<button data-do="start-case:${i}" aria-pressed="${i === selected}">
-              <span class="start-radio"></span><b>${label}</b><span>${id}</span><small>${hint}</small></button>`,
+                ) => `<button data-do="start-case:${i}" aria-pressed="${item === selected}">
+              <span class="start-radio"></span><b>${label(item)}</b><span>${item.id}</span><small>${quantity(item)}</small></button>`,
               )
               .join("")}
          </div>
@@ -157,21 +143,22 @@ const quickStart = (() => {
     updateOutcome();
   }
   function updateOutcome() {
-    $("start-outcome").textContent = [
-      ui(
-        "预计直接返回库存数量，无需审批。",
-        "Returns the quantity without review.",
-      ),
-      ui(
-        "预计暂停等待审批，通过后创建模拟工单。",
-        "Pauses for review before creating a simulated ticket.",
-      ),
-      ui("预计停止处理，不再查询库存。", "Stops before checking stock."),
-    ][selected];
+    $("start-outcome").textContent =
+      selected === missing
+        ? ui("预计停止处理，不再查询库存。", "Stops before checking stock.")
+        : selected === low
+          ? ui(
+              "预计暂停等待审批，通过后创建模拟工单。",
+              "Pauses for review before creating a simulated ticket.",
+            )
+          : ui(
+              "预计直接返回库存数量，无需审批。",
+              "Returns the quantity without review.",
+            );
   }
 
   async function run() {
-    const order = cases()[selected][0];
+    const order = selected.id;
     if (!canReplaceInput(order)) return;
     const box = $("start-page");
     const note = $("start-note");
@@ -185,28 +172,7 @@ const quickStart = (() => {
         "正在准备本地练习…",
         "Preparing the local workflow…",
       );
-      const items = practiceTools(
-        state.me.role === "admin"
-          ? await api("/designer/practice", "POST", {})
-          : await api("/tools"),
-      );
-      const unavailable = ui(
-        "练习工具有变化，请刷新后重试。",
-        "Practice tools changed. Refresh and try again.",
-      );
-      if (items.length !== 3) throw Error(unavailable);
-      const ids = items.map((t) => t.id);
-      const { flow } = await designerAction.practicePlan(ids);
-      if (
-        !flow.graph?.nodes.every((n) =>
-          n.kind === "tool"
-            ? ids.includes(n.tool_id)
-            : ["map", "branch", "template", "json", "approval"].includes(
-                n.kind,
-              ) && !n.notify,
-        )
-      )
-        throw Error(unavailable);
+      const flow = await orderPractice.plan(designerAction.practicePlan);
       const expected = JSON.stringify(flow);
       const existing = state.flows.find(
         (w) => !w.published && JSON.stringify(w.flow) === expected,
@@ -239,9 +205,9 @@ const quickStart = (() => {
   async function action(a) {
     if (tab !== 11 || !a.startsWith("start-")) return false;
     if (a.startsWith("start-case:")) {
-      selected = Number(a.split(":")[1]);
+      selected = cases[Number(a.split(":")[1])];
       all(".start-orders button").forEach((b, i) =>
-        b.setAttribute("aria-pressed", String(i === selected)),
+        b.setAttribute("aria-pressed", String(cases[i] === selected)),
       );
       $("start-figure").innerHTML = diagram();
       updateOutcome();

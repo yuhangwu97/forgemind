@@ -1,11 +1,13 @@
 //! Read one consistent snapshot. Stream only the fields needed for the charts;
 //! questions, answers, error bodies and event details stay in the run record.
-use crate::{App, Error, Reply, auth};
+use crate::{
+    App, Reply, auth,
+    history::{STATUS_SQL, run_owner},
+};
 use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
     extract::{Query, State},
-    http::StatusCode,
     routing::get,
 };
 use rusqlite::{Connection, params};
@@ -138,23 +140,21 @@ fn snapshot(
     let mut tokens = 0_u64;
     let mut recent = Vec::new();
     let mut groups = HashMap::new();
-    let mut stmt = db.prepare(
-        "SELECT created,
-                coalesce(nullif(json_extract(data,'$.status'),''),
-                  CASE WHEN json_extract(data,'$.error') IS NULL THEN 'succeeded' ELSE 'failed' END),
+    let mut stmt = db.prepare(&format!(
+        "SELECT created,{STATUS_SQL},
                 json_extract(data,'$.ms'),json_extract(data,'$.tokens'),
                 id,workflow,version,json_extract(data,'$.flow.name'),
                 json_extract(data,'$.events[#-1].step'),json_extract(data,'$.events[#-1].node_id')
          FROM runs WHERE created BETWEEN ?1 AND ?2 AND (?3 IS NULL OR owner=?3)
-         AND (?4 IS NULL OR workflow=?4) ORDER BY created DESC,id DESC",
-    )?;
+         AND (?4 IS NULL OR workflow=?4) ORDER BY created DESC,id DESC"
+    ))?;
     let mut rows = stmt.query(params![start, now, owner, workflow])?;
     while let Some(r) = rows.next()? {
         let created: i64 = r.get(0)?;
-        let status: String = r.get(1)?;
-        totals.add(&status);
-        daily[((created - start) / DAY) as usize].add(&status);
-        if matches!(status.as_str(), "succeeded" | "failed")
+        let status = r.get_ref(1)?.as_str()?;
+        totals.add(status);
+        daily[((created - start) / DAY) as usize].add(status);
+        if matches!(status, "succeeded" | "failed")
             && let Some(ms) = r.get::<_, Option<f64>>(2)?
         {
             measured += 1;
@@ -210,12 +210,7 @@ fn snapshot(
 }
 
 async fn overview(State(app): State<App>, Query(filter): Query<Filter>) -> Reply {
-    let viewer = auth::current();
-    let owner = match viewer.role.as_str() {
-        "admin" => None,
-        "editor" => Some(viewer.name),
-        _ => return Err(Error(StatusCode::FORBIDDEN, "当前角色没有此权限".into())),
-    };
+    let owner = run_owner(auth::current())?;
     let days = filter.days.unwrap_or(7);
     let data = app
         .db(move |db| {
