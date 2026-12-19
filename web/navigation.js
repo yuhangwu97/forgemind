@@ -5,26 +5,26 @@
 const studioPages = [
   { id: 11, title: ui("快速开始", "Quick start"), icon: "play", hash: "#start", mount: quickStart.render },
   {
-    id: 12, title: ui("业务工作台", "Business"), icon: "layers", hash: "#dsh",
+    id: 12, title: ui("库存补货", "Replenishment"), icon: "box", hash: "#dsh",
     load: dshStudio.load, render: dshStudio.render, bind: dshStudio.bind,
   },
   {
-    id: 7, title: ui("待办中心", "Inbox"), icon: "circle-check", hash: "#approvals",
+    id: 7, title: ui("审批中心", "Approvals"), icon: "circle-check", hash: "#approvals",
     load: businessInbox.load, render: businessInbox.render, bind: businessInbox.bind,
   },
   {
     id: 13, title: ui("应用市场", "App market"), icon: "blocks", hash: "#market",
     load: appMarket.load, render: appMarket.render, bind: appMarket.bind,
   },
-  { id: 0, title: "智能体", icon: "bot", group: "构建", render: agentSettings },
-  { id: 1, title: "工作流", icon: "workflow", mount: () => board() },
-  { id: 2, title: "知识库", icon: "book-open", render: knowledge },
+  { id: 0, hash: "#agent", title: "智能体", icon: "bot", group: "构建", render: agentSettings },
+  { id: 1, hash: "#workflow", title: "工作流", icon: "workflow", mount: () => board() },
+  { id: 2, hash: "#knowledge", title: "知识库", icon: "book-open", render: knowledge },
   {
     id: 6, title: "业务工具", icon: "plug", hash: "#tools",
     load: async () => { tools = await api("/tools"); },
     render: toolsPage,
   },
-  { id: 3, title: "API 与 MCP", icon: "blocks", group: "服务与监测", render: () => services() },
+  { id: 3, hash: "#services", title: "API 与 MCP", icon: "blocks", group: "服务与监测", render: () => services() },
   {
     id: 8, title: "自动化", icon: "timer", hash: "#automations", admin: true,
     load: () => loadAutomations(), render: automationPage,
@@ -41,7 +41,7 @@ const studioPages = [
     render: runHistory.render, bind: runHistory.bind,
   },
   {
-    id: 9, title: "团队成员", icon: "layers", hash: "#members", admin: true, team: true,
+    id: 9, hash: "#members", title: "团队成员", icon: "layers", hash: "#members", admin: true, team: true,
     load: async () => { members = await api("/members"); },
     render: membersPage,
   },
@@ -61,22 +61,69 @@ function agentSettings() {
   );
 }
 
+// Keep day-to-day work separate from the workflow editor. IDs stay stable for
+// deep links, role checks, unsaved draft protection and existing tool actions.
+const extraPages = [
+  ["inventory", "play", ui("库存与售后演练", "Practice scenarios")],
+  ["analytics", "activity", ui("业务分析", "Business metrics")],
+  ["apps", "layers", ui("企业应用", "Enterprise apps")],
+  ["knowledge", "book-open", ui("企业知识检索", "Enterprise search")],
+  ["connections", "plug", ui("连接器", "Connectors")],
+];
+let moreOpen = false;
+const workPage = () => [7, 12, 13].includes(tab);
 function nav() {
-  const menu = studioPages.filter((p) => canVisit(p.id)).map(({ id, title, icon, group }) => {
-    const label = group ? `<div class="label">${group}</div>` : "";
-    const waiting = id === 7 && businessInbox.count(state.waiting);
-    const count = waiting ? " · " + waiting : "";
-    return label + btn(title + count, icon, "nav:" + id, tab === id ? "nav active" : "nav");
-  });
+  const business = workPage();
+  const area = tab === 12 ? dshStudio.section() : "";
+  const more = tab === 13 || extraPages.some(([key]) => key === area);
+  function link(id) {
+    if (!canVisit(id)) return "";
+    const { title, icon } = pageById.get(id);
+    const count = id === 7 && businessInbox.count(state.waiting);
+    const suffix = count ? `<span class="nav-count">${count}</span>` : "";
+    const active = area === "detail" ? id === 7 : id === tab && (id !== 12 || !more);
+    return btn(title + suffix, icon, "nav:" + id, active ? "nav active" : "nav");
+  }
+  const section = (title) => `<div class="label">${title}</div>`;
+  const extensions = extraPages.filter(([key]) => dshStudio.available(key)).map(([key,icon,title]) =>
+    btn(title, icon, "dsh-open:" + key, area === key ? "nav active" : "nav")).join("");
+  const menu = business
+    ? `<div class="focus-nav" translate="no">
+         ${link(12)}${link(7)}
+         <details id="more-pages" ${more || moreOpen ? "open" : ""}>
+           <summary>${I("blocks")}${ui("更多功能", "More tools")}${I("chevron-right")}</summary>
+           ${link(13)}${extensions}
+         </details>
+       </div>`
+    : `${btn(ui("业务工作台", "Business workspace"), "undo", "nav:12", "nav work-back")}
+       <button class="space flex border" data-do="switch">${I("layers", "blue")}<span class="trunc">${esc(f.name)}</span>${I("chevrons-up-down")}</button>
+       ${[1,0,2,6].map(link).join("")}
+       ${section(ui("发布与运行", "Operations"))}${[3,8,10,5,7].map(link).join("")}
+       ${section(ui("工作区", "Workspace"))}${[4,9,11,13].map(link).join("")}`;
   document.body.dataset.role = state.me.role;
+  document.body.dataset.space = business ? "business" : "studio";
+  const dark = document.body.classList.contains("dark");
   $("nav").innerHTML =
-    `<div class="brand">${logo}ForgeMind</div><button class="space flex border" data-do="switch">${I("layers", "blue")}<span class="trunc">${esc(f.name)}</span>${I("chevrons-up-down")}</button>
- ${menu.join("")}
- <div class="navfoot"><div class="foot-actions"><button type="button" data-language>${fmLang === "en" ? "中文" : "English"}</button>${state.me.team ? btn("退出", "", "logout", "", esc(state.me.name)) : ""}</div>${btn("使用指南", "circle-help", "help", "nav")}${btn(document.body.classList.contains("dark") ? "浅色模式" : "深色模式", document.body.classList.contains("dark") ? "sun" : "moon", "theme", "nav")}
- <div class="runtime flex"><span class="dot"></span><div class="grow"><b>${state.me.team ? esc(state.me.name) : "本地运行时"}</b><small>Rust · v${esc(state.version)}</small></div>${canVisit(4) ? ib("settings-2", "nav:4", "模型服务") : ""}</div></div>`;
+    `<div class="brand">${logo}ForgeMind</div>${menu}
+      <div class="navfoot">
+        ${business ? btn(ui("工作流设计", "Workflow studio") + I("arrow-up-right"), "workflow", "nav:1", "nav studio-entry") : ""}
+        <div class="foot-actions">
+          ${ib(dark ? "sun" : "moon", "theme", ui("切换主题","Toggle theme"))}
+          ${ib("circle-help","help",ui("使用指南","Help"))}
+          <button type="button" data-language>${fmLang === "en" ? "中文" : "English"}</button>
+        </div>
+        <div class="runtime flex"><span class="dot"></span><div class="grow"><b>${state.me.team ? esc(state.me.name) : ui("本地工作区","Local workspace")}</b>
+        ${business ? "" : `<small>Rust · v${esc(state.version)}</small>`}</div>
+        ${state.me.team ? btn(ui("退出","Sign out"), "", "logout", "") : ""}</div>
+      </div>`;
+  $("more-pages")?.addEventListener("toggle", (e) => {
+    if (e.target.isConnected) moreOpen = e.target.open;
+  });
 }
 
 function pageActions() {
+  if (tab === 12 && dshStudio.section() === "assistant" && dshStudio.hasStock())
+    return stockAssistant.toolbar();
   if (tab < 2)
     return (
       `<span class="sm flex" id="saved">${dirty ? "未保存" : ""}</span>` +
@@ -93,7 +140,13 @@ function pageActions() {
 }
 
 function head() {
-  const { title } = pageById.get(tab);
+  let { title } = pageById.get(tab);
+  if (tab === 12) {
+    const area = dshStudio.section();
+    title = area === "detail" ? ui("审批详情","Request details") :
+      extraPages.find(([key]) => key === area)?.[2] || (dshStudio.hasStock() ? title : ui("业务工作台", "Business workspace"));
+  }
+  document.title = fmText(title) + " · ForgeMind";
   $("top").innerHTML =
     `<button class="ib" id="menu" data-do="menu" aria-label="导航">${I("menu")}</button>
  ${tab < 2 ? `<span class="crumb">${title}${I("chevron-right")}</span><button class="flowbtn" data-do="switch"><span class="trunc">${esc(f.name)}</span>${I("chevrons-up-down")}</button>${tag("v" + entry.version + (entry.version === entry.published ? " · 已发布" : " · 草稿"), entry.version === entry.published)}` : `<h1>${title}</h1>`}
@@ -124,6 +177,7 @@ async function navigate(i, historyScope) {
   }
   if (tab === 11 && i !== 11) quickStart.dismiss();
   tab = i;
+  if (tab === 7 || (tab === 12 && dshStudio.section() === "assistant")) moreOpen = false;
   dirty = false;
   pages();
   showSide(innerWidth > 880 ? (i < 2 ? "chat" : i === 2 ? "search" : "") : "");
@@ -151,4 +205,17 @@ function openStudioLink() {
   )
     return;
   return dispatch(target);
+}
+
+async function openInitialPage() {
+  const linked = studioPages.find((p) => p.hash === location.hash);
+  if (linked && canVisit(linked.id)) {
+    history.replaceState(null, "", location.pathname + location.search);
+    return navigate(linked.id, linked.id === 12 ? "assistant" : undefined);
+  }
+  if (!location.hash) {
+    const info = await api("/dsh/state").catch(() => null);
+    if (info?.connected && info.stockSource) return navigate(12, { catalog: info });
+  }
+  return navigate(quickStart.firstVisit() ? 11 : 1);
 }

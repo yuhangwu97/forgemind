@@ -112,7 +112,14 @@ async fn request(app: &App, user: Identity, action: &str, data: Value) -> Reply 
         && user.role != "admin"
         && matches!(
             action,
-            "knowledge" | "run" | "advise" | "customer" | "order" | "orders" | "submit-proposal"
+            "knowledge"
+                | "run"
+                | "overview"
+                | "advise"
+                | "customer"
+                | "order"
+                | "orders"
+                | "submit-proposal"
         )
     {
         let active = app
@@ -160,8 +167,8 @@ async fn invoke(
         "orders" | "order" | "decision" => {
             matches!(user.role.as_str(), "admin" | "editor" | "reviewer")
         }
-        "advise" | "submit-proposal" | "customer" | "connector-check" | "stock" | "sale"
-        | "refund" | "replenish" | "knowledge" | "run" => {
+        "overview" | "advise" | "submit-proposal" | "customer" | "connector-check" | "stock"
+        | "sale" | "refund" | "replenish" | "knowledge" | "run" => {
             matches!(user.role.as_str(), "admin" | "editor")
         }
         _ => false,
@@ -172,7 +179,8 @@ async fn invoke(
             "当前角色无权执行该操作。".into(),
         ));
     }
-    if action == "advise" {
+    // SKU selections are matched by the bridge without a model or text parser.
+    if action == "advise" && data.get("exactSku").is_none() {
         let question = data["question"].as_str().unwrap_or_default().trim();
         if !(1..=500).contains(&question.chars().count()) {
             return Err(anyhow!("请输入 1 至 500 字的库存问题。").into());

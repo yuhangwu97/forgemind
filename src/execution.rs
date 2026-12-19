@@ -131,7 +131,7 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
                      AND json_extract(r.data,'$.question')=json_extract(?,'$.question'))",
                     params![id,version,owner,raw],|r|r.get::<_,bool>(0)
                 )?;
-                anyhow::ensure!(!duplicate, "相同申请已在待办中心，请核对原单。");
+                anyhow::ensure!(!duplicate, "相同申请已在审批中心，请核对原单。");
             }
             tx.execute(
                 "INSERT INTO runs(workflow,version,source,data,owner) VALUES(?,?,?,?,?)",

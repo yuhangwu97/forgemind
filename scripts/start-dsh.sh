@@ -48,4 +48,15 @@ done
 [ -f "$session/ready" ] || { echo 'DSH 启动超时' >&2; exit 1; }
 "${FORGEMIND_BIN:-dist/forgemind}" &
 studio=$!
+if [ "${FORGEMIND_DSH_OPEN:-0}" = 1 ] && [ "$(uname -s)" = Darwin ]; then
+  url="http://127.0.0.1:${FORGEMIND_PORT:-18788}"
+  for ((i=0; i<50; i++)); do
+    kill -0 "$studio" 2>/dev/null || break
+    if curl -fsS --noproxy '*' --max-time 1 "$url/health" 2>/dev/null | grep -q '"status":"ok"'; then
+      open "$url/#dsh" || echo "请在浏览器中打开 $url/#dsh"
+      break
+    fi
+    sleep .2
+  done
+fi
 wait "$studio"

@@ -124,7 +124,12 @@ export function createCatalog(config, demo, office, file) {
     const admin = user.role === 'admin'
     const links = connectors.catalog(user)
     const stockLink = links.find(link => link.kind !== 'crm')
-    if (action === 'advise') return advice.advise(data,user)
+    if (action === 'overview' || action === 'advise') {
+      if (!admin && user.role !== 'editor') fail(403,'当前账号无权查询库存。')
+      if (action === 'advise') return advice.advise(data,user)
+      if (Object.keys(data).length) fail(400,'库存清单不接受查询参数。')
+      return advice.overview(user)
+    }
     if (action === 'order' && !data.runId && typeof data.requestId === 'string' && (office || stockLink?.kind === 'erp'))
       return advice.recover(data,user)
     if (action === 'submit-proposal') return advice.submit(data,user)
@@ -227,7 +232,8 @@ export function createCatalog(config, demo, office, file) {
         failed = 0
         return result
       } finally {
-        if (action !== 'state') record.run(scope(user), user.name, action, failed, Math.round(performance.now()-start))
+        if (action !== 'state' && action !== 'overview')
+          record.run(scope(user), user.name, action, failed, Math.round(performance.now()-start))
       }
     },
     close() { connectors.close(); db.close() },

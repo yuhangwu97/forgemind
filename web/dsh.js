@@ -65,12 +65,21 @@ const dshStudio = (() => {
     } catch {}
   }
 
-  async function catalog() {
-    info = await api("/dsh/state");
+  function available(key) {
+    if (!info) return false;
+    if (!info.connected) return false;
+    if (key === "assistant") return !!info.stockSource;
+    if (key === "inventory") return info.demo;
+    if (key === "connections") return admin() || info.connectors?.length > 0;
+    if (key === "knowledge") return info.sources.length > 0;
+    if (key === "apps") return info.apps.length > 0;
+    return key === "analytics" || key === "detail";
+  }
+  async function catalog(initial) {
+    info = initial || await api("/dsh/state");
     if (!info.connected) return;
     businessInbox.setBusiness(info.business);
-    if (!info.stockSource && area === "assistant") area = info.connectors?.length ? "connections" : "apps";
-    if (!info.demo && area === "inventory") area = "apps";
+    if (!available(area)) area = ["assistant", "apps", "knowledge", "connections", "analytics"].find(available);
     if (!info.sources.some((s) => s.id === source)) {
       source = info.sources[0]?.id;
       hits = null;
@@ -113,12 +122,13 @@ const dshStudio = (() => {
         uncertain = JSON.parse(sessionStorage.getItem(account)) || {};
       } catch {}
     }
-    if (openScenario === "assistant" || area === "detail" && !openScenario?.runId) area = "assistant";
+    if (["inventory","analytics","apps","knowledge","connections","assistant"].includes(openScenario)) area = openScenario;
+    else if (area === "detail" && !openScenario?.runId) area = "assistant";
     if (area === "connections") customer = connectionStatus = null;
     info = hits = result = stock = decision = null;
     error = "";
     try {
-      await catalog();
+      await catalog(openScenario?.catalog);
       if (info.connected && openScenario?.runId) {
         area = "detail";
         resetReview();
@@ -134,6 +144,7 @@ const dshStudio = (() => {
         scenario = openScenario;
         resetReview();
       }
+      if (info.connected && area === "assistant") await stockAssistant.load(info);
       if (info.connected && area === "inventory") await readOrders();
       if (open) await readStock();
     } catch (e) {
@@ -448,7 +459,7 @@ const dshStudio = (() => {
   }
   function detail() {
     return `<div class="spread" style="margin-bottom:16px">
-      ${btn(ui("返回待办中心", "Back to inbox"), "chevron-left", "nav:7", "border")}
+      ${btn(ui("审批中心", "Approvals"), "chevron-left", "nav:7", "border")}
       ${selected && !isRefund() ? btn(ui("查询最新库存", "Check stock"), "search", "dsh:latest", "blue") : ""}</div>
       ${selected ? `<p class="dsh-demo">${esc(selected.connector || ui("本地模拟 ERP", "Local simulated ERP"))} · ${esc(selected.requestId)}</p>
         ${uncertainView("decision")}<section class="dsh-panel" id="dsh-review">${receipt()}</section>` : ""}`;
@@ -493,33 +504,18 @@ const dshStudio = (() => {
         <label class="field">${ui("客户编号", "Customer ID")}<input id="customer-id" maxlength="64" value="${esc(customerId)}"></label>
         ${btn(ui("查询客户", "Find customer"), "search", "dsh:customer", "primary")}</div>
         ${customer ? facts([[ui("编号","ID"),customer.id],[ui("客户","Name"),customer.name],[ui("状态","Status"),customer.status],[ui("负责人","Owner"),customer.owner]]) : ""}`
-        : `<div>${btn(ui("打开库存助手", "Check inventory"), "box", "dsh:tab:assistant", "blue")}</div>`}
+        : `<div>${btn(ui("打开库存补货", "Replenishment"), "box", "dsh:tab:assistant", "blue")}</div>`}
       </section>`).join("")}${setupLinks(links)}</div>
       ${admin() ? `<p class="desc">${ui("将配置合并到服务器上的 FORGEMIND_DSH_CONFIG 文件后重启。ERP 和 SQLite 二选一，启用前请关闭模拟 ERP。密钥只填环境变量名，团队按成员分别授权。详见 docs/connectors.md。",
         "Merge settings into FORGEMIND_DSH_CONFIG and restart. Use ERP or SQLite with simulation disabled. Map each member to a credential environment variable. See docs/connectors.md.")}</p>` : ""}`;
   }
   function render() {
-    const areas = [
-      ["assistant", ui("库存助手", "Inventory assistant"), () => stockAssistant.render(info)],
-      ["inventory", ui("库存与售后", "Inventory & returns"), inventory],
-      ["knowledge", ui("知识检索", "Knowledge"), knowledge],
-      ["apps", ui("企业应用", "Apps"), applications],
-      ["analytics", ui("业务分析", "Analytics"), analytics],
-      ["connections", ui("连接器", "Connectors"), connections],
-    ].filter(([key]) => key === "inventory" ? info?.demo : key === "assistant" ? info?.stockSource :
-      key === "connections" ? admin() || info?.connectors?.length : true);
-    const sdk = info?.sdk ? " · SDK " + esc(info.sdk) : "";
+    const sections = { assistant:stockAssistant.render, inventory, knowledge, apps:applications, analytics, connections, detail };
     const online = info?.connected;
     return `<div class="page" id="dsh" translate="no">
-      <header class="spread">
-        <h2>${ui("业务工作台", "Business workspace")}</h2>
-        ${tag((online ? '<span class="dot"></span>' + ui("已连接", "Connected") : ui("未连接", "Disconnected")) + sdk, online)}
-      </header>
-      ${online ? `<div class="tabs">${areas.map(([key, title]) =>
-        `<button data-do="dsh:tab:${key}" class="${area === key ? "tabon" : ""}" aria-pressed="${area === key}">${title}</button>`).join("")}</div>` : ""}
       ${error ? `<div role="alert" class="error">${esc(error)}</div>` : ""}
       ${online && area === "inventory" && info.demo ? `<p class="dsh-demo">${I("plug")}${ui("本地模拟 ERP · 跨仓调拨与库存助手共用 USB-C 库存，其他场景独立。", "The transfer exercise shares USB-C stock with the assistant. Other exercises are independent.")}</p>` : ""}
-      ${online ? (area === "detail" ? detail() : (areas.find(([key]) => key === area) ?? areas[0])[2]()) : unavailable()}
+      ${online ? sections[area]() : unavailable()}
     </div>`;
   }
 
@@ -724,6 +720,8 @@ const dshStudio = (() => {
     if ($("dsh") === root) {
       root.outerHTML = render();
       bind();
+      head();
+      nav();
       if (root.contains(focus)) {
         const next = focus.id ? $(focus.id)
           : Array.from($("dsh").querySelectorAll("[data-do]")).find((el) => el.dataset.do === a);
@@ -736,5 +734,12 @@ const dshStudio = (() => {
     }
     return true;
   }
-  return { load, render, bind, action, refreshCount };
+  return {
+    load, render, bind, action, refreshCount, available,
+    hasStock: () => !!info?.connected && !!info.stockSource,
+    section: () => area,
+    // A direct link to the market or inbox may precede the first inventory visit.
+    rememberCatalog: (catalog) => { if (catalog && tab !== 12) info = catalog; },
+    refreshScope: () => area === "detail" && selected ? { runId:selected.runId } : area,
+  };
 })();

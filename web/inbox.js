@@ -294,6 +294,7 @@ const businessInbox = (() => {
     if (data.orders) {
       businessCount = data.orders.filter((o) => state.me.role === "editor" ? pending(o) : o.canReview || o.canReconcile).length;
     }
+    dshStudio.rememberCatalog(data.service);
     revision = data.service?.business?.revision;
     view.update(approvals, data.orders || [], data.warning);
   }

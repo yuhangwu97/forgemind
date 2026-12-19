@@ -32,7 +32,8 @@ function confirmReload() {
 }
 window.fmLanguageGuard = () => {
   if (pending || busy || !confirmReload()) return false;
-  if (tab === 11) history.replaceState(null, "", "#start");
+  const hash = pageById.get(tab)?.hash;
+  if (hash) history.replaceState(null, "", hash);
   return true;
 };
 function chatBar() {

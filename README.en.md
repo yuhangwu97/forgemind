@@ -2,11 +2,11 @@
 
 [Website](https://yuhangwu97.github.io/forgemind/) · [中文文档](README.md) · [Examples](examples) · [Release history](https://github.com/yuhangwu97/forgemind/releases)
 
-Describe a task in a sentence. ForgeMind selects registered tools and builds an editable workflow with field mappings and approval steps. Import OpenAPI and Swagger, connect remote MCP tools, search documents and inspect proposed writes before approval. Rust serves the visual editor and stores workflows, runs and conversations in SQLite. The interface supports English and Simplified Chinese.
+ForgeMind helps warehouse staff turn stock shortages into reviewed transfer or purchase requests. Start with the replenishment list, verify the suggested quantity, and follow the request through Approvals. Workflow design, tools and administration live in a separate studio.
 
 ## Check inventory and review a restock request
 
-Run `./scripts/start-dsh.sh` with Node.js 24.9+ and npm after stopping any instance on the same port. In the [business workspace](http://127.0.0.1:18788/#dsh), ask “Which items are low on stock? Suggest replenishment”. A fresh simulation recommends transferring 8 USB-C cables and buying 9 HDMI-2M cables for ¥351. Confirm each request separately, then review it in the [inbox](http://127.0.0.1:18788/#approvals). A purchase order does not increase available stock before delivery.
+In the macOS package, open `启动库存补货.command`. Alternatively, run `./scripts/start-dsh.sh` with Node.js 24.9+ and npm after stopping any instance on the same port. In the [replenishment desk](http://127.0.0.1:18788/#dsh), ask “Which items are low on stock? Suggest replenishment”. A fresh simulation recommends transferring 8 USB-C cables and buying 9 HDMI-2M cables for ¥351. Confirm each request separately, then review it in the [Approvals](http://127.0.0.1:18788/#approvals). A purchase order does not increase available stock before delivery.
 
 The optional [DSH App SDK](https://github.com/yuhangwu97/dsh-app-sdk) integration saves simulated orders and inventory across restarts. The [app market](http://127.0.0.1:18788/#market) offers five additional internal approval workflows. The standalone Rust server still runs without Node.js. See [ERP, CRM, read-only snapshots and Feishu](docs/connectors.md) for enterprise integration.
 

@@ -13,11 +13,12 @@ function selectRows(rows, text, intent) {
     (/建议|怎么补|补货|补库|调拨|采购|补多少|该补|申请|审批|提审|进货|备货|下单|REPLENISH|RESTOCK|PURCHAS|TRANSFER|SUGGEST/.test(q) || intent === 'suggest')
   const codes = q.match(/[A-Z0-9]+(?:[-._/][A-Z0-9]+)+|[A-Z]+\d+[A-Z\d]*/g) ?? []
   const compact = s => normalize(s).replace(/[\s-]/g,'')
+  const words = q.split(/[^A-Z0-9._/-]+/).filter(Boolean).map(compact)
   const names = rows.filter(r => {
     const sku = normalize(r.sku)
     const name = normalize(r.name)
     if (codes.includes(sku) || (/[\u4e00-\u9fff]/.test(name) && q.includes(name))) return true
-    if (q.split(/[^A-Z0-9._/-]+/).some(word => word && compact(word) === compact(sku))) return true
+    if (words.includes(compact(sku))) return true
     if (/[^A-Z0-9._/-]/.test(sku) && q.includes(sku)) return true
     if (r.sku === 'USB-C' && /数据线|TYPE[ -]?C|USB C\b/.test(q)) return true
     if (r.sku === 'HDMI-2M' && /高清线|HDMI(?![-\w])/.test(q)) return true
@@ -29,9 +30,9 @@ function selectRows(rows, text, intent) {
   // Only a whole-catalog question may omit a known item. A stray category
   // or an unrecognised product name must not turn into an all-SKU proposal.
   const general = !q.replace(/[\s，。？、！,.?!:：]/g,'')
-    .replace(/可不可以|能不能|帮我|请问|麻烦|现在|目前|当前|今天|我们|一下子|一下|请|我想|知道|了解|看看|看下|查看|查询|检查|列出|有哪些|哪些|什么|所有|全部|整体|全仓|总览|清单|情况|明细|东仓|仓库|商品|产品|物料|货品|需要|应该|建议|生成|提供|给我|安全线|安全|警戒线|库存|低于|不足|不够|短缺|缺货|缺口|告急|补货|采购|调拨|补库|多少|有没有|怎么|如何|提交|审批|申请|智能|方案|优先|汇总|的|了|和|或|有|能|把|查|看|吗|并|再|要|需|下|呢|只|仅/g,'')
+    .replace(/可不可以|能不能|帮我|请问|麻烦|现在|目前|当前|今天|我们|一下子|一下|请|我想|知道|了解|看看|看下|查看|查询|检查|列出|有哪些|哪些|什么|所有|可以|能够|全部|整体|全仓|总览|清单|情况|明细|东仓|仓库|商品|产品|物料|货品|需要|应该|建议|生成|提供|给我|安全线|安全|警戒线|库存|低于|不足|不够|短缺|缺货|缺口|告急|补货|采购|调拨|补库|多少|有没有|怎么|如何|提交|审批|申请|智能|方案|优先|汇总|的|了|和|或|有|能|把|查|看|吗|并|再|要|需|下|呢|只|仅/g,'')
     .replace(/WHICH|WHAT|ITEMS?|PRODUCTS?|ARE|IS|ON|LOW|STOCK|INVENTORY|SHOW|LIST|ALL|CHECK|SUGGEST|REPLENISHMENT|RESTOCKING|RESTOCK|NEED|AND|PLEASE/g,'')
-    && /库存|缺货|补货|补库|STOCK|INVENTORY|REPLENISHMENT/.test(q)
+    && /库存|缺货|补货|补库|采购|调拨|STOCK|INVENTORY|REPLENISHMENT/.test(q)
   if (!names.length && !general)
     return { message:'没能确定商品，请写明商品编号或名称，或问“哪些商品库存不足”。', items:[] }
   const westTarget = /(?:给|往|向|调至|调入|调到|补到|补给|转到)\s*西仓|西仓.{0,5}(?:补货|补库|采购|进货)|(?:TO|FOR)\s+(?:THE\s+)?WEST/.test(q)
@@ -40,7 +41,12 @@ function selectRows(rows, text, intent) {
   if (suggest && /[\u4e00-\u9fa5]仓/.test(q.replace(/东仓|西仓|仓库/g,'')))
     return { message:'当前只支持东仓补货，西仓作为调拨来源。请核对仓库。', items:[] }
   const matches = names.length ? names : rows.filter(r => !low || r.east < r.minimum)
-  return { matches, suggest, total:rows.length, low, named:names.length > 0 }
+  // A question about a named SKU always returns its actual plan, even
+  // when the user asks if a purchase would be necessary.
+  const purchase = q.includes('采购'), transfer = q.includes('调拨')
+  const method = !names.length && suggest && purchase !== transfer && /哪些|什么|列出|清单/.test(q)
+    ? (purchase ? 'purchase' : 'transfer') : undefined
+  return { matches, suggest, method, named:names.length > 0 }
 }
 
 function plan(row, writable, suggest) {
@@ -102,24 +108,49 @@ export function createAdvice(db,office,connectors,binding) {
   async function read(user) {
     if (office) return office.handle('inventory',{},user)
     const rows = await connectors.stock(user)
-    if (!source(user).writable) return rows
+    const {writable,scope} = source(user)
+    if (!writable) return rows
     const {items} = await connectors.handle('orders',{},user)
-    const holds = new Set(held.all(source(user).scope).map(r => r.sku))
+    const holds = new Set(held.all(scope).map(r => r.sku))
+    // Only link a request if the current user can see the order itself.
+    const openBySku = new Map()
+    for (const order of items) {
+      if (['pending_approval','running'].includes(order.status) && !openBySku.has(order.sku))
+        openBySku.set(order.sku,order.runId)
+    }
     return rows.map(r => {
-      const open = items.find(o => o.sku === r.sku && ['pending_approval','running'].includes(o.status))
-      if (open) return {...r,pending:true,runId:open.runId}
+      const runId = openBySku.get(r.sku)
+      if (runId) return {...r,pending:true,runId}
       return holds.has(r.sku) ? {...r,pending:true,uncertain:true} : r
     })
   }
-  async function advise({question, intent, modelUsed},user) {
-    if (typeof question !== 'string' || !question.trim() || [...question].length > 500) fail(400,'请输入 1 至 500 字的库存问题。')
+  // Opening or refreshing the worklist never issues or expires a proposal.
+  async function overview(user) {
+    const {writable} = source(user)
+    const rows = await read(user)
+    return { items:rows.map(row => plan(row,writable,true)), writable, source:office?'demo':'enterprise' }
+  }
+  async function advise(data,user) {
+    const {question,intent,modelUsed,exactSku} = data
+    const exact = Object.hasOwn(data,'exactSku')
+    if (exact) {
+      if (Object.keys(data).length !== 1 || typeof exactSku !== 'string' || !exactSku.trim() || exactSku.length > 80)
+        fail(400,'请只提供清单中的商品编号。')
+    } else if (typeof question !== 'string' || !question.trim() || [...question].length > 500)
+      fail(400,'请输入 1 至 500 字的库存问题。')
     const {scope,writable} = source(user)
     const rows = await read(user)
     const answer = {source:office?'demo':'enterprise'}
-    const selected = selectRows(rows,question.trim(),intent)
+    const selected = exact
+      ? { matches:rows.filter(row => row.sku === exactSku), suggest:true, named:true }
+      : selectRows(rows,question.trim(),intent)
+    if (exact && selected.matches.length !== 1) fail(404,'未找到该商品，请刷新库存清单。')
     if (selected.message) return {...answer,...selected}
     db.prepare('DELETE FROM proposals WHERE request IS NULL AND expires<=?').run(now())
-    const items = selected.matches.slice(0,50).map(row => {
+    const matches = selected.method
+      ? selected.matches.filter(row => plan(row,writable,true).method === selected.method)
+      : selected.matches
+    const items = matches.slice(0,50).map(row => {
       const p = plan(row,writable,selected.suggest)
       if (writable && ['transfer','purchase'].includes(p.method)) {
         p.proposalId = randomUUID()
@@ -131,9 +162,12 @@ export function createAdvice(db,office,connectors,binding) {
     const prefix = modelUsed ? '模型参与理解问题，数量和金额由库存规则计算。' :
       (intent === 'fallback' ? '模型未返回有效分类，已改用本地规则。' : '')
     const actionable = items.some(i => i.proposalId)
-    const summary = !rows.length ? '当前授权范围内暂无库存记录。' : selected.named ? '已核对 ' + items.length + ' 种商品。'
-      : '已检查 ' + rows.length + ' 种商品，' + selected.matches.filter(r => r.east<r.minimum).length + ' 种低于安全库存。'
-    const note = selected.matches.length>50 ? '仅展示前 50 种，请按 SKU 查询。' :
+    const label = selected.method === 'purchase' ? '采购' : '调拨'
+    const summary = !rows.length ? '当前授权范围内暂无库存记录。'
+      : selected.method ? '已检查 ' + rows.length + ' 种商品，' + matches.length + ' 种建议' + label + '。'
+      : selected.named ? '已核对 ' + items.length + ' 种商品。'
+      : '已检查 ' + rows.length + ' 种商品，' + matches.filter(r => r.east<r.minimum).length + ' 种低于安全库存。'
+    const note = matches.length>50 ? '仅展示前 50 种，请按 SKU 查询。' :
       (actionable ? '尚未提交申请。' : '')
     return { ...answer, items, message:prefix + summary + note }
   }
@@ -191,5 +225,5 @@ export function createAdvice(db,office,connectors,binding) {
       throw e
     }
   }
-  return {advise,submit,recover}
+  return {overview,advise,submit,recover}
 }

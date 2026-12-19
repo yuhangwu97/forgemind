@@ -30,6 +30,7 @@ const appMarket = (() => {
 
   async function load() {
     const [catalog, service] = await Promise.all([api("/market"), api("/dsh/state").catch(() => null)]);
+    dshStudio.rememberCatalog(service);
     items = catalog.items;
     stockSource = service?.connected && service.stockSource;
     if (!items.some((item) => item.category === category)) category = "";
@@ -42,7 +43,7 @@ const appMarket = (() => {
     let status = "", controls = "";
     if (stock) {
       status = tag(stockSource ? esc(stockSource) : ui("未接入库存", "No inventory source"));
-      controls = stockSource ? btn(ui("打开库存助手", "Check stock"), "arrow-up-right", "nav:12", "primary")
+      controls = stockSource ? btn(ui("打开库存补货", "Replenishment"), "arrow-up-right", "nav:12", "primary")
         : btn(ui("查看业务工作台", "Business workspace"), "arrow-up-right", "nav:12", "border");
     } else if (workflowId) {
       status = tag(modified ? ui("已自定义", "Customized") : ui("已安装", "Installed"), !modified);

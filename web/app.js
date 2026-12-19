@@ -814,7 +814,7 @@ async function action(a) {
       break;
     case "refresh":
       await refresh();
-      await navigate(tab);
+      await navigate(tab, tab === 12 ? dshStudio.refreshScope() : undefined);
       break;
     case "help":
       guideOptions();
@@ -1206,7 +1206,7 @@ document.body.classList.toggle(
   localStorage.getItem("theme") === "dark",
 );
 refresh()
-  .then(() => navigate(quickStart.firstVisit() ? 11 : 1))
+  .then(openInitialPage)
   .then(() => {
     window.addEventListener("hashchange", openStudioLink);
     window.addEventListener("focus", updateQueue);
