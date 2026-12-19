@@ -115,10 +115,10 @@ pub(crate) fn hide_binding(record: &mut serde_json::Map<String, Value>) {
     if let Some(approval) = record.get_mut("approval")
         && approval["notification_status"] == "waiting"
         && let Some(bot) = approval["notify"].as_str()
-        && !binding
+        && binding
             .as_ref()
             .and_then(Value::as_str)
-            .is_some_and(|target| automation::bot_binding(bot).as_deref() == Some(target))
+            .is_none_or(|target| automation::bot_binding(bot).as_deref() != Some(target))
     {
         approval["notification_status"] = json!("changed");
     }
@@ -312,5 +312,5 @@ pub async fn decision(
         Ok(())
     }).await.context("审批任务中断，请核实外部系统，勿重复提交")??;
     // The caller's task-local identity is available on this task.
-    crate::record(State(account_app), Path(id)).await
+    crate::history::record(State(account_app), Path(id)).await
 }

@@ -118,3 +118,84 @@ html[lang="en"] .page .desc {
     transition: none !important;
   }
 }
+
+.practice-intro {
+  padding: 16px;
+  margin: 16px 0 8px;
+  border-radius: 12px;
+  background: linear-gradient(115deg, var(--wash), var(--canvas));
+  border: 1px solid var(--stroke);
+}
+.practice-intro h3,
+.practice-steps {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.practice-intro h3 .i,
+.practice-intro button {
+  color: var(--blue);
+}
+.practice-steps {
+  margin: 12px 0 5px;
+  font-size: 13px;
+  color: var(--text);
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.practice-steps .i {
+  width: 14px;
+  color: var(--muted);
+}
+.practice-intro small {
+  display: block;
+  line-height: 1.6;
+  margin-bottom: 12px;
+}
+.practice-intro button {
+  font-size: 13px;
+}
+.practice-inputs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  margin: 8px 14px 0;
+}
+.practice-inputs button {
+  flex-direction: column;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--blue);
+  gap: 1px;
+  background: var(--rail);
+  border: 1px solid var(--line);
+  padding: 5px 0;
+  height: auto;
+}
+.practice-inputs small {
+  font-size: 11px;
+  font-weight: 400;
+}
+.practice-inputs button:hover {
+  background: var(--wash);
+  border-color: var(--blue);
+}
+#dialog:has(#flow-choices) .search {
+  max-width: none;
+  margin: 0 0 10px;
+}
+#flow-choices .row {
+  border-radius: 8px;
+  padding: 12px 10px;
+  white-space: normal;
+}
+#flow-choices strong {
+  font-weight: 550;
+}
+#flow-choices .row[aria-current="true"] {
+  color: var(--blue);
+  background: var(--wash);
+}
+#flow-choices .row > .i:last-child {
+  margin: 0;
+}

@@ -6,6 +6,7 @@ mod designer;
 mod editing;
 mod embedding;
 mod graph;
+mod history;
 mod mcp;
 mod mcp_client;
 mod model;
@@ -15,11 +16,12 @@ mod rag;
 mod retrieval;
 mod runtime;
 mod tools;
+mod workspace;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Request, State},
     http::{HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -82,8 +84,8 @@ fn init() -> Result<App> {
     db.execute_batch("PRAGMA journal_mode=WAL;CREATE TABLE IF NOT EXISTS config(id INTEGER PRIMARY KEY,provider TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS workflows(id INTEGER PRIMARY KEY AUTOINCREMENT,version INTEGER DEFAULT 1,flow TEXT NOT NULL, published TEXT);
  CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT,created INTEGER DEFAULT (unixepoch()),workflow INTEGER,version INTEGER,source TEXT,data TEXT NOT NULL);")?;
-    db.execute_batch("CREATE INDEX IF NOT EXISTS pending_runs ON runs(json_extract(data,'$.status')) WHERE json_extract(data,'$.status')='waiting'")?;
     auth::init(&db)?;
+    history::init(&db)?;
     automation::init(&db)?;
     conversation::init(&db)?;
     tools::init(&db)?;
@@ -155,76 +157,6 @@ fn conflict() -> Error {
     Error(StatusCode::CONFLICT, "配置已变更，请刷新后重试".into())
 }
 
-async fn state(State(app): State<App>) -> Reply {
-    let available = match &app.embedder {
-        Some(e) => e.available().await,
-        None => false,
-    };
-    let p = app.provider.read().await;
-    let viewer = auth::current();
-    let mut data = app
-        .db(move |db| {
-            let mut stmt = db.prepare(
-                "SELECT id, version, flow, json_extract(published,'$.version'),
-                    json_extract(published,'$.flow.name'),json_extract(published,'$.release')
-               FROM workflows ORDER BY id",
-            )?;
-            let mut rows = stmt.query([])?;
-            let mut entries = vec![];
-            while let Some(row) = rows.next()? {
-                let flow: Flow = serde_json::from_str(&row.get::<_, String>(2)?)?;
-                let mut entry = json!({
-                    "id": row.get::<_,i64>(0)?,
-                    "version": row.get::<_,i64>(1)?,
-                    "yaml": serde_yaml_ng::to_string(&flow)?,
-                    "flow": flow,
-                    "published": row.get::<_,Option<i64>>(3)?,
-                    "published_name": row.get::<_,Option<String>>(4)?,
-                });
-                if let Some(revision) = row.get::<_, Option<String>>(5)? {
-                    entry["published_revision"] = json!(revision);
-                }
-                entries.push(entry);
-            }
-            let tx = db.unchecked_transaction()?;
-            let counts = retrieval::stats(&tx)?;
-            let waiting: i64 = tx.query_row(
-                "SELECT count(*) FROM runs WHERE json_extract(data,'$.status')='waiting' AND (?1 IS NULL OR owner=?1)",
-                [(viewer.role=="editor").then_some(viewer.name)],
-                |r| r.get(0),
-            )?;
-            let mut docs = vec![];
-            let mut indexed = 0usize;
-            let mut total = 0usize;
-            for doc in rag::list(&tx)? {
-                let n = counts.get(&doc.id).copied().unwrap_or_default();
-                indexed += n;
-                total += doc.chunks;
-                let mut d = json!(doc);
-                d["indexed"] = json!(n);
-                docs.push(d);
-            }
-            Ok(
-                json!({"waiting":waiting,"flows":entries,"docs":docs,"embedding":{
-                    "model":embedding::MODEL_ID, "total":total, "indexed":indexed,
-                    "available":available
-                }}),
-            )
-        })
-        .await?;
-    data["embedding"]["enabled"] = json!(app.embedder.is_some());
-    data["approver_protected"] = json!(approvals::protected());
-    data["version"] = json!(env!("CARGO_PKG_VERSION"));
-    data["embedding"]["running"] = json!(app.index.running());
-    data["embedding"]["error"] = json!(*app.index.error.read().await);
-    data["me"] = json!(auth::current());
-    if auth::current().role == "admin" {
-        data["executable"] = json!(std::env::current_exe().context("无法获取运行路径")?);
-    }
-    data["provider"] = json!(p.0);
-    data["has_key"] = json!(!p.1.is_empty());
-    Ok(Json(data))
-}
 #[derive(Deserialize)]
 struct SetProvider {
     provider: Provider,
@@ -701,86 +633,6 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
     }
     Ok(Json(result))
 }
-#[derive(Deserialize)]
-struct HistoryFilter {
-    #[serde(default)]
-    approvals: bool,
-}
-async fn history(State(app): State<App>, Query(filter): Query<HistoryFilter>) -> Reply {
-    let viewer = auth::current();
-    let data=app.db(move |db| {
-            let columns = "SELECT id,created,workflow,version,source,json_extract(data,'$.flow.name'),
-               substr(json_extract(data,'$.question'),1,128),json_extract(data,'$.ms'),
-               json_extract(data,'$.tokens'),json_extract(data,'$.error') IS NOT NULL,
-               coalesce(json_extract(data,'$.status'), CASE WHEN json_extract(data,'$.error') IS NULL THEN 'succeeded' ELSE 'failed' END), owner, reviewer
-             FROM runs WHERE (?1 IS NULL OR owner=?1)";
-            let suffix = if filter.approvals || viewer.role=="reviewer" {
-                "AND json_type(data,'$.approval')='object'
-                 ORDER BY CASE json_extract(data,'$.status') WHEN 'waiting' THEN 0 WHEN 'processing' THEN 1 ELSE 2 END, id DESC
-                 LIMIT 200 + (SELECT count(*) FROM runs WHERE json_extract(data,'$.status') IN ('waiting','processing'))"
-            } else {
-                "ORDER BY id DESC LIMIT 200"
-            };
-            let mut stmt = db.prepare(&format!("{columns} {suffix}"))?;
-            let rows = stmt.query_map([ (viewer.role=="editor").then_some(viewer.name) ], |r| {
-                Ok(json!({
-                   "owner":r.get::<_,String>(11)?,"reviewer":r.get::<_,Option<String>>(12)?,
-                   "id": r.get::<_,i64>(0)?, "created": r.get::<_,i64>(1)?,
-                   "workflow": r.get::<_,i64>(2)?, "version": r.get::<_,i64>(3)?,
-                   "source": r.get::<_,String>(4)?, "name": r.get::<_,String>(5)?,
-                   "question": r.get::<_,String>(6)?, "ms": r.get::<_,i64>(7)?,
-                   "tokens": r.get::<_,Option<u64>>(8)?, "failed": r.get::<_,bool>(9)?, "status": r.get::<_,String>(10)?
-                }))
-            })?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-        })
-        .await?;
-    Ok(Json(json!(data)))
-}
-async fn record(State(app): State<App>, Path(id): Path<i64>) -> Reply {
-    let viewer = auth::current();
-    let (data, v, source, workflow, owner, reviewer) = app.db(move|db|{
-        Ok(db.query_row("SELECT data,version,source,workflow,owner,reviewer FROM runs WHERE id=? AND (? IS NULL OR owner=?) AND (?=0 OR json_type(data,'$.approval')='object')",
-            params![id,(viewer.role=="editor").then_some(&viewer.name),viewer.name,viewer.role=="reviewer"],
-            |r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?, r.get::<_,i64>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?))).optional()?)
-    }).await?.ok_or_else(missing)?;
-    let mut r: Value = serde_json::from_str(&data).context("历史记录解析失败")?;
-    if let Some(obj) = r.as_object_mut() {
-        obj.remove("release");
-        approvals::hide_binding(obj);
-    }
-    r["id"] = json!(id);
-    r["version"] = json!(v);
-    if owner != "local" || auth::current().team {
-        r["owner"] = json!(owner);
-        r["reviewer"] = json!(reviewer);
-    }
-    if r["approval"].is_object() {
-        r["source"] = json!(source);
-        r["workflow"] = json!(workflow);
-    }
-    if r["status"].is_null() {
-        r["status"] = json!(if r["error"].is_null() {
-            "succeeded"
-        } else {
-            "failed"
-        });
-    }
-    Ok(Json(r))
-}
-async fn remove_run(State(app): State<App>, Path(id): Path<i64>) -> Reply {
-    let removed = app.db(move |db| {
-        Ok(db.execute("DELETE FROM runs WHERE id=? AND coalesce(json_extract(data,'$.status'),'') NOT IN ('waiting','processing')", [id])?)
-    })
-    .await?;
-    if removed == 0 {
-        return Err(Error(
-            StatusCode::CONFLICT,
-            "运行不存在、待审批或仍在执行，无法删除".into(),
-        ));
-    }
-    Ok(Json(json!({"deleted":true})))
-}
 
 async fn local_only(
     State((port, origin)): State<(u16, Option<String>)>,
@@ -809,7 +661,7 @@ async fn local_only(
         .unwrap_or("");
     if h.get("origin").is_some_and(|v| v != expected.as_str())
         || ((matched.starts_with("/api/") || req.uri().path().starts_with("/api/"))
-            && !h.get("x-forgemind").is_some_and(|v| v == "1"))
+            && h.get("x-forgemind").is_none_or(|v| v != "1"))
     {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -847,6 +699,7 @@ fn ui_assets() -> Router<App> {
         "graph-en.js",
         "designer.js",
         "editing.js",
+        "history.js",
         "workspace.js"
     );
     assets!(
@@ -856,6 +709,7 @@ fn ui_assets() -> Router<App> {
         "team.css",
         "designer.css",
         "editing.css",
+        "history.css",
         "workspace.css"
     );
     routes
@@ -883,7 +737,7 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
             "/guide.md",
             get(|| async { include_str!("../examples/入门指南.md") }),
         )
-        .route("/api/state", get(state))
+        .route("/api/state", get(workspace::state))
         .route("/api/designer/preview", post(designer::preview))
         .route("/api/designer/practice", post(practice::install))
         .route(
@@ -922,8 +776,11 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
         .route("/api/published/{id}", get(published_app))
         .route("/api/published/{id}/run", post(live))
         .route("/api/approvals/waiting", get(approvals::waiting))
-        .route("/api/runs", get(history))
-        .route("/api/runs/{id}", get(record).delete(remove_run))
+        .route("/api/runs", get(history::list))
+        .route(
+            "/api/runs/{id}",
+            get(history::record).delete(history::remove_run),
+        )
         .layer(middleware::from_fn_with_state(access, auth::check))
         .layer(middleware::from_fn_with_state((port, origin), local_only))
         .with_state(app)

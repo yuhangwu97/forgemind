@@ -2,15 +2,35 @@
 let activeChat = null,
   members = [];
 const ui = (cn, en) => (fmLang === "en" ? en : cn);
-window.fmLanguageGuard = () =>
-  !busy &&
-  (!(dirty || buffer.trim() || $("dialog").open) ||
+let inputEdited = false;
+function setTestInput(value, edited = false) {
+  buffer = value;
+  inputEdited = edited && Boolean(value.trim());
+}
+function canReplaceInput(next) {
+  return (
+    !inputEdited ||
+    next === buffer ||
+    fmConfirm(
+      ui(
+        "继续将替换尚未发送的试运行输入，确定继续？",
+        "Replace your unsent test input?",
+      ),
+    )
+  );
+}
+function confirmReload() {
+  return (
+    !(dirty || inputEdited || $("dialog").open) ||
     confirm(
       ui(
-        "切换语言将重新载入页面，放弃尚未保存的输入？",
-        "Reload and discard unsaved changes to switch languages?",
+        "页面将重新载入，放弃尚未保存的输入？",
+        "Reload the page and discard unsaved changes?",
       ),
-    ));
+    )
+  );
+}
+window.fmLanguageGuard = () => !pending && !busy && confirmReload();
 function chatBar() {
   return `<div class="memory-bar">${btn(activeChat ? ui("会话 · ", "Chat · ") + activeChat.count : ui("会话记录", "Chats"), "files", "chats", "", ui("切换会话", "Switch chat"))}${activeChat ? ib("refresh-cw", "resume:" + activeChat.id, ui("刷新会话", "Refresh chat")) : ""}<span class="grow"></span>${btn(ui("新建会话", "New chat"), "plus", "newChat", "blue")}</div>`;
 }
@@ -69,7 +89,8 @@ async function readChat(cid) {
   // finished between the two reads.
   if (activeChat?.id === cid && activeChat.uncertain) {
     if (chat.status === "running") chat.uncertain = true;
-    if (id !== activeChat.last_run_id && run?.question === buffer) buffer = "";
+    if (id !== activeChat.last_run_id && run?.question === buffer)
+      setTestInput("");
   }
   activeChat = chat;
   last = run;
@@ -151,8 +172,9 @@ async function workspaceAction(a) {
   const [key, id] = a.split(":");
   switch (key) {
     case "logout":
-      if (!window.fmLanguageGuard()) return true;
+      if (!confirmReload()) return true;
       await api("/auth/logout", "POST");
+      window.removeEventListener("beforeunload", protectDraft);
       location.reload();
       break;
     case "newMember":
@@ -258,4 +280,114 @@ async function workspaceAction(a) {
       return false;
   }
   return true;
+}
+
+// Practice shortcuts fill the composer only. Never send a question on selection.
+const orderExamples = [
+  ["FM2048", 2],
+  ["FM4096", 8],
+  ["FM1024", 12],
+  ["FM404", null],
+];
+function practiceInputs() {
+  const bound = f.graph?.nodes.filter(isToolNode);
+  if (
+    !bound?.some(
+      (node) =>
+        registeredTool(node.tool_id)?.url ===
+        "https://practice.forgemind.invalid/orders",
+    ) ||
+    !bound.every(
+      (node) =>
+        node.kind === "tool" &&
+        registeredTool(node.tool_id)?.url.startsWith(
+          "https://practice.forgemind.invalid/",
+        ),
+    )
+  )
+    return "";
+  const hasStock = bound.some(
+    (node) => registeredTool(node.tool_id).input_field === "sku",
+  );
+  return `<div class="practice-inputs" aria-label="${ui("练习订单", "Practice orders")}" role="group">
+    ${orderExamples
+      .map(([order, count]) => {
+        const hint =
+          count === null
+            ? ui("无订单", "Missing")
+            : hasStock
+              ? ui("库存 " + count, count + " in stock")
+              : "";
+        return `<button data-do="sampleOrder:${order}">${order}${hint ? `<small>${hint}</small>` : ""}</button>`;
+      })
+      .join("")}
+  </div>`;
+}
+
+function practiceIntro() {
+  if (
+    state.me.role !== "admin" &&
+    !tools.some((t) => t.url.startsWith("https://practice.forgemind.invalid/"))
+  )
+    return "";
+  return `<section class="practice-intro">
+    <h3>${I("workflow")}${ui("试试订单工作流", "Try an order workflow")}</h3>
+    <div class="practice-steps">${ui("查订单", "Order")}${I("chevron-right")}${ui("查库存", "Stock")}${I("chevron-right")}${ui("低库存审批", "Review low stock")}</div>
+    <small>${
+      state.me.role === "admin"
+        ? ui(
+            "使用 3 个本地模拟工具，缺少时自动添加。无需模型。",
+            "Uses three simulated tools, adding any missing ones locally. No model required.",
+          )
+        : ui(
+            "使用本地模拟工具，无需模型。",
+            "Uses simulated tools. No model required.",
+          )
+    }</small>
+    ${btn(ui("预览订单流程", "Preview order flow"), "play", "practicePreview", "border")}
+  </section>`;
+}
+
+function switcher() {
+  const choices = state.flows.map((w) => {
+    const current = w.id === entry.id;
+    const published = w.version === w.published;
+    return `<button class="row" data-do="pick:${w.id}" aria-current="${current}">
+      ${I("workflow", "blue")}
+      <span class="grow"><strong translate="no">${esc(w.flow.name)}</strong>
+      <small>#${w.id} · v${w.version} · ${esc(fmText(flowSummary(w.flow)))}</small></span>
+      ${tag(published ? ui("已发布", "Published") : ui("草稿", "Draft"), published)}
+      ${I(current ? "check" : "chevron-right", current ? "blue" : "muted")}
+    </button>`;
+  });
+  const label = ui("按名称或编号搜索工作流", "Find a workflow by name or ID");
+  showDialog(
+    "切换工作流",
+    `<label class="search">${I("search")}
+       <input type="search" id="flow-search" placeholder="${label}" aria-label="${label}">
+     </label><div id="flow-choices">${choices.join("")}</div>
+     <p class="empty" id="flow-empty" hidden>${ui("没有匹配的工作流。", "No matching workflows.")}</p>`,
+    (state.flows.length > 1 && !entry.published
+      ? btn("删除当前工作流", "", "removeFlow", "error")
+      : "") +
+      btn("模板", "layers", "templates", "border") +
+      btn("新建工作流", "plus", "new", "primary"),
+  );
+  const search = $("flow-search");
+  const options = all("#flow-choices button");
+  search.addEventListener("input", () => {
+    const query = search.value.trim().toLowerCase();
+    let count = 0;
+    options.forEach((button, i) => {
+      const w = state.flows[i];
+      button.hidden = !`#${w.id} ${w.flow.name}`.toLowerCase().includes(query);
+      if (!button.hidden) count++;
+    });
+    $("flow-empty").hidden = count > 0;
+  });
+  search.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing)
+      options.find((button) => !button.hidden)?.click();
+  });
+  if (innerWidth > 700) search.focus();
 }

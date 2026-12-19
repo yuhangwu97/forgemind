@@ -238,9 +238,11 @@ async function useTool(t, agent) {
     temperature: 0.1,
     prompt: "根据当前文本回答问题。",
   };
+  const sample = !agent && t.input_example?.length <= 4000 ? t.input_example : "";
+  if (!canReplaceInput(sample)) return;
   const saved = await api("/flows", "POST", { flow });
   mode = "graph";
-  buffer = !agent && t.input_example?.length <= 4000 ? t.input_example : "";
+  setTestInput(sample);
   await refresh(saved.id);
   await navigate(1);
   notify(

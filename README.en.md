@@ -50,7 +50,7 @@ Open [Studio](http://127.0.0.1:18788), choose **English** in the sidebar, then o
 
 ## Design a workflow from a sentence
 
-Open [AI design](http://127.0.0.1:18788/#designer) and choose **Try order flow**. An administrator can add the three simulated tools here. Select your configured model or use **Local rules** to try this example without a model. Choose **Generate preview** to inspect the mapped fields and the approval path. **Save draft & edit** creates an unpublished workflow without running it.
+In a new workspace, choose **Preview order flow** in the test panel. You can also open [AI design](http://127.0.0.1:18788/#designer) and choose **Try order flow** followed by **Generate preview**. This example defaults to **Local rules** and adds any missing simulated tools for administrators. Inspect the field mappings and approval path. **Save draft & edit** creates an unpublished workflow. Pick an order number to fill the input, then send it to run the workflow.
 
 | Send | Expected result |
 | --- | --- |
@@ -60,6 +60,14 @@ Open [AI design](http://127.0.0.1:18788/#designer) and choose **Try order flow**
 | `FM404` | No order found. Stop before inventory lookup. |
 
 For your own task, select only the real tools you permit. The planner sends the request and selected tool metadata to your configured model. Omit private data from names, descriptions and instructions. It never executes business calls during planning. Missing or ambiguous fields can be resolved by entering a JSON Pointer next to the source tool. Review every mapping before running. One workflow can include one approved write, and the designer supports one strict numeric threshold. See [designer API](docs/designer.md#api).
+
+## Find a workflow or a past run
+
+Search by name or ID in the workflow switcher. Press `⌘S` or `Ctrl+S` to save changes in the canvas, YAML editor or agent settings. Regenerating a preview retains a custom name and test input. Save before leaving the page as previews live only in the open dialog.
+
+[Run history](http://127.0.0.1:18788/#history) shows 50 runs per page. Filter the current page by status, run ID, workflow name or question excerpt. Select a run to inspect its answer, sources and trace. Existing workspaces build two indexes on first launch, which can take longer for large histories.
+
+For API clients, `GET /api/runs` still returns up to 200 summaries. Set `limit` to 1–200 and pass the last ID as `before_id` to load older runs. The approval queue and reviewer view always include all open requests and up to 200 closed requests. Use `GET /api/state?scope=index` for just the documents and embedding progress.
 
 ## Deploy for a team
 

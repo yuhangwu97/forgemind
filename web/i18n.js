@@ -11,6 +11,7 @@ document.addEventListener("click", (event) => {
   if (!control) return;
   if (window.fmLanguageGuard && !window.fmLanguageGuard()) return;
   localStorage.setItem("fm.language", window.fmLang === "en" ? "zh" : "en");
+  if (window.protectDraft) window.removeEventListener("beforeunload", window.protectDraft);
   location.reload();
 });
 function fmText(input) {
@@ -305,8 +306,6 @@ Object.assign(window.fmEnglish, {
     "Keep Studio running and add this server to your MCP client. It can call published tools and may receive document excerpts. For paused workflows, review the returned run ID in Approvals.",
   复制配置: "Copy configuration",
   最近运行: "Recent runs",
-  "最近 200 次 · 点击问题查看当时的回答、引用快照和实际耗时。":
-    "Open a question to see the answer, sources and timing for each of the 200 most recent runs.",
   问题: "Question",
   状态: "Status",
   耗时: "Duration",

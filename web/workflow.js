@@ -425,9 +425,10 @@ async function createTemplate() {
       node.tool_ids[slot] = tool.id;
     } else node.tool_id = tool.id;
   });
+  if (!canReplaceInput(proposed.sample || "")) return;
   const saved = await api("/flows", "POST", { flow });
   $("dialog").close();
-  buffer = proposed.sample || "";
+  setTestInput(proposed.sample || "");
   proposed = null;
   mode = "graph";
   await refresh(saved.id);

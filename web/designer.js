@@ -1,7 +1,7 @@
 "use strict";
 // Kept separate from the open workflow. Only Save creates a new entry.
 const designerAction = (() => {
-  let preview;
+  let session;
   const demo = (t) => t.url.startsWith("https://practice.forgemind.invalid/");
   const examples = () => ({
     practice: ui(
@@ -74,8 +74,12 @@ const designerAction = (() => {
           ". Omit credentials and private data.",
         );
   }
-  function invalidate() {
-    preview = null;
+  function invalidate(event) {
+    if (event && event.target.id !== "design-mode" && session.example) {
+      session.example = undefined;
+      $("design-help").textContent = "";
+    }
+    session.preview = null;
     $("design-result").replaceChildren();
     $("design-layout").classList.remove("has-preview");
     q('[data-do="design-save"]').hidden = true;
@@ -84,6 +88,43 @@ const designerAction = (() => {
       I("spark") + ui("生成预览", "Generate preview");
     updateScope();
   }
+  function hasCustomInput() {
+    const request = $("design-request")?.value.trim();
+    return (
+      (request && request !== examples()[session.example]) ||
+      session.name !== undefined ||
+      session.sample !== undefined ||
+      all("#design-list input[type=text]").some((e) => e.value.trim())
+    );
+  }
+  function hasUnsavedChanges() {
+    return Boolean(
+      session && (session.preview || session.controller || hasCustomInput()),
+    );
+  }
+  function close() {
+    if (!session) return true;
+    if (session.saving) return false;
+    if (
+      hasUnsavedChanges() &&
+      !fmConfirm(
+        ui(
+          "关闭将放弃本次输入和预览，确定关闭？",
+          "Discard your input and preview?",
+        ),
+      )
+    )
+      return false;
+    session.controller?.abort();
+    session = null;
+    $("dialog").close();
+    return true;
+  }
+  document.getElementById("dialog").addEventListener("cancel", (event) => {
+    if (!session) return;
+    event.preventDefault();
+    close();
+  });
   async function open() {
     if (dirty)
       throw Error(ui("请先保存当前编辑内容。", "Save current changes first."));
@@ -132,9 +173,18 @@ const designerAction = (() => {
           "primary",
         ),
     );
+    session = {};
     invalidate();
     $("design-form").addEventListener("input", invalidate);
     $("design-form").addEventListener("change", invalidate);
+    // Keep user overrides through invalidation and retries, never in storage.
+    $("design-result").addEventListener("input", ({ target }) => {
+      const { flow, sample } = session.preview;
+      if (target.id === "design-name")
+        session.name = target.value === flow.name ? undefined : target.value;
+      if (target.id === "design-sample")
+        session.sample = target.value === sample ? undefined : target.value;
+    });
     $("design-request").focus();
   }
   function showStatus() {
@@ -144,13 +194,17 @@ const designerAction = (() => {
     );
   }
   function setExample(kind, items) {
+    session.example = kind;
+    session.name = session.sample = undefined;
+    if (kind === "practice" || kind === "starter")
+      $("design-mode").value = "local";
     const ids = items?.map((t) => t.id);
     if (ids) $("design-list").innerHTML = toolRows(ids);
     $("design-help").textContent =
       kind === "practice"
         ? ui(
-            "练习数据仅在本机模拟。FM2048 库存为 2，FM4096 为 8，FM1024 为 12。",
-            "Local simulation. FM2048 has 2 units, FM4096 has 8, FM1024 has 12.",
+            "默认用本地规则，可切换到 AI。FM2048 的模拟库存为 2，FM4096 为 8，FM1024 为 12。",
+            "Starts with local rules. You can switch to AI. FM2048 has 2 simulated units, FM4096 has 8, FM1024 has 12.",
           )
         : kind === "search"
           ? ui(
@@ -272,7 +326,7 @@ const designerAction = (() => {
     return `<ol class="design-steps">${records.join("")}</ol>`;
   }
   function render(plan) {
-    preview = plan;
+    session.preview = plan;
     $("design-layout").classList.add("has-preview");
     const count = plan.flow.graph.nodes.length;
     const source =
@@ -283,16 +337,15 @@ const designerAction = (() => {
       `<div class="spread"><b>${ui("流程预览", "Preview")} · ${count} ${ui("个节点", "nodes")}</b><small>${source}</small></div>
     ${plan.warnings.map((w) => `<p class="design-warn">${esc(w)}</p>`).join("")}
     ${timeline(plan)}
-    <div class="design-values"><label>${ui("工作流名称", "Workflow name")}<input id="design-name" maxlength="64" value="${esc(plan.flow.name)}"></label>
-    <label>${ui("试运行输入", "Test input")}<textarea id="design-sample" rows="1" maxlength="4000" placeholder="${ui("可稍后填写", "Optional")}">${esc(plan.sample)}</textarea></label></div>`;
-    const generate = q('[data-do="design-preview"]');
-    generate.className = "border";
-    generate.textContent = ui("重新生成", "Regenerate");
+    <div class="design-values"><label>${ui("工作流名称", "Workflow name")}<input id="design-name" maxlength="64" value="${esc(session.name ?? plan.flow.name)}"></label>
+    <label>${ui("试运行输入", "Test input")}<textarea id="design-sample" rows="1" maxlength="4000" placeholder="${ui("可稍后填写", "Optional")}">${esc(session.sample ?? plan.sample)}</textarea></label></div>`;
     q('[data-do="design-save"]').hidden = false;
     $("design-result").scrollIntoView({ block: "nearest" });
   }
-  async function design(starter = false) {
-    const form = $("design-form"),
+  async function design() {
+    const s = session,
+      starter = s.example === "starter",
+      layout = $("design-layout"),
       ids = selected();
     const requirement = $("design-request").value.trim();
     if (!requirement) {
@@ -304,8 +357,10 @@ const designerAction = (() => {
       const path = $("design-path-" + id)?.value.trim();
       if (path) pointers[id] = path;
     }
-    invalidate();
-    form.inert = true;
+    // Keep the last valid preview available if regenerating fails.
+    s.controller = new AbortController();
+    layout.inert = true;
+    q('[data-do="design-save"]').disabled = true;
     const go = q('[data-do="design-preview"]');
     go.disabled = true;
     go.textContent = ui("生成中…", "Designing…");
@@ -314,23 +369,28 @@ const designerAction = (() => {
       "Checking tools, fields and approval paths…",
     );
     try {
-      const result = await api("/designer/preview", "POST", {
-        requirement,
-        mode: $("design-mode").value,
-        language: fmLang,
-        expected_provider: state.provider,
-        tool_ids: ids,
-        pointers,
-      });
-      if ($("dialog").open && form.isConnected) {
+      const result = await api(
+        "/designer/preview",
+        "POST",
+        {
+          requirement,
+          mode: $("design-mode").value,
+          language: fmLang,
+          expected_provider: state.provider,
+          tool_ids: ids,
+          pointers,
+        },
+        s.controller.signal,
+      );
+      if (session === s && $("dialog").open && layout.isConnected) {
         if (starter) result.sample = "FM4096";
-        render({ ...result, starter });
+        render(result);
         q('[data-do="design-save"]').textContent = starter
           ? ui("保存草稿并开始对话", "Save draft & start editing")
           : ui("保存草稿并打开画布", "Save draft & edit");
       }
     } catch (error) {
-      if (form.isConnected && $("dialog").open) {
+      if (session === s && layout.isConnected && $("dialog").open) {
         if (
           $("design-mode").value === "ai" &&
           /Failed to fetch|模型|model|连接|请求失败/i.test(error.message)
@@ -346,43 +406,57 @@ const designerAction = (() => {
         throw error;
       }
     } finally {
-      form.inert = false;
-      go.disabled = false;
-      if (form.isConnected) {
-        if (!preview) invalidate();
+      s.controller = null;
+      if (session === s && layout.isConnected) {
+        layout.inert = false;
+        q('[data-do="design-save"]').disabled = false;
+        go.disabled = false;
+        if (s.preview) {
+          go.className = "border";
+          go.textContent = ui("重新生成", "Regenerate");
+        } else invalidate();
         showStatus();
       }
     }
   }
+  function setSaving(saving) {
+    session.saving = saving;
+    $("design-layout").inert = saving;
+    for (const button of all(
+      "#dialog .panelhead button, #dialog .panelfoot button",
+    ))
+      button.disabled = saving;
+    if (saving)
+      $("design-status").textContent = ui("正在保存草稿…", "Saving draft…");
+    else showStatus();
+  }
   async function save() {
-    if (!preview) return;
-    const starter = preview.starter;
+    const { preview, example } = session;
+    if (!preview || session.saving || session.controller) return;
     const flow = structuredClone(preview.flow),
       sample = $("design-sample").value.trim();
     flow.name = $("design-name").value.trim();
     if (!flow.name)
       throw Error(ui("请填写工作流名称。", "Enter a workflow name."));
-    if (
-      buffer.trim() &&
-      buffer !== sample &&
-      !fmConfirm(
-        ui(
-          "切换到新草稿将替换当前试运行输入，继续吗？",
-          "Replace the current unsent test input?",
-        ),
-      )
-    )
-      return;
-    const saved = await api("/flows", "POST", { flow });
+    if (!canReplaceInput(sample)) return;
+    setSaving(true);
+    let saved;
+    try {
+      saved = await api("/flows", "POST", { flow });
+    } catch (error) {
+      setSaving(false);
+      throw error;
+    }
+    const sampleEdited = session.sample !== undefined;
+    session = null;
     $("dialog").close();
-    preview = null;
-    buffer = sample;
+    setTestInput(sample, sampleEdited);
     mode = "graph";
     await refresh(saved.id);
     await navigate(1);
     focusStart();
-    if (starter) {
-      await workflowEdits.action("edit-flow");
+    if (example === "starter") {
+      await workflowEdits.action("edit-flow", preview.source);
       return;
     }
     if (innerWidth <= 880) showSide("chat");
@@ -393,20 +467,49 @@ const designerAction = (() => {
       ),
     );
   }
-  return async (action) => {
+  async function handle(action) {
+    if (action === "close" && session) {
+      close();
+      return true;
+    }
     if (action !== "designer" && !action.startsWith("design-")) return false;
+    if (
+      [
+        "design-practice",
+        "design-starter",
+        "design-search",
+        "design-stock",
+      ].includes(action) &&
+      hasCustomInput() &&
+      !fmConfirm(
+        ui(
+          "使用示例将替换当前输入和预览，继续吗？",
+          "Replace your input and preview with this example?",
+        ),
+      )
+    )
+      return true;
     q("#dialog .dialogError")?.remove();
     if (action === "designer") {
       await open();
       showStatus();
     }
     if (action === "design-practice" || action === "design-starter") {
-      const items =
-        state.me.role === "admin"
-          ? await api("/designer/practice", "POST", {})
-          : tools.filter(demo);
-      tools = await api("/tools");
-      if (!$("design-request")) return true;
+      const s = session;
+      const layout = $("design-layout");
+      layout.inert = true;
+      let items;
+      try {
+        items =
+          state.me.role === "admin"
+            ? await api("/designer/practice", "POST", {})
+            : tools.filter(demo);
+        if (session !== s) return true;
+        tools = await api("/tools");
+        if (session !== s) return true;
+      } finally {
+        layout.inert = false;
+      }
       if (action === "design-starter") {
         const start = items.find((t) => t.input_field === "order" && demo(t));
         if (!start)
@@ -416,13 +519,12 @@ const designerAction = (() => {
               "Ask an administrator to add the practice tools.",
             ),
           );
-        $("design-mode").value = "local";
         setExample("starter", [start]);
         $("design-help").textContent = ui(
-          "先用本地规则预览订单查询。保存后，在对话里添加库存查询和低库存审批。",
-          "Preview a local order lookup. Save it, then add a stock check and approval in conversation.",
+          "默认用本地规则，可切换到 AI。保存后继续对话，添加库存查询和低库存审批。",
+          "Starts with local rules. You can switch to AI. Save to add a stock check and approval in conversation.",
         );
-        await design(true);
+        await design();
       } else setExample("practice", items);
     }
     if (action === "design-search") setExample("search", []);
@@ -437,5 +539,6 @@ const designerAction = (() => {
     if (action === "design-preview") await design();
     if (action === "design-save") await save();
     return true;
-  };
+  }
+  return Object.assign(handle, { close, hasUnsavedChanges });
 })();

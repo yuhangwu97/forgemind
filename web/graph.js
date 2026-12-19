@@ -428,7 +428,6 @@ window.GraphCanvas = (() => {
     if (q(".graph-editor")?.dataset.editor !== String(i)) return;
     if (i === 0) {
       flow.graph.start = $("graph-start").value;
-      buffer = $("sampleQ").value;
       return;
     }
     const n = flow.graph.nodes[i - 1];

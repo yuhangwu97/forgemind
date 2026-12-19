@@ -329,7 +329,6 @@ let state,
   f,
   keys,
   pos,
-  historyRows = [],
   tools = [],
   approvals = [],
   last = null,
@@ -512,26 +511,6 @@ function board() {
     q("[data-do=undo]").disabled = !undoStack.length;
     q("[data-do=redo]").disabled = !redoStack.length;
   }
-}
-function switcher() {
-  showDialog(
-    "切换工作流",
-    state.flows
-      .map((w) =>
-        item(
-          esc(w.flow.name),
-          `v${w.version} · ${esc(flowSummary(w.flow))}`,
-          "workflow",
-          "pick:" + w.id,
-        ),
-      )
-      .join(""),
-    (state.flows.length > 1 && !entry.published
-      ? btn("删除当前工作流", "", "removeFlow", "error")
-      : "") +
-      btn("模板", "layers", "templates", "border") +
-      btn("新建工作流", "plus", "new", "primary"),
-  );
 }
 function missingIds(ids) {
   const known = new Set(state.docs.map((d) => d.id));
@@ -774,7 +753,7 @@ function toolNotice(flow) {
       ),
     )
   ) {
-    return `<div class="tool-notice"><b>${ui("本地练习", "Local practice")}</b><p>${ui("订单、库存和工单均为本地模拟数据。", "Orders, inventory and tickets are simulated locally.")}</p>${approvalNotice}${bound.some((n) => registeredTool(n.tool_id).input_field === "order") ? `<small>${ui("FM2048 库存为 2，FM4096 为 8，FM1024 为 12。", "FM2048 has 2 units, FM4096 has 8, FM1024 has 12.")}</small>` : ""}</div>`;
+    return `<div class="tool-notice"><b>${ui("本地练习", "Local practice")}</b><p>${ui("订单、库存和工单均为本地模拟数据。", "Orders, inventory and tickets are simulated locally.")}</p>${approvalNotice}</div>`;
   }
   return `<div class="tool-notice"><b>${bound.length ? "运行会调用实际业务接口" : "此流程含人工审批"}</b>${bound
     .map((n) => {
@@ -798,7 +777,8 @@ function emptyChat() {
       ? `<p class="sm">${retrievalLabel(f)} · Top ${f.top_k}</p><p id="chatWarning" class="error">${esc(warning)}</p>`
       : "") +
     (intro
-      ? item(
+      ? practiceIntro() +
+        item(
           "导入我的文档",
           "支持 Markdown、TXT 和含文字的 PDF",
           "upload",
@@ -875,6 +855,7 @@ function chat() {
   const disabled = busy || blocked ? "disabled" : "";
   const send = btn("", "arrow-up", "send", "primary", "发送问题");
   return `${tab === 5 ? "" : chatBar()}<div class="scroll" id="chatScroll">${memory ? chatHistory(memory) : ""}${busy ? `<div class="question">${esc(buffer)}</div><p role="status" class="flex">${glyph("bot", "#8656eb")}工作流执行中…</p>` : last ? answer() : memory?.messages.length ? "" : emptyChat()}</div>
+ ${tab === 5 || disabled ? "" : practiceInputs()}
  ${tab === 5 ? "" : `<div class="compose"><textarea rows="2" id="message" placeholder="输入问题…" maxlength="4000" aria-label="试运行问题" ${disabled}>${busy ? "" : esc(buffer)}</textarea><div class="spread"><small>${blocked || (memory ? "会话记忆 · Enter 发送" : "单次问答 · Enter 发送")}</small>${disabled ? send.replace("<button ", "<button disabled ") : send}</div></div>`}`;
 }
 function trace() {
@@ -959,7 +940,7 @@ function scheduleIndexRefresh(force = false) {
 async function refreshIndex() {
   // Do not re-render forms or replace the current workflow while editing.
   const current = state;
-  const next = await api("/state");
+  const next = await api("/state?scope=index");
   if (current !== state) return;
   const docsChanged =
     next.docs.length !== state.docs.length ||
@@ -1077,32 +1058,6 @@ function services() {
  <h3>MCP · 标准输入输出</h3>${!["127.0.0.1", "localhost"].includes(location.hostname) ? ui("请在运行 Studio 的主机配置本地 stdio 客户端或使用上方 HTTPS API。", "Configure stdio on the Studio host or use the HTTPS API above.") : `<p>保持工作台运行，将以下配置中的服务器添加到本机 MCP 客户端。客户端可调用所有已发布的工具，回答可能包含资料原文。工作流暂停时会返回待审批的运行编号，请到人工审批查看。</p><pre id="mcp">${esc(JSON.stringify({ mcpServers: { forgemind: { command: state.me.team ? "forgemind" : state.executable, args: ["mcp"], env: { FORGEMIND_PORT: location.port, ...(state.me.team ? { FORGEMIND_ACCESS_TOKEN: "<personal-access-token>" } : {}) } } } }, null, 2))}</pre>${btn("复制配置", "copy", "copyMcp", "border")}`}`,
   );
 }
-function records() {
-  return page(
-    "最近运行",
-    "最近 200 次 · 点击问题查看当时的回答、引用快照和实际耗时。",
-    historyRows.length
-      ? table(
-          ["工作流", "问题", "状态", "耗时", "时间", ""],
-          historyRows.map((r) => [
-            esc(r.name) +
-              " · v" +
-              r.version +
-              (state.me.team
-                ? `<small translate="no">${esc(r.owner)}${r.reviewer ? " → " + esc(r.reviewer) : ""}</small>`
-                : ""),
-            linkTitle(r.question, "", "record:" + r.id),
-            runTag(r),
-            time(r.ms),
-            date(r.created),
-            ["waiting", "processing"].includes(r.status)
-              ? btn("查看审批", "", "review:" + r.id, "blue")
-              : btn("删除", "", "removeRun:" + r.id),
-          ]),
-        )
-      : '<p class="empty">还没有运行记录。</p>',
-  );
-}
 function pages() {
   nav();
   head();
@@ -1128,7 +1083,8 @@ function pages() {
               ? toolsPage()
               : tab === 7
                 ? approvalsPage()
-                : records();
+                : runHistory.render();
+  if (tab === 5) runHistory.bind();
 }
 async function navigate(i) {
   $("app").classList.remove("show");
@@ -1141,7 +1097,7 @@ async function navigate(i) {
     approvals = await api("/runs?approvals=true");
     state.waiting = approvals.filter((r) => r.status === "waiting").length;
   }
-  if (i === 5) historyRows = await api("/runs");
+  if (i === 5) await runHistory.load(tab === 5 ? "refresh" : "first");
   if (tab === 5 || i === 5) last = null;
   if (i < 2 && activeChat) {
     try {
@@ -1209,7 +1165,7 @@ async function execute(s) {
         throw error;
       }
       if (chatChanged(previous)) {
-        if (last?.question === buffer) buffer = "";
+        if (last?.question === buffer) setTestInput("");
         notify(
           ui(
             "已恢复会话，请核对最新结果，勿重复发送。",
@@ -1221,7 +1177,7 @@ async function execute(s) {
       if (activeChat.status === "running") activeChat.uncertain = true;
       throw error;
     }
-    buffer = "";
+    setTestInput("");
     if (activeChat) {
       activeChat.count++;
       activeChat.last_run_id = last.id;
@@ -1336,20 +1292,30 @@ async function saveFlow(create = false, yaml = false) {
           : readForm(),
       };
   if (!create) body.version = entry.version;
-  if (create) {
-    buffer = "";
-    mode = "graph";
+  if (create && !canReplaceInput("")) return;
+  // The refresh replaces the entire editor. Keep the submitted snapshot
+  // stable until it finishes, including saves from the keyboard.
+  const workspace = q(".workspace");
+  workspace.inert = true;
+  if ($("saved")) $("saved").textContent = ui("保存中…", "Saving…");
+  try {
+    const saved = await api(
+      create ? "/flows" : flowPath(),
+      create ? "POST" : "PUT",
+      body,
+    );
+    if (create) {
+      setTestInput("");
+      mode = "graph";
+    } else if (!yaml && f.graph) storePos();
+    $("dialog").close();
+    await refresh(saved.id);
+    await navigate(create ? 1 : tab);
+    notify(`已保存 v${entry.version}`);
+  } finally {
+    workspace.inert = false;
+    if ($("saved")) $("saved").textContent = dirty ? fmText("未保存") : "";
   }
-  const saved = await api(
-    create ? "/flows" : flowPath(),
-    create ? "POST" : "PUT",
-    body,
-  );
-  if (!create && !yaml && f.graph) storePos();
-  $("dialog").close();
-  await refresh(saved.id);
-  await navigate(create ? 1 : tab);
-  notify(`已保存 v${entry.version}`);
 }
 function guideOptions() {
   showDialog(
@@ -1386,13 +1352,21 @@ async function action(a) {
   }
   if (dirty && ["run", "send", "rerun", "publish", "download"].includes(key))
     throw Error("请先保存当前配置");
+  if (key === "pick") {
+    if (n === entry.id && tab === 1) {
+      $("dialog").close();
+      $("app").classList.remove("show");
+      return;
+    }
+    if (n !== entry.id && !canReplaceInput("")) return;
+  }
   if (
     dirty &&
     !keepDraft &&
     [
       "templates",
       "nav",
-      "switch",
+      "new",
       "refresh",
       "config",
       "nodes",
@@ -1486,7 +1460,7 @@ async function action(a) {
         return;
       await api(flowPath(), "DELETE", { version: entry.version });
       $("dialog").close();
-      buffer = "";
+      setTestInput("");
       mode = "graph";
       await refresh();
       await navigate(1);
@@ -1497,8 +1471,10 @@ async function action(a) {
     case "pick":
       $("dialog").close();
       $("app").classList.remove("show");
-      await refresh(n);
-      buffer = "";
+      if (n !== entry.id) {
+        await refresh(n);
+        setTestInput("");
+      }
       mode = "graph";
       await navigate(1);
       break;
@@ -1529,6 +1505,12 @@ async function action(a) {
       $("specText").value = demo.spec;
       break;
     }
+    case "practicePreview":
+      await designerAction("designer");
+      await designerAction("design-practice");
+      if ($("dialog").open && $("design-request"))
+        await designerAction("design-preview");
+      break;
     case "templates":
       await templatesDialog();
       break;
@@ -1645,26 +1627,40 @@ async function action(a) {
       break;
     }
     case "run":
-    case "send":
+      if (side !== "chat" && !$("sampleQ")) {
+        showSide("chat");
+        $("message")?.focus();
+        break;
+      }
       await execute($("sampleQ")?.value ?? buffer);
       break;
+    case "send":
+      await execute(buffer);
+      break;
     case "rerun":
-      await execute(last.question);
+      if (canReplaceInput(last.question)) await execute(last.question);
       break;
     case "sampleYes":
     case "sampleNo":
-    case "example":
-      buffer =
+    case "sampleOrder":
+    case "example": {
+      const sample =
         key === "example"
           ? "单个文档上限为多少？"
-          : branchSample(key === "sampleYes");
-      showSide("chat");
+          : key === "sampleOrder"
+            ? val
+            : branchSample(key === "sampleYes");
+      if (!canReplaceInput(sample)) break;
+      setTestInput(sample);
+      $("message").value = buffer;
       $("message").focus();
       break;
+    }
     case "clear":
+      if (!canReplaceInput("")) break;
       activeChat = null;
       last = null;
-      buffer = "";
+      setTestInput("");
       showSide("chat");
       break;
     case "copy":
@@ -1831,6 +1827,9 @@ async function action(a) {
       }
       break;
     }
+    case "history":
+      await runHistory.action(val);
+      break;
     case "record":
       last = await api("/runs/" + n);
       showSide("chat");
@@ -1847,7 +1846,7 @@ let pending = false;
 async function dispatch(a) {
   if (pending) {
     if (a === "close" && $("edit-message")) workflowEdits.close();
-    if (a === "close" && $("design-request")) $("dialog").close();
+    if (a === "close" && $("design-request")) designerAction.close();
     return;
   }
   pending = true;
@@ -1870,7 +1869,7 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("input", (e) => {
   const t = e.target;
-  if (t.id === "message") buffer = t.value;
+  if (t.id === "message" || t.id === "sampleQ") setTestInput(t.value, true);
   if (t.id === "temp") $("tempval").textContent = t.value;
   if (t.id === "kind" && $("kindhint")) {
     $("kindhint").textContent = kinds[+t.value][2];
@@ -1919,6 +1918,19 @@ document.addEventListener("input", (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
+  if (
+    (e.metaKey || e.ctrlKey) &&
+    !e.altKey &&
+    !e.shiftKey &&
+    e.key.toLowerCase() === "s" &&
+    !e.isComposing &&
+    tab < 2 &&
+    !$("dialog").open
+  ) {
+    e.preventDefault();
+    if (dirty) dispatch(tab === 1 && mode === "yaml" ? "saveYaml" : "save");
+    return;
+  }
   if (e.key === "Escape" && !$("dialog").open) {
     if (graphLink) {
       graphLink = null;
@@ -1938,12 +1950,18 @@ document.addEventListener("keydown", (e) => {
     dispatch("send");
   }
 });
-window.addEventListener("beforeunload", (e) => {
-  if (dirty) {
+function protectDraft(e) {
+  if (
+    dirty ||
+    inputEdited ||
+    designerAction.hasUnsavedChanges() ||
+    workflowEdits.hasUnsavedChanges()
+  ) {
     e.preventDefault();
     e.returnValue = "";
   }
-});
+}
+window.addEventListener("beforeunload", protectDraft);
 document.body.classList.toggle(
   "dark",
   localStorage.getItem("theme") === "dark",
@@ -2002,11 +2020,13 @@ function openTemplatesLink() {
     "#templates": "templates",
     "#tools": "nav:6",
     "#automations": "nav:8",
+    "#history": "nav:5",
     "#members": state.me.team ? "nav:9" : null,
     "#approvals": "nav:7",
   }[location.hash];
   if (!target) return;
   history.replaceState(null, "", location.pathname + location.search);
+  if (pending || !designerAction.close() || !workflowEdits.close()) return;
   return dispatch(target);
 }
 refresh()

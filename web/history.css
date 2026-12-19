@@ -1,0 +1,117 @@
+.run-filters,
+.run-pager,
+.run-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.run-filters .search {
+  flex: 1 1 250px;
+  max-width: 400px;
+  margin: 0;
+}
+#run-status {
+  width: auto;
+  padding: 7px 12px;
+  font-size: 13px;
+}
+.run-pager {
+  justify-content: flex-end;
+  font-size: 13px;
+}
+#run-list {
+  list-style: none;
+  margin: 16px 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+  container-type: inline-size;
+}
+.run-row {
+  border-bottom: 1px solid var(--line);
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+.run-row:hover,
+.run-row:focus-within {
+  background: var(--rail);
+}
+.run-row > button:not(.run-open) {
+  width: 84px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.run-row > [data-do^="removeRun:"]:hover {
+  color: #cb4545;
+}
+.run-row > button[data-do^="review:"] {
+  color: var(--blue);
+}
+.run-open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 90px 74px 158px;
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  text-align: left;
+  justify-items: start;
+  padding: 14px 10px;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.run-open:hover {
+  background: transparent;
+  color: var(--blue);
+}
+.run-info,
+.run-info > * {
+  display: block;
+  max-width: 100%;
+}
+.run-info strong {
+  font-weight: 550;
+}
+.run-info small {
+  margin-top: 4px;
+}
+.run-time {
+  color: var(--text);
+  font-size: 13px;
+}
+.run-row[data-status="failed"] .pill {
+  color: #b5343a;
+  background: #fff1f0;
+}
+.dark .run-row[data-status="failed"] .pill {
+  color: #ffa4a4;
+  background: #412329;
+}
+.run-row:is([data-status="waiting"], [data-status="processing"]) .pill {
+  color: #91550c;
+  background: #fff4d9;
+}
+.dark .run-row:is([data-status="waiting"], [data-status="processing"]) .pill {
+  color: #ffd38c;
+  background: #47341c;
+}
+@container (max-width: 720px) {
+  .run-open {
+    grid-template-columns: 1fr auto;
+    gap: 6px;
+    padding-inline: 2px;
+  }
+  .run-info {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+  .run-time {
+    justify-self: end;
+    font-size: 12px;
+  }
+  .run-date {
+    grid-column: 1 / -1;
+  }
+  .run-row > button:not(.run-open) {
+    width: auto;
+  }
+}

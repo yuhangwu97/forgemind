@@ -212,8 +212,19 @@ const workflowEdits = (() => {
       `After ${id} add a condition: if stock is below 10 require approval, otherwise output.`,
     );
   function compose(text) {
-    $("edit-message").value = text;
-    $("edit-message").focus();
+    const box = $("edit-message");
+    if (
+      session.typed &&
+      box.value.trim() &&
+      box.value !== text &&
+      !fmConfirm(
+        ui("用示例替换未发送的修改要求？", "Replace your unsent instruction?"),
+      )
+    )
+      return;
+    session.typed = false;
+    box.value = text;
+    box.focus();
     buttons();
     message("");
   }
@@ -417,7 +428,7 @@ const workflowEdits = (() => {
     };
   }
 
-  function open() {
+  function open(planner = "ai") {
     if (dirty)
       throw Error(
         ui(
@@ -451,7 +462,7 @@ const workflowEdits = (() => {
               ["ai", "AI · " + state.provider.model],
               ["local", ui("本地规则", "Local rules")],
             ],
-            "ai",
+            planner,
           )}${btn(ui("预览修改", "Preview edit"), "spark", "edit-send", "primary")}</div>
         </div>
         <small id="edit-privacy"></small>
@@ -470,6 +481,7 @@ const workflowEdits = (() => {
     $("edit-mode").setAttribute("aria-label", ui("修改方式", "Planner"));
     $("edit-mode").addEventListener("change", privacy);
     $("edit-message").addEventListener("input", () => {
+      session.typed = true;
       message("");
       buttons();
     });
@@ -819,10 +831,16 @@ const workflowEdits = (() => {
     );
     buttons();
   }
+  function hasUnsavedChanges() {
+    return Boolean(
+      session && (hasChanges() || $("edit-message")?.value.trim()),
+    );
+  }
   function close() {
-    if (!session || session.saving) return;
+    if (!session) return true;
+    if (session.saving) return false;
     if (
-      (hasChanges() || $("edit-message")?.value.trim()) &&
+      hasUnsavedChanges() &&
       !fmConfirm(
         ui(
           "关闭将放弃本次对话和未保存的修改，确定关闭？",
@@ -830,10 +848,11 @@ const workflowEdits = (() => {
         ),
       )
     )
-      return;
+      return false;
     session.controller?.abort();
     session = null;
     $("dialog").close();
+    return true;
   }
   async function send() {
     const s = session,
@@ -846,6 +865,7 @@ const workflowEdits = (() => {
       ) &&
       s.turns.length
     ) {
+      box.value = "";
       undo();
       return;
     }
@@ -868,6 +888,7 @@ const workflowEdits = (() => {
       if (session !== s) return;
       s.turns.push({ text, result });
       s.selected = null;
+      s.typed = false;
       box.value = "";
       render();
       if (innerWidth <= 760)
@@ -884,7 +905,6 @@ const workflowEdits = (() => {
     if (!session.turns.length) return;
     session.turns.pop();
     session.selected = null;
-    $("edit-message").value = "";
     render();
   }
   async function save() {
@@ -927,9 +947,10 @@ const workflowEdits = (() => {
   });
   return {
     close,
-    async action(a) {
+    hasUnsavedChanges,
+    async action(a, planner) {
       if (a === "edit-flow") {
-        open();
+        open(planner);
         return true;
       }
       if (!session) return false;

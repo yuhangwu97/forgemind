@@ -1,0 +1,110 @@
+//! Workspace snapshots. Index polling only needs documents and embedding
+//! progress, regardless of how many workflows are stored in the workspace.
+use crate::{App, Flow, Reply, approvals, auth, embedding, rag, retrieval};
+use anyhow::{Context, Result};
+use axum::{
+    Json,
+    extract::{Query, State},
+};
+use rusqlite::Connection;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[derive(Deserialize)]
+pub struct StateFilter {
+    scope: Option<String>,
+}
+
+fn workflows(db: &Connection) -> Result<Vec<Value>> {
+    let mut stmt = db.prepare(
+        "SELECT id, version, flow, json_extract(published,'$.version'),
+            json_extract(published,'$.flow.name'),json_extract(published,'$.release')
+         FROM workflows ORDER BY id",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut entries = vec![];
+    while let Some(row) = rows.next()? {
+        let flow: Flow = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        let mut entry = json!({
+            "id": row.get::<_, i64>(0)?,
+            "version": row.get::<_, i64>(1)?,
+            "yaml": serde_yaml_ng::to_string(&flow)?,
+            "flow": flow,
+            "published": row.get::<_, Option<i64>>(3)?,
+            "published_name": row.get::<_, Option<String>>(4)?,
+        });
+        if let Some(revision) = row.get::<_, Option<String>>(5)? {
+            entry["published_revision"] = json!(revision);
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
+fn index_snapshot(db: &Connection) -> Result<Value> {
+    let counts = retrieval::stats(db)?;
+    let mut docs = vec![];
+    let mut indexed = 0usize;
+    let mut total = 0usize;
+    for doc in rag::list(db)? {
+        let n = counts.get(&doc.id).copied().unwrap_or_default();
+        indexed += n;
+        total += doc.chunks;
+        let mut d = json!(doc);
+        d["indexed"] = json!(n);
+        docs.push(d);
+    }
+    let mut snapshot = json!({"embedding": {
+        "model": embedding::MODEL_ID, "total": total, "indexed": indexed,
+    }});
+    snapshot["docs"] = Value::Array(docs);
+    Ok(snapshot)
+}
+
+pub async fn state(State(app): State<App>, Query(filter): Query<StateFilter>) -> Reply {
+    let index_only = filter.scope.as_deref() == Some("index");
+    let viewer = auth::current();
+    let owner = (viewer.role == "editor").then(|| viewer.name.clone());
+    let available = match &app.embedder {
+        Some(e) => e.available().await,
+        None => false,
+    };
+    // If indexing finishes during the read, request one final poll so the
+    // caller never stops on counts from before the last batch was committed.
+    let running = app.index.running();
+    let mut data = app
+        .db(move |db| {
+            let tx = db.transaction()?;
+            let mut snapshot = index_snapshot(&tx)?;
+            if !index_only {
+                let waiting: i64 = tx.query_row(
+                    "SELECT count(*) FROM runs WHERE json_extract(data,'$.status')='waiting'
+                     AND (?1 IS NULL OR owner=?1)",
+                    [owner],
+                    |r| r.get(0),
+                )?;
+                snapshot["waiting"] = json!(waiting);
+                snapshot["flows"] = Value::Array(workflows(&tx)?);
+            }
+            Ok(snapshot)
+        })
+        .await?;
+    data["embedding"]["available"] = json!(available);
+    data["embedding"]["enabled"] = json!(app.embedder.is_some());
+    data["embedding"]["running"] = json!(running || app.index.running());
+    data["embedding"]["error"] = json!(*app.index.error.read().await);
+    if index_only {
+        return Ok(Json(data));
+    }
+
+    data["approver_protected"] = json!(approvals::protected());
+    data["version"] = json!(env!("CARGO_PKG_VERSION"));
+    data["me"] = json!(viewer);
+    if viewer.role == "admin" {
+        data["executable"] = json!(std::env::current_exe().context("无法获取运行路径")?);
+    }
+    let p = app.provider.read().await;
+    data["provider"] = json!(p.0);
+    data["has_key"] = json!(!p.1.is_empty());
+    Ok(Json(data))
+}
