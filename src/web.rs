@@ -56,6 +56,8 @@ pub fn routes() -> Router<App> {
         "diagnostics.js",
         "start.js",
         "knowledge.js",
+        "input-fields.js",
+        "run-form.js",
         "trial.js",
         "navigation.js",
         "app.js",

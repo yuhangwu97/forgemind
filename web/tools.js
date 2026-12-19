@@ -104,10 +104,20 @@ function toolInfo(t, preview = false) {
   ${t.requires_token && !t.has_token ? '<small class="error">尚未授权，请先在工具管理中设置令牌。</small>' : ""}</div>`;
 }
 function toolsPage() {
+  const admin = state.me.role === "admin";
+  const resume = designerAction.connecting();
+  const selection = tools.filter((t) => !orderPractice.isDemo(t) && !dshTool(t)?.scenario);
+  const ready = selection.filter((t) => !t.requires_token || t.has_token);
+  const next = `<div class="tool-journey spread" translate="no"><div>
+    <b>${selection.length ? ui(`已登记 ${selection.length} 个业务接口`, `${selection.length} registered tools`) : ui("接入你的业务系统", "Connect a business system")}</b>
+    <p class="sm">${selection.length ? ui(`${ready.length} 个可供选择，运行时核验连接。写入前需要审批。`, `${ready.length} selectable. Connections are checked at runtime. Writes require approval.`)
+      : admin ? ui("导入接口文档或登记单个操作，再用自然语言设计流程。", "Import an API or register an operation, then describe your workflow.")
+      : ui("请联系管理员登记接口。", "Ask an administrator to register a tool.")}</p></div>
+    ${btn(resume ? ui("继续设计", "Resume design") : ui("描述需求", "Describe a task"), "spark", "designer", "primary")}</div>`;
   return page(
     "业务工具",
     "接入可信的 HTTP 接口或 MCP 服务。只读工具可供 Agent 查询，写入工具必须经人工审批。",
-    `<details ${tools.length ? "" : "open"} class="practice-api"><summary>${I("chevron-right", "chev")} 从一份示例接口文档开始</summary>
+    next + `<details class="practice-api"><summary>${I("chevron-right", "chev")} 从一份示例接口文档开始</summary>
     <p>在项目目录执行 <code>python3 -B examples/business-api.py</code>。示例服务只在本机运行，停止后会清空练习工单。</p>
     <p>导入示例中的三个操作，保留完整响应。打开「工作流 → 模板」，选择「订单库存回执」，依次绑定订单与库存查询，发送预填的 FM1024。无需配置模型。</p>
     ${btn("载入示例 OpenAPI", "file-text", "demoSpec", "border")}
@@ -125,13 +135,13 @@ function toolsPage() {
       ${t.mcp_tool ? '<small class="mcp-policy">' + (t.method === "GET" ? "只读" : "需审批") + " · " + esc(t.mcp_tool) + "</small>" : ""}
       <details><summary>接入参数</summary>${toolInfo(t)}<small>工具 ID　<code>${esc(t.id)}</code></small></details></div>
       <div class="tool-actions">${btn("创建工作流", "workflow", "toolFlow:" + t.id, "border")}${t.method === "GET" ? btn("Agent 调用", "bot", "agentFlow:" + t.id, "border", "由模型决定是否查询，创建独立工作流") : ""}
-      ${t.requires_token ? btn(t.has_token ? "更新令牌" : "设置令牌", "", "toolToken:" + t.id, "blue") : ""}
-      ${btn("删除", "", "deleteTool:" + t.id, "error")}</div>
+      ${admin && t.requires_token ? btn(t.has_token ? "更新令牌" : "设置令牌", "", "toolToken:" + t.id, "blue") : ""}
+      ${admin ? btn("删除", "", "deleteTool:" + t.id, "error") : ""}</div>
     </div>`,
             )
             .join("")
         : `<p class="empty">还没有工具。注册可信服务后，可以从这里创建工作流，也可以在画布中插入工具节点。</p>`),
-    '<div class="connector-actions">' +
+    !admin ? "" : '<div class="connector-actions">' +
       btn("导入 OpenAPI", "import", "openApi", "border") +
       btn("接入 MCP", "plug", "mcpConnect", "border") +
       btn("注册 HTTP 工具", "plus", "newTool", "primary") +
@@ -282,11 +292,12 @@ async function useTool(t, agent) {
 }
 
 function reviewSource(run) {
-  return (
-    (run.source === "api" ? "已发布" : "试运行") +
-    " · 工作流 #" +
-    esc(run.workflow)
-  );
+  return [
+    run.source === "api" ? ui("已发布", "Published") : ui("试运行", "Trial run"),
+    ui("工作流 #", "Workflow #") + esc(run.workflow),
+    ui("运行 #", "Run #") + esc(run.id),
+    run.owner && ui("申请人 ", "Applicant ") + esc(run.owner),
+  ].filter(Boolean).join(" · ");
 }
 function updateReviewedRun(run) {
   syncChatRun(run);
@@ -304,24 +315,27 @@ async function openReview(id) {
   const waiting = r.status === "waiting";
   const canDecide = waiting && state.me.role !== "editor";
   const receipt = practiceReceipt(r, true);
+  const write = businessInbox.writePanel(r, true);
   const edge = `${esc(a.node_id)} → ${esc(a.next)}`;
-  const status = reviewLabels[r.status];
   const notice = fmApprovalNotice(a, id);
   // Only relabel the exact adapter endpoint. Never rewrite the submitted body.
   const target = dshTool(a.tool);
   const preview = target && a.preview?.startsWith(a.tool.method + " " + a.tool.url)
     ? a.preview.replace(a.tool.url, () => target.label)
     : a.preview;
-  const details = `<div class="review-detail"><div class="spread"><b translate="no">${esc(r.flow.name)} · v${r.version}</b>${tag(status, r.status === "succeeded")}</div>
-  <p class="sm">${reviewSource(r)} · 运行 #${id}${receipt ? "" : " · " + edge}</p>
-  ${waiting && !canDecide ? `<p class="review-readonly">${ui("你是编辑，只能查看进度。管理员或审批员处理后，可回到运行记录查看结果。", "Editors can view progress only. Check the run history after an admin or reviewer acts.")}</p>` : ""}
-  ${receipt}
+  const request = write ? write.outerHTML +
+    `<details><summary>${I("chevron-right", "chev")}${ui("工具与节点信息", "Tool and node details")}</summary>
+    <small translate="no">${edge}</small>${toolInfo(a.tool, true)}</details>` : `${receipt}
   <h3>审批说明</h3><p class="story" translate="no">${esc(a.prompt)}</p>
   ${receipt ? "" : `<h3>原始问题</h3><p class="story" translate="no">${esc(r.question)}</p>`}
   ${receipt ? `<details><summary>${I("chevron-right", "chev")}${ui("核对模拟请求与工具", "Inspect simulated request and tool")}</summary><small>${edge}</small>` : ""}
   ${a.tool ? `<h3>目标工具 · <span translate="no">${esc(a.tool.name)}</span></h3>${toolInfo(a.tool, true)}` : ""}
   ${preview ? `<h3>请求预览</h3><pre id="requestPreview">${esc(preview)}</pre>` : ""}
-  ${receipt ? "</details>" : ""}
+  ${receipt ? "</details>" : ""}`;
+  const details = `<div class="review-detail"><div class="spread"><b translate="no">${esc(r.flow.name)} · v${r.version}</b>${runTag(r)}</div>
+  <p class="sm" translate="no">${reviewSource(r)}${receipt || write ? "" : " · " + edge}</p>
+  ${waiting && !canDecide ? `<p class="review-readonly">${ui("你是编辑，只能查看进度。管理员或审批员处理后，可回到运行记录查看结果。", "Editors can view progress only. Check the run history after an admin or reviewer acts.")}</p>` : ""}
+  ${request}
   ${notice ? `<h3>${esc(notice.title)}</h3><p class="${notice.warning ? "error" : "story"}">${esc(notice.label)}</p>${notice.text ? `<pre id="approvalMessage" translate="no">${esc(notice.text)}</pre>` : ""}` : ""}
   ${!a.preview ? `<h3>当前文本</h3><pre>${esc(a.text)}</pre>` : ""}
   ${
@@ -337,11 +351,12 @@ async function openReview(id) {
               "仅随本次审批请求提交。",
             )
           : "")
-      : waiting ? "" : `<h3>${a.decision == null ? "审批状态" : a.decision ? "已通过" : "已拒绝"}${a.decided_at ? " · " + date(a.decided_at) : ""}</h3>
+      : waiting ? "" : `<h3 translate="no">${[a.decision == null ? ui("审批状态", "Review status") : a.decision ? ui("已通过", "Approved") : ui("已拒绝", "Rejected"),
+          esc(r.reviewer || ""), a.decided_at && date(a.decided_at)].filter(Boolean).join(" · ")}</h3>
     ${a.note ? `<p class="story" translate="no">${esc(a.note)}</p>` : '<p class="story">无备注</p>'}
     ${r.status === "processing" ? '<p class="error">正在执行。若服务曾中断，请先核对外部系统的实际结果，系统不会自动重试。</p>' : ""}
     ${r.error ? `<p class="error">${esc(r.error)}</p>` : ""}
-    ${r.answer && !receipt ? `<h3>运行结果</h3><pre>${esc(r.answer)}</pre>` : ""}`
+    ${r.answer && !receipt && !write ? `<h3>运行结果</h3><pre>${esc(r.answer)}</pre>` : ""}`
   }
   </div>`;
   showDialog(
@@ -397,7 +412,7 @@ async function decide(id, approve) {
     await openReview(id);
   else {
     const notice = fmApprovalNotice(result.approval, id);
-    const status = fmText(reviewLabels[result.status] || "审批已更新");
+    const status = businessInbox.workflowStatus(result);
     notify(notice ? status + " · " + notice.title + " · " + notice.label : status);
   }
 }

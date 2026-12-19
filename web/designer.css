@@ -332,3 +332,48 @@
 #design-layout .design-steps .ds-approval > div {
   padding-bottom: 4px;
 }
+
+.design-connect {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+#design-selection {
+  max-height: 64px;
+  overflow: auto;
+}
+#design-layout .design-tool { flex-wrap: wrap; }
+#design-layout .design-tool details[open] { width: 100%; }
+#design-layout .design-tool summary {
+  font-size: 12px;
+  color: var(--muted);
+}
+#design-layout .design-tool input[type="text"] { width: 100%; }
+.design-values small { align-self: center; }
+.tool-journey {
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--wash);
+  margin-bottom: 16px;
+}
+.tool-journey p { margin: 6px 0 0; }
+#run-fields h3 { font-size: 16px; overflow-wrap: anywhere; }
+#run-fields section {
+  padding: 16px 0 0;
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+#run-fields section .pill { margin-left: 8px; }
+#run-fields section > small {
+  display: block;
+  color: var(--muted);
+  margin: 6px 0 12px;
+  font: 12px/1.6 var(--mono);
+}
+#run-fields code { font-size: 12px; color: var(--muted); }
+#run-fields .field { margin: 12px 0; }
+.form-launch { padding: 8px 16px; }
+.form-launch button { width: 100%; color: var(--blue); }

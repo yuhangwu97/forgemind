@@ -610,6 +610,41 @@ struct Request {
     body: Option<String>,
 }
 
+// Keep the request identifier even if the process stops between sending a
+// write and recording its response. Only the approved run can use this key.
+#[derive(Serialize, Deserialize)]
+pub struct WriteReceipt {
+    idempotency_key: String,
+    pub http_status: Option<u16>,
+    output: Option<String>,
+    truncated: bool,
+}
+
+impl WriteReceipt {
+    pub fn pending(tool: &Tool, id: i64) -> Option<Self> {
+        if id <= 0
+            || tool.method == "GET"
+            || !tool.mcp_tool.is_empty()
+            || crate::dsh::matches(tool)
+            || crate::practice::is_demo(tool)
+        {
+            return None;
+        }
+        Some(Self {
+            idempotency_key: format!("forgemind-{id}-{}", tool.id),
+            http_status: None,
+            output: None,
+            truncated: false,
+        })
+    }
+
+    fn record(&mut self, output: &str) {
+        let end = output.floor_char_boundary(OUTPUT_BYTES);
+        self.truncated = end < output.len();
+        self.output = Some(output[..end].to_owned());
+    }
+}
+
 fn prepare(tool: &Tool, input: &str) -> Result<Request> {
     ensure!(input.len() <= MAX_INPUT, "工具输入超过 32 KiB");
     let method = match tool.method.as_str() {
@@ -728,6 +763,7 @@ async fn response_body(
     mut response: reqwest::Response,
     pointer: &str,
     token: Option<&str>,
+    write: bool,
 ) -> Result<String> {
     let mut data = Vec::new();
     while let Some(chunk) = response
@@ -741,7 +777,33 @@ async fn response_body(
         );
         data.extend_from_slice(&chunk);
     }
+    if write && let Ok(body) = serde_json::from_slice::<Value>(&data) {
+        // A result pointer may select an ID even when the envelope reports
+        // failure. Do not infer application status from numeric codes or text.
+        for key in ["success", "ok"] {
+            ensure!(
+                body.get(key) != Some(&Value::Bool(false)),
+                "业务系统返回 {key}=false"
+            );
+        }
+        if let Some(selected) = body.pointer(pointer) {
+            ensure!(
+                !pointer.split('/').any(auth_key) && !has_credentials(selected),
+                "响应包含凭据字段，已丢弃。请将结果路径限定到业务回执字段"
+            );
+        }
+    }
     decode(&data, pointer, token)
+}
+
+fn has_credentials(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(has_credentials),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(k, v)| auth_key(k) || has_credentials(v)),
+        _ => false,
+    }
 }
 
 async fn send(
@@ -780,6 +842,16 @@ async fn send(
             text
         });
     }
+    let mut receipt = run_id.and_then(|id| WriteReceipt::pending(tool, id));
+    send_http(tool, req, token, receipt.as_mut()).await
+}
+
+async fn send_http(
+    tool: &Tool,
+    req: Request,
+    token: Option<&str>,
+    mut receipt: Option<&mut WriteReceipt>,
+) -> Result<String> {
     let client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
@@ -791,10 +863,11 @@ async fn send(
     let write = req.method != Method::GET;
     let mut request = client.request(req.method, req.url);
     if write {
-        let id = run_id
-            .filter(|id| *id > 0)
-            .ok_or_else(|| anyhow!("写入工具缺少运行 ID"))?;
-        request = request.header("Idempotency-Key", format!("forgemind-{id}-{}", tool.id));
+        let key = &receipt
+            .as_ref()
+            .ok_or_else(|| anyhow!("写入工具缺少运行 ID"))?
+            .idempotency_key;
+        request = request.header("Idempotency-Key", key);
     }
     if let Some(body) = req.body {
         request = request
@@ -818,17 +891,29 @@ async fn send(
     })?;
     let status = response.status();
     let code = status.as_u16();
-    ensure!(!status.is_redirection(), "工具拒绝重定向，请使用最终地址");
-    ensure!(status.is_success(), "工具返回 HTTP {code}");
-    let body = response_body(response, &tool.result_pointer, token).await;
-    if !write {
-        return body;
+    if let Some(receipt) = receipt.as_deref_mut() {
+        receipt.http_status = Some(code);
     }
+    let caution = if write {
+        "。请核对外部状态，勿重复提交"
+    } else {
+        ""
+    };
+    ensure!(
+        !status.is_redirection(),
+        "工具拒绝重定向，请使用最终地址{caution}"
+    );
+    ensure!(status.is_success(), "工具返回 HTTP {code}{caution}");
+    let body = response_body(response, &tool.result_pointer, token, write).await;
+    let Some(receipt) = receipt else {
+        return body;
+    };
     let text =
         body.map_err(|e| anyhow!("请求已发出（HTTP {code}），{e}。请核对外部状态，勿重复提交"))?;
     if text.trim().is_empty() {
         return Ok(format!("请求已被接受（HTTP {code}）"));
     }
+    receipt.record(&text);
     Ok(text)
 }
 
@@ -838,8 +923,23 @@ pub async fn invoke(
     method: &str,
     input: &str,
     run_id: Option<i64>,
+    receipt: Option<&mut WriteReceipt>,
 ) -> Result<String> {
     let (tool, token) = resolved(app, id, method).await?;
+    if let Some(receipt) = receipt {
+        let expected = run_id.and_then(|id| WriteReceipt::pending(&tool, id));
+        ensure!(
+            expected.is_some_and(|r| r.idempotency_key == receipt.idempotency_key),
+            "写入工具与审批请求不匹配"
+        );
+        return send_http(
+            &tool,
+            prepare(&tool, input)?,
+            token.as_deref(),
+            Some(receipt),
+        )
+        .await;
+    }
     if crate::dsh::matches(&tool) {
         return crate::dsh::tool(app, &tool, input, run_id).await;
     }

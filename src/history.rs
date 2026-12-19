@@ -66,7 +66,8 @@ fn summary_query(conditions: &str) -> String {
     format!(
         "SELECT id,created,workflow,version,source,json_extract(data,'$.flow.name'),
           json_extract(data,'$.question'),json_extract(data,'$.ms'),
-          json_extract(data,'$.tokens'),{STATUS_SQL} AS run_status,owner,reviewer
+          json_extract(data,'$.tokens'),{STATUS_SQL} AS run_status,owner,reviewer,
+          json_extract(data,'$.approval.write_receipt.http_status')
          FROM runs WHERE {conditions}"
     )
 }
@@ -107,6 +108,7 @@ fn summary(row: &Row<'_>, term: &str) -> rusqlite::Result<Value> {
         "status": status,
         "owner": row.get::<_, String>(10)?,
         "reviewer": row.get::<_, Option<String>>(11)?,
+        "write_http_status": row.get::<_, Option<u16>>(12)?,
     }))
 }
 

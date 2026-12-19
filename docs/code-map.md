@@ -9,6 +9,7 @@
 | 打开工作台、切换工作流 | [app.js](../web/app.js) 的 `refresh`、[navigation.js](../web/navigation.js) 的 `navigate` | `GET /api/state` → [workspace.rs](../src/workspace.rs)，`GET /api/tools` → [tools.rs](../src/tools.rs) |
 | 业务工作台、安装应用 | [market.js](../web/market.js) 的 `launchpad`、`card` | `GET /api/market` 和 `POST /api/market/{id}` → [market.rs](../src/market.rs)，可选服务状态见 [dsh.rs](../src/dsh.rs) |
 | 快速开始、预览订单 | [start.js](../web/start.js)、[practice.js](../web/practice.js)、[designer.js](../web/designer.js) | `POST /api/designer/practice` → [practice.rs](../src/practice.rs)，`POST /api/designer/preview` → [designer.rs](../src/designer.rs) |
+| 从接口生成运行表单 | [input-fields.js](../web/input-fields.js)、[run-form.js](../web/run-form.js)、[published.js](../web/published.js) | [编译器](../src/designer/compiler.rs)生成字段映射，[form.rs](../src/designer/form.rs)从草稿和发布快照还原输入契约 |
 | 模板、画布、YAML | [workflow.js](../web/workflow.js)、[graph.js](../web/graph.js)、`app.js` 的 `saveFlow` | `/api/templates`、`/api/flows`、`/api/flows/{id}` → [workflows.rs](../src/workflows.rs) 和 [drafts.rs](../src/drafts.rs) |
 | 对话修改、确认修复 | [editing.js](../web/editing.js)、[diagnostics.js](../web/diagnostics.js) | `/api/flows/{id}/edits/…` → [editing.rs](../src/editing.rs)，`/api/runs/{id}/diagnose` 及其确认接口 → [diagnostics.rs](../src/diagnostics.rs) |
 | 恢复或复制历史版本 | [versions.js](../web/versions.js) | `/api/flows/{id}/versions` → [versions.rs](../src/versions.rs)，读取服务端快照并写入草稿 |

@@ -1,0 +1,54 @@
+"use strict";
+
+// The server derives a form from this exact draft and the registered schemas.
+// The graph remains the only executable definition. No sample is submitted.
+const runForm = (() => {
+  const { label, control, questionFor } = inputFields;
+  const toolList = (flow) => flow.graph.nodes.filter(isToolNode);
+  function supported(form, flow) {
+    return form?.input_fields?.length > 0 && toolList(flow).every((n) => {
+      const tool = registeredTool(n.tool_id);
+      return tool && !orderPractice.isDemo(tool) && !dshTool(tool);
+    });
+  }
+  function available() {
+    return !inspectingRun() && !dirty && !activeChat && supported(entry.input_form, f);
+  }
+  function open() {
+    if (!available()) throw Error(ui("请先保存并打开当前草稿。", "Save and open the draft first."));
+    if (["waiting", "processing"].includes(last?.status)) return openReview(last.id);
+    const { input_fields } = entry.input_form;
+    const nodes = toolList(f);
+    const writes = nodes.some(writesData);
+    const groups = nodes.map((n) => {
+      const t = registeredTool(n.tool_id);
+      const fields = input_fields.map((field, i) => field.tool_id === t.id ? control(field, i) : "").join("");
+      const action = writesData(n) ? ui("批准后执行", "After approval") : ui("查询", "Read");
+      return '<section><b>' + esc(t.name) + '</b><span class="pill">' + action +
+        '</span><small>' + esc(toolMethod(t) + " " + toolTarget(t)) + '</small>' + fields + '</section>';
+    }).join("");
+    const missing = nodes.map((n) => registeredTool(n.tool_id)).find((t) => t.requires_token && !t.has_token);
+    const warning = missing ? esc(missing.name) + ui(" 缺少授权，请联系管理员配置令牌。", " needs credentials from an admin.") :
+      writes ? ui("运行会访问真实系统。写入前将暂停，审批人可以核对实际请求。",
+        "This contacts live systems. Writes pause for a reviewer to check the request.")
+      : ui("运行会访问所列服务，输入会保存在运行记录中。", "This calls the listed services. Inputs are saved in history.");
+    showDialog(ui("填写运行参数", "Run with a form"),
+      '<div id="run-fields" translate="no"><h3>' + esc(f.name) + ' · v' + entry.version +
+      '</h3><p class="' + (missing ? "error" : "sm") + '">' + warning + '</p>' + groups + '</div>',
+      btn(ui("取消", "Cancel"), "", "close", "border") +
+      (missing ? btn(ui("查看接口", "View tools"), "plug", "nav:6", "primary")
+        : btn(writes ? ui("运行至审批", "Run to approval") : ui("开始运行", "Run"), "play", "submitForm", "primary")));
+    q("#run-fields input, #run-fields textarea, #run-fields select")?.focus();
+  }
+  async function submit() {
+    if (!available() || !$("run-fields") || busy) return;
+    const form = entry.input_form;
+    const question = questionFor(form);
+    if (!canReplaceInput(question)) return;
+    $("dialog").close();
+    setTestInput(question, true);
+    await execute(question);
+    if (last?.status === "waiting" && last.approval) await openReview(last.id);
+  }
+  return { supported, available, label, open, submit };
+})();

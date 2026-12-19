@@ -145,6 +145,7 @@ function emptyChat() {
   );
 }
 function runTag(r) {
+  if (businessInbox.accepted(r)) return tag(businessInbox.workflowStatus(r));
   return tag(
     reviewLabels[r.status] || (r.error || r.failed ? "失败" : "执行成功"),
     r.status ? r.status === "succeeded" : !r.error && !r.failed,
@@ -174,6 +175,11 @@ function answer() {
       ? "本地工作流"
       : "原文检索";
   const receipt = practiceReceipt(r) || dshStockReceipt(r);
+  const write = businessInbox.writePanel(r);
+  if (write) write.id = "answerText";
+  const question = write && (r.question.length > 160 || r.question.trimStart().startsWith("{"))
+    ? `<details class="write-input"><summary>${I("chevron-right", "chev")}${ui("查看运行参数", "View run input")}</summary><pre>${esc(r.question)}</pre></details>`
+    : `<div class="question">${esc(r.question)}</div>`;
   const review =
     r.status !== "waiting"
       ? "审批详情"
@@ -187,9 +193,10 @@ function answer() {
           ? btn(i, "", "src:" + (i - 1), "ref", "查看检索片段")
           : m,
       );
-  return `<div class="question">${esc(r.question)}</div><div class="identity">${glyph("bot", "#8656eb")}<b class="trunc" translate="no">${esc(r.flow.name)}</b>${tag("v" + r.version)}</div><small>${esc(engine || "本地工作流")} · #${r.id}</small>
+  return `${question}<div class="identity">${glyph("bot", "#8656eb")}<b class="trunc" translate="no">${esc(r.flow.name)}</b>${tag("v" + r.version)}</div><small>${esc(engine || "本地工作流")} · #${r.id}</small>
  ${r.approval ? `<div class="review-link">${runTag(r)}${btn(review, "circle-check", "review:" + r.id, r.status === "waiting" ? "primary" : "border")}</div>` : ""}
- ${r.error ? `<p class="error" style="margin-top:15px">${esc(r.error)}</p><div class="diagnostic-links">${diagnostics.button(r)}${help}</div>` : receipt || `<div class="answer" id="answerText">${r.status === "waiting" ? "已暂停，等待人工审批。" : r.status === "processing" ? "正在执行，请勿重复提交。" : content}</div>`}
+ ${write?.outerHTML || ""}
+ ${r.error ? `<p class="error" style="margin-top:15px">${esc(r.error)}</p><div class="diagnostic-links">${diagnostics.button(r)}${help}</div>` : write ? "" : receipt || `<div class="answer" id="answerText">${r.status === "waiting" ? "已暂停，等待人工审批。" : r.status === "processing" ? "正在执行，请勿重复提交。" : content}</div>`}
  ${r.hits.length ? `<div class="sources"><small>检索来源 · ${r.hits.length}</small>${r.hits.map((h, i) => `<button class="doc" data-do="src:${i}">${I("file-text", "blue")}<span class="trunc">[${i + 1}] ${esc(h.name)} · 第 ${h.chunk} 段</span>${I("arrow-up-right")}</button>`).join("")}</div>` : ""}
  ${receipt && !inspectingRun() ? `<div class="practice-next">${btn(ui("查看运行记录", "Run history"), "activity", "nav:5", "blue")}${tab === 1 ? btn(ui("回到画布", "View canvas"), "workflow", "dismiss", "border") : ""}</div>` : ""}
  <div class="stats">${I("timer")}${time(r.ms)}${r.tokens == null ? "" : ` · ${r.tokens} tokens`}${r.estimated_cny == null ? "" : ` · ≈ ¥${Number(r.estimated_cny.toPrecision(4))}`}<span class="grow"></span>${r.answer ? ib("copy", "copy", "复制结果") : ""}${inspectingRun() || r.approval ? "" : ib("refresh-cw", "rerun", "再次运行")}</div>`;
@@ -200,8 +207,12 @@ function chat() {
   const disabled = busy || blocked ? "disabled" : "";
   const examples = inspectingRun() || disabled ? "" : practiceInputs();
   const send = btn("", "arrow-up", "send", "primary", "发送问题");
+  const form = !disabled && runForm.available()
+    ? '<div class="form-launch">' + btn(["waiting", "processing"].includes(last?.status)
+        ? ui("查看审批进度", "View review status") : ui("填写运行参数", "Run with a form"),
+      "list-tree", "runForm", "border") + "</div>" : "";
   return `${inspectingRun() ? "" : chatBar()}<div class="scroll" id="chatScroll">${memory ? chatHistory(memory) : ""}${busy ? `<div class="question">${esc(buffer)}</div><p role="status" class="flex">${glyph("bot", "#8656eb")}工作流执行中…</p>` : last ? answer() : memory?.messages.length ? "" : emptyChat()}</div>
- ${examples}
+ ${examples}${form}
  ${inspectingRun() ? "" : `<div class="compose"><textarea rows="2" id="message" placeholder="${examples ? ui("输入订单号或选择上方示例…", "Choose a sample or enter an order ID…") : "输入问题…"}" maxlength="4000" aria-label="试运行问题" ${disabled}>${busy ? "" : esc(buffer)}</textarea><div class="spread"><small>${blocked || (memory ? "会话记忆 · Enter 发送" : "单次问答 · Enter 发送")}</small>${disabled ? send.replace("<button ", "<button disabled ") : send}</div></div>`}`;
 }
 function trace() {
@@ -299,7 +310,17 @@ async function execute(s) {
 
 async function trialAction(key, val) {
   switch (key) {
+    case "runForm":
+      await runForm.open();
+      break;
+    case "submitForm":
+      await runForm.submit();
+      break;
     case "run":
+      if (runForm.available() && !buffer.trim() && !$("sampleQ")) {
+        await runForm.open();
+        break;
+      }
       if (side !== "chat" && !$("sampleQ")) {
         showSide("chat");
         $("message")?.focus();

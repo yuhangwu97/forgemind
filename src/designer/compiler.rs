@@ -1,6 +1,6 @@
 //! Compile approved aliases into ordinary editable graph nodes. Bind each
-//! argument to a unique field from a previous response, never a model value.
-use super::{Request, Tool, inputs, intent::Plan, outputs};
+//! argument to a previous response or a runtime input, never a model value.
+use super::{Request, Tool, form::Form, inputs, intent::Plan, outputs};
 use crate::{
     Flow,
     graph::{Action, Graph, JsonField, Mapping, Node, Op},
@@ -117,12 +117,23 @@ pub(crate) fn required(t: &Tool) -> Result<Vec<&str>> {
     let all = inputs(t);
     let mut names = Vec::new();
     for group in ["path", "query", "body"] {
-        for field in schema[group]["required"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str())
-        {
+        // The HTTP adapter always requires every path parameter, even
+        // when a manually registered schema omitted its required list.
+        let fields: Vec<_> = if group == "path" {
+            schema[group]["properties"]
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.keys().map(String::as_str))
+                .collect()
+        } else {
+            schema[group]["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .collect()
+        };
+        for field in fields {
             if schema[group]["properties"][field].get("const").is_none() {
                 ensure!(
                     all.iter().filter(|s| **s == field).count() == 1,
@@ -189,7 +200,7 @@ fn compare_path<'a>(q: &'a Request, t: &Tool, paths: &[&'a str]) -> Result<&'a s
     )
 }
 
-fn stages(q: &Request, plan: &Plan<'_>) -> Result<Vec<Stage>> {
+fn stages(q: &Request, plan: &Plan<'_>, form: &mut Form) -> Result<Vec<Stage>> {
     let tools = &plan.tools;
     let mut stages: Vec<_> = tools.iter().map(|_| Stage::default()).collect();
     for (i, &t) in tools.iter().enumerate() {
@@ -226,20 +237,41 @@ fn stages(q: &Request, plan: &Plan<'_>) -> Result<Vec<Stage>> {
                 );
             }
         } else if let Some(p) = unique(&out, "id")? {
+            // Keep the declared identifier in the workflow's public output.
+            // The separate approval receipt retains the actual response.
             stages[i].bind(i, p);
         }
         if i == 0 || text_input(t) {
             continue;
         }
         let required = required(t)?;
+        let previous = tools[i - 1];
+        let pointer = q.pointers.get(&previous.id).map(String::as_str);
+        if let Some(path) = pointer
+            && required.len() > 1
+            && stages[i - 1].compare.is_none()
+        {
+            ensure!(
+                required
+                    .iter()
+                    .filter(|name| key(name) == key(leaf(path)))
+                    .count()
+                    == 1,
+                "取值路径 {path} 必须对应唯一的必填参数 / Pointer must identify one required argument"
+            );
+        }
+        let mut missing = Vec::new();
         for &field in &required {
             let mut source = None;
             for j in (0..i).rev() {
                 let prev = tools[j];
                 let paths = outputs(prev);
-                let path = if j + 1 == i && required.len() == 1 && q.pointers.contains_key(&prev.id)
-                {
-                    q.pointers.get(&prev.id).map(String::as_str)
+                let path = if j + 1 == i
+                    && pointer.is_some_and(|p| {
+                        key(leaf(p)) == key(field)
+                            || required.len() == 1 && stages[j].compare.is_none()
+                    }) {
+                    pointer
                 } else {
                     unique(&paths, field)?
                 };
@@ -257,11 +289,28 @@ fn stages(q: &Request, plan: &Plan<'_>) -> Result<Vec<Stage>> {
                     break;
                 }
             }
-            let value=source.with_context(||format!("「{}」需要 {field}，请为「{}」指定结果路径或补充响应定义 / Missing field mapping",t.name,tools[i-1].name))?;
-            stages[i].args.push(JsonField {
-                name: field.into(),
-                value,
-            });
+            if let Some(value) = source {
+                stages[i].args.push(JsonField {
+                    name: field.into(),
+                    value,
+                });
+            } else {
+                missing.push(field);
+            }
+        }
+        if !missing.is_empty() {
+            // A totally unrelated read must not be silently discarded before
+            // asking the user to fill out an independent write.
+            ensure!(
+                !stages[i].args.is_empty()
+                    || stages[i - 1].compare.is_some()
+                    || stages[i - 1].found.is_some(),
+                "「{}」需要 {}，请为「{}」指定结果路径或补充响应定义 / Missing field mapping",
+                t.name,
+                missing.join(", "),
+                tools[i - 1].name
+            );
+            form.supplement(t, &missing)?;
         }
     }
     Ok(stages)
@@ -285,11 +334,44 @@ pub(super) fn build(
     q: &Request,
     plan: &Plan<'_>,
     warnings: &mut Vec<&'static str>,
-) -> Result<(Flow, String)> {
+) -> Result<(Flow, Form)> {
     let en = q.en();
     let mut graph = Builder::default();
     let mut values: Vec<JsonField> = vec![];
-    let stages = stages(q, plan)?;
+    let first = plan.tools.first().copied();
+    let mut form = Form::new(first);
+    let initial = form.fields.len();
+    let mut stages = stages(q, plan, &mut form)?;
+    if form.fields.len() > initial {
+        form.prepare_mapping()?;
+        ensure!(
+            first.is_some_and(|t| form.fields.iter().any(|f| f.tool_id == t.id)),
+            "首个接口需要明确的输入参数，请在画布设置 / Configure the first tool's inputs on the canvas"
+        );
+        let mut fields = Vec::new();
+        for (i, f) in form.fields.iter().enumerate() {
+            let index = plan
+                .tools
+                .iter()
+                .position(|t| t.id == f.tool_id)
+                .context("未找到输入对应的工具")?;
+            let name = format!("input_{}", i + 1);
+            stages[index].args.push(JsonField {
+                name: f.name.clone(),
+                value: variable(&name),
+            });
+            fields.push(Mapping {
+                name,
+                pointer: format!("/{}", f.name.replace('~', "~0").replace('/', "~1")),
+            });
+        }
+        graph.push(Action::Map { fields });
+        warnings.push(if en {
+            "Supply the additional required fields at runtime. Review the sources before approval."
+        } else {
+            "部分必填参数需在运行时提供，请在审批前核对参数来源。"
+        });
+    }
     if plan.retrieve {
         graph.push(Action::Retrieve {});
         if !plan.generate {
@@ -380,7 +462,20 @@ pub(super) fn build(
             graph.branch(field, *op, limit.clone(), report(&values));
         }
         if i + 1 == plan.tools.len() && !stage.fields.is_empty() {
-            graph.push(report(&values));
+            if write && !practice::is_demo(t) {
+                graph.push(Action::Json {
+                    fields: stage
+                        .fields
+                        .iter()
+                        .map(|m| JsonField {
+                            name: leaf(&m.pointer).into(),
+                            value: variable(&m.name),
+                        })
+                        .collect(),
+                });
+            } else {
+                graph.push(report(&values));
+            }
         }
     }
     if plan.generate {
@@ -404,15 +499,6 @@ pub(super) fn build(
             .into(),
         });
     }
-    let first = plan.tools.first();
-    let sample = match first {
-        Some(t) if practice::is_demo(t) => match t.input_field.as_str() {
-            "sku" => "SKU-2",
-            _ => "FM2048",
-        },
-        Some(t) => t.input_example.as_deref().unwrap_or_default(),
-        None => "",
-    };
     let name = if plan.tools.is_empty() {
         q.requirement.trim().chars().take(48).collect::<String>()
     } else if en && first.is_some_and(|t| practice::is_demo(t)) {
@@ -452,5 +538,5 @@ pub(super) fn build(
         start: "n1".into(),
         nodes: graph.nodes,
     });
-    Ok((flow, sample.into()))
+    Ok((flow, form))
 }

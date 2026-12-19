@@ -91,14 +91,15 @@ const appMarket = (() => {
     return `<header class="market-launch">
       <div>
         <h2>${ui("创建工作流", "Create a workflow")}</h2>
-        <p>${ui("描述你想完成的任务，预览处理步骤和审批条件，再保存为草稿。",
-          "Describe a task, review the steps and approval rules, then save a draft.")}</p>
+        <p>${ui("用一句话描述任务，选择业务接口。核对流程后填写参数，写入前由人审批。",
+          "Describe your task, select tools and fill in the inputs. A person reviews each write.")}</p>
         <div class="flex">
           ${btn(ui("描述需求", "Describe a task"), "spark", "designer", "primary")}
           ${btn(ui("从模板开始", "Use a template"), "layers", "templates", "border")}
         </div>
       </div>
       <div class="market-shortcuts">
+        ${shortcut("nav:6", "plug", ui("连接业务系统", "Connect systems"), ui("HTTP · OpenAPI · MCP", "HTTP · OpenAPI · MCP"))}
         ${first ? "" : shortcut("nav:1", "workflow", ui("继续编辑", "Resume"), esc(entry.flow.name))}
         ${shortcut("nav:11", "play", order ? ui("试跑订单", "Try an order") : ui("查看示例", "View example"),
           ui("本地示例，无需模型", "No model required"))}

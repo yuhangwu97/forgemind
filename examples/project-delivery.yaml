@@ -1,0 +1,62 @@
+openapi: 3.0.3
+info:
+  title: LoopForge 项目交付
+  version: 0.3.0
+servers:
+  - url: http://127.0.0.1:8848/api/v1
+security:
+  - workspaceKey: []
+components:
+  securitySchemes:
+    workspaceKey:
+      type: http
+      scheme: bearer
+paths:
+  /knowledge/{id}:
+    get:
+      summary: 查询项目知识
+      description: 根据知识条目编号读取所属项目和标题，供后续创建交付单使用。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 项目知识条目
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project_id: {type: string}
+                  title: {type: string}
+  /deliveries:
+    post:
+      summary: 创建交付单
+      description: 在指定项目创建一张交付单，需要项目编号、标题、目标和验收条件。不会执行研发任务。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_id, title, goal, criteria]
+              properties:
+                project_id: {type: string, minLength: 1, maxLength: 64}
+                title: {type: string, minLength: 1, maxLength: 100}
+                goal: {type: string, minLength: 1, maxLength: 1200}
+                criteria:
+                  type: array
+                  items: {type: string, minLength: 1, maxLength: 240}
+      responses:
+        '201':
+          description: 已创建的交付单
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string}
+                  title: {type: string}
+                  project_id: {type: string}

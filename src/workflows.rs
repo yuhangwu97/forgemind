@@ -236,9 +236,10 @@ async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
                               EXISTS (SELECT 1 FROM json_each(published,'$.flow.graph.nodes') n
                                       WHERE json_extract(n.value,'$.kind') IN ('tool','agent_tool','agent')),
                               EXISTS (SELECT 1 FROM json_each(published,'$.flow.graph.nodes') n
-                                      WHERE json_extract(n.value,'$.kind')='approval')
+                                      WHERE json_extract(n.value,'$.kind')='approval'),
+                              json_extract(published,'$.flow')
                        FROM workflows WHERE id=? AND published IS NOT NULL";
-            Ok(db.query_row(sql, [id], |r| {
+            let Some((mut info, raw)) = db.query_row(sql, [id], |r| {
                 let mut info = json!({
                     "id": id, "name": r.get::<_, String>(0)?, "version": r.get::<_, i64>(1)?
                 });
@@ -252,8 +253,16 @@ async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
                 if !notice.is_empty() {
                     info["notice"] = json!(notice);
                 }
-                Ok(info)
-            }).optional()?)
+                Ok((info, r.get::<_, String>(4)?))
+            }).optional()? else { return Ok(None) };
+            // Use the published snapshot, even while someone edits a draft.
+            let flow: Flow = serde_json::from_str(&raw)?;
+            if flow.graph.is_some()
+                && let Some(form) = crate::designer::published_form(&flow, &crate::tools::catalog(db)?)
+            {
+                info["input_form"] = form;
+            }
+            Ok(Some(info))
         })
         .await?
         .ok_or_else(missing)?;

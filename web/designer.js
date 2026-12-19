@@ -1,13 +1,14 @@
 "use strict";
 // Kept separate from the open workflow. Only Save creates a new entry.
 const designerAction = (() => {
-  let session;
+  let session, paused;
   const demo = orderPractice.isDemo;
+  const live = (t) => !demo(t) && !dshTool(t)?.scenario;
+  const ready = (t) => !t.requires_token || t.has_token;
   // Match the preview endpoint's default scope. Never combine practice tools
   // and a live catalog in a preselected example.
   function defaultTools() {
-    const live = tools.filter((t) => !demo(t));
-    return live.length ? live : tools;
+    return tools.filter((t) => live(t) && ready(t)).slice(0, 64);
   }
   const examples = () => ({
     practice: ui(
@@ -18,10 +19,6 @@ const designerAction = (() => {
     search: ui(
       "检索知识库，提炼与问题相关的资料并总结答案，交给人工审核。",
       "Search the knowledge base, summarize the answer and request human review.",
-    ),
-    stock: ui(
-      "输入订单号查询订单，再根据商品编号查库存。",
-      "Look up an order and check stock by SKU.",
     ),
   });
   const name = (t) =>
@@ -41,16 +38,17 @@ const designerAction = (() => {
       : t.input_field || "input";
   function toolRows(ids) {
     if (!tools.length)
-      return `<p>${ui("还没有业务接口。可先试用练习工具，或从工具管理导入 OpenAPI。", "No business APIs yet. Try practice tools or import an OpenAPI document under Tools.")}</p>`;
+      return "";
     return (
-      `<p>${ui("只勾选允许使用的工具。未声明响应字段时，可指定相对于工具返回结果的 JSON Pointer。", "Select only permitted tools. For missing response fields, supply a JSON Pointer relative to the returned value.")}</p>` +
+      `<p>${ui("仅勾选这次允许使用的操作，最多选一个写入目标。", "Select only allowed operations and at most one write target.")}</p>` +
       tools
         .map(
           (
             t,
-          ) => `<div class="design-tool"><label><input type="checkbox" name="candidate" value="${t.id}" ${ids.includes(t.id) ? "checked" : ""}>
-    <span class="design-method">${esc(t.method)}</span><span>${esc(name(t))}<small>${demo(t) ? ui("本地练习", "Practice") : esc(toolTarget(t))} · ${esc(input(t))}</small></span></label>
-    ${t.method === "GET" ? `<input type="text" aria-label="${esc(name(t))} JSON Pointer" placeholder="/data/sku" id="design-path-${t.id}" maxlength="512" spellcheck="false">` : ""}</div>`,
+          ) => `<div class="design-tool"><label><input type="checkbox" name="candidate" value="${t.id}" ${ids.includes(t.id) && ready(t) ? "checked" : ""} ${ready(t) ? "" : "disabled"}>
+    <span class="design-method">${esc(t.method)}</span><span>${esc(name(t))}<small>${demo(t) ? ui("本地练习", "Practice") : esc(toolTarget(t))} · ${esc(input(t))}</small>
+    ${ready(t) ? "" : '<small class="error">' + ui("待授权，请先设置令牌", "Credentials required") + '</small>'}</span></label>
+    ${t.method === "GET" ? `<details><summary>${ui("取值路径", "Pointer")}</summary><input type="text" aria-label="${esc(name(t))} JSON Pointer" placeholder="/data/id" id="design-path-${t.id}" maxlength="512" spellcheck="false"></details>` : ""}</div>`,
         )
         .join("")
     );
@@ -65,6 +63,12 @@ const designerAction = (() => {
       `${ids.length} / ${tools.length}` +
       (practice ? ui(" · 本地练习", " · Practice") : "");
     const local = $("design-mode").value === "local";
+    const choices = ids.map(pick);
+    const read = choices.filter((t) => t.method === "GET");
+    const write = choices.filter((t) => t.method !== "GET");
+    $("design-linked").hidden = practice || read.length !== 1 || write.length !== 1;
+    $("design-selection").textContent = choices.length
+      ? choices.map(name).join(" · ") : ui("未选择接口，可使用知识库或添加业务系统。", "Select tools, connect a system or search your knowledge base.");
     $("design-explain").textContent = local
       ? ui(
           "按工具名称和字段匹配，生成时不访问模型。",
@@ -104,7 +108,7 @@ const designerAction = (() => {
     );
   }
   function hasUnsavedChanges() {
-    return Boolean(
+    return Boolean(paused?.request ||
       session && (session.preview || session.controller || hasCustomInput()),
     );
   }
@@ -135,7 +139,11 @@ const designerAction = (() => {
     if (dirty)
       throw Error(ui("请先保存当前编辑内容。", "Save current changes first."));
     tools = await api("/tools");
-    const ids = defaultTools().map((t) => t.id);
+    const defaults = defaultTools();
+    // Never silently grant a draft access to other newly registered tools.
+    const singleWrite = defaults.filter((op) => op.method !== "GET").length === 1;
+    const ids = paused ? paused.ids : defaults.filter((t) =>
+      t.method === "GET" || singleWrite).map((t) => t.id);
     const admin = state.me.role === "admin";
     const practice = admin || orderPractice.select(tools);
     const starter = practice || orderPractice.select(tools, true);
@@ -145,14 +153,18 @@ const designerAction = (() => {
       <div id="design-layout" translate="no">
       <section id="design-form">
         <label for="design-request">${ui("你想自动完成什么？", "What should this workflow do?")}</label>
-        <textarea id="design-request" rows="4" maxlength="1000" placeholder="${esc(ui("例如，查询订单后按商品编号查库存，库存低于 5 时经审批创建工单。", "Example: Find an order, check stock by SKU, and request approval to create a ticket if stock is below 5."))}"></textarea>
+        <textarea id="design-request" rows="3" maxlength="1000" placeholder="${esc(ui("例如，按客户编号查询客户资料，补充跟进事项，审批通过后创建工单并返回单号。", "Find a customer by ID, add a follow-up note, and create a ticket after approval."))}"></textarea>
         <div class="design-examples">
+          <span id="design-linked">${btn(ui("用所选接口起草", "Draft from selected tools"), "plug", "design-linked", "blue")}</span>
           ${starter ? btn(ui("试用对话修改", "Try AI editing"), "spark", "design-starter", "blue") : ""}
           ${practice ? btn(ui("试用订单流程", "Try order flow"), "play", "design-practice", "blue") : ""}
           ${btn(ui("知识库问答", "Knowledge base"), "book-open", "design-search", "blue")}
-          ${tools.length ? btn(ui("查订单与库存", "Stock lookup"), "search", "design-stock", "blue") : ""}
         </div>
-        <small id="design-help">${admin && !tools.some(demo) ? ui("试用会添加 3 个本地练习工具，数据为模拟数据。", "The order example adds three local tools with simulated data.") : ""}</small>
+        <small id="design-help">${admin && !tools.some(demo) && !defaults.length ? ui("试用订单会添加 3 个本地模拟工具。", "The order example adds three simulated tools.") : ""}</small>
+        <div class="spread design-connect"><b>${ui("业务系统", "Business systems")}</b>
+        ${btn(ui("连接与授权", "Manage connections"), "plug", "design-connect", "blue")}</div>
+        <small id="design-selection"></small>
+        <details id="design-tools" ${paused || tools.length > ids.length && defaults.length ? "open" : ""}><summary>${ui("选择接口", "Select tools")} <span id="design-count"></span></summary><div id="design-list">${toolRows(ids)}</div></details>
         <div class="design-mode"><label for="design-mode">${ui("生成方式", "Planner")}</label>${select(
           "design-mode",
           [
@@ -161,7 +173,6 @@ const designerAction = (() => {
           ],
           "ai",
         )}</div>
-        <details id="design-tools"><summary>${ui("候选接口", "Tool selection")} <span id="design-count"></span></summary><div id="design-list">${toolRows(ids)}</div></details>
         <small id="design-explain"></small>
       </section>
       <section id="design-result" aria-live="polite"></section></div>`,
@@ -180,6 +191,16 @@ const designerAction = (() => {
         ),
     );
     session = {};
+    if (paused) {
+      $("design-request").value = paused.request;
+      $("design-mode").value = paused.mode;
+      session.name = paused.name;
+      session.sample = paused.sample;
+      for (const [id, value] of paused.paths) {
+        if ($(id)) $(id).value = value;
+      }
+      paused = null;
+    }
     invalidate();
     $("design-form").addEventListener("input", invalidate);
     $("design-form").addEventListener("change", invalidate);
@@ -225,9 +246,9 @@ const designerAction = (() => {
   }
   function timeline(plan) {
     const labels = {
-      map: ui("提取变量", "Extract variables"),
+      map: ui("填写运行参数", "Supply inputs"),
       template: ui("准备输入", "Prepare input"),
-      json: ui("构造 JSON", "Build JSON"),
+      json: ui("整理字段", "Prepare fields"),
       approval: ui("人工审批", "Human approval"),
       generate: ui("生成回答", "Generate answer"),
       retrieve: ui("检索知识库", "Knowledge search"),
@@ -248,7 +269,7 @@ const designerAction = (() => {
         heading = tool ? esc(name(tool)) : labels[n.kind];
       let note = "";
       if (tool) {
-        note = esc(input(tool)) + " ← " + esc(previous || "{{question}}");
+        note = esc(input(tool)) + " ← " + esc(previous || ui("运行输入", "Run input"));
         details.push(
           tool.method +
             " " +
@@ -263,6 +284,9 @@ const designerAction = (() => {
           note += `<span class="design-vars">${mapped.map(esc).join(" · ")}</span>`;
           active = lookup.get(active.next);
         }
+      } else if (n.kind === "map") {
+        note = esc(plan.input_fields.map(runForm.label).join(" · "));
+        details.push(...n.fields.map((m) => m.pointer + " → " + m.name));
       } else if (n.kind === "template" && active?.kind === "branch") {
         const branch = active,
           other = lookup.get(branch.otherwise);
@@ -292,7 +316,10 @@ const designerAction = (() => {
         continue;
       } else if (n.kind === "template") {
         previous = n.text;
-        if (active?.kind === "tool") continue;
+        if (active?.kind === "tool") {
+          if (n.text.startsWith("{{vars.input_")) previous = ui("运行输入", "Run input");
+          continue;
+        }
         if (
           active?.kind === "approval" &&
           lookup.get(active.next)?.kind === "tool"
@@ -319,6 +346,7 @@ const designerAction = (() => {
     }
     function row(kind, title, note, lines, method) {
       const icon = {
+        map: "list-tree",
         tool: "wrench",
         approval: "flag",
         branch: "workflow",
@@ -334,6 +362,7 @@ const designerAction = (() => {
   }
   function render(plan) {
     session.preview = plan;
+    const form = runForm.supported(plan, plan.flow);
     $("design-layout").classList.add("has-preview");
     const count = plan.flow.graph.nodes.length;
     const source =
@@ -345,7 +374,8 @@ const designerAction = (() => {
     ${plan.warnings.map((w) => `<p class="design-warn">${esc(w)}</p>`).join("")}
     ${timeline(plan)}
     <div class="design-values"><label>${ui("工作流名称", "Workflow name")}<input id="design-name" maxlength="64" value="${esc(session.name ?? plan.flow.name)}"></label>
-    <label>${ui("试运行输入", "Test input")}<textarea id="design-sample" rows="1" maxlength="4000" placeholder="${ui("可稍后填写", "Optional")}">${esc(session.sample ?? plan.sample)}</textarea></label></div>`;
+    ${form ? `<small>${ui("保存后填写", "Fill in after saving")}<br>${esc(plan.input_fields.map(runForm.label).join(" · "))}</small>`
+      : `<label>${ui("试运行输入", "Test input")}<textarea id="design-sample" rows="1" maxlength="4000" placeholder="${ui("可稍后填写", "Optional")}">${esc(session.sample ?? plan.sample)}</textarea></label>`}</div>`;
     q('[data-do="design-save"]').hidden = false;
     $("design-result").scrollIntoView({ block: "nearest" });
   }
@@ -371,6 +401,10 @@ const designerAction = (() => {
       layout = $("design-layout"),
       ids = selected();
     const requirement = $("design-request").value.trim();
+    if (ids.map(pick).filter((t) => t.method !== "GET").length > 1) {
+      $("design-tools").open = true;
+      throw Error(ui("请选择一个写入目标，避免把数据提交到错误的系统。", "Select one write destination."));
+    }
     if (!requirement) {
       $("design-request").focus();
       throw Error(ui("请先描述业务需求。", "Describe your task first."));
@@ -404,7 +438,7 @@ const designerAction = (() => {
         render(result);
         q('[data-do="design-save"]').textContent = starter
           ? ui("保存草稿并开始对话", "Save draft & start editing")
-          : ui("保存草稿并打开画布", "Save draft & edit");
+          : runForm.supported(result, result.flow) ? ui("保存并填写参数", "Save & fill in") : ui("保存草稿并打开画布", "Save draft & edit");
       }
     } catch (error) {
       if (session === s && layout.isConnected && $("dialog").open) {
@@ -451,7 +485,7 @@ const designerAction = (() => {
     const { preview, example } = session;
     if (!preview || session.saving || session.controller) return;
     const flow = structuredClone(preview.flow),
-      sample = $("design-sample").value.trim();
+      sample = $("design-sample")?.value.trim() || "";
     flow.name = $("design-name").value.trim();
     if (!flow.name)
       throw Error(ui("请填写工作流名称。", "Enter a workflow name."));
@@ -477,6 +511,10 @@ const designerAction = (() => {
       return;
     }
     if (innerWidth <= 880) showSide("chat");
+    if (runForm.available()) {
+      await runForm.open();
+      return;
+    }
     notify(
       ui(
         "草稿已保存。检查节点后，发送输入即可试运行。",
@@ -495,7 +533,7 @@ const designerAction = (() => {
         "design-practice",
         "design-starter",
         "design-search",
-        "design-stock",
+        "design-linked",
       ].includes(action) &&
       hasCustomInput() &&
       !fmConfirm(
@@ -534,14 +572,34 @@ const designerAction = (() => {
       }
     }
     if (action === "design-search") setExample("search", []);
-    if (action === "design-stock")
-      setExample("stock", defaultTools().filter((t) => t.method === "GET"));
+    if (action === "design-linked") {
+      const chosen = selected().map(pick);
+      const read = chosen.find((t) => t.method === "GET");
+      const write = chosen.find((t) => t.method !== "GET");
+      if (!read || !write) return true;
+      $("design-request").value = ui(
+        `先用「${read.name}」查询记录，沿用匹配的字段，补充必填信息，人工审批通过后用「${write.name}」创建或更新记录并返回执行结果。`,
+        `Use “${read.name}” to look up the record, reuse matching fields and collect missing inputs. After human approval, write to “${write.name}” and return the result.`);
+      invalidate({target:$("design-request")});
+      $("design-request").focus();
+    }
+    if (action === "design-connect") {
+      paused = {
+        request: $("design-request").value, mode: $("design-mode").value,
+        name: session.name, sample: session.sample, ids: selected(),
+        paths: all("#design-list input[type=text]").map((el) => [el.id, el.value]),
+      };
+      session = null;
+      $("dialog").close();
+      await navigate(6);
+    }
     if (action === "design-preview") await design();
     if (action === "design-save") await save();
     return true;
   }
   return Object.assign(handle, {
     close,
+    connecting: () => Boolean(paused),
     hasUnsavedChanges,
     practicePlan: (ids) => preview(examples().practice, ids, "local"),
   });

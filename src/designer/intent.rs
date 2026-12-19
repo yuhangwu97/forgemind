@@ -32,6 +32,9 @@ const WRITE: &[&str] = &[
     "新增",
     "新建",
     "提交",
+    "录入",
+    "新开",
+    "指派",
     "建单",
     "建工单",
     "开单",
@@ -72,6 +75,12 @@ const WRITE: &[&str] = &[
 ];
 const NO_WRITE: &[&str] = &[
     "只读",
+    "仅查询",
+    "仅查看",
+    "不执行",
+    "不进行",
+    "无需执行",
+    "不发起",
     "不要",
     "禁止",
     "不建",
@@ -109,7 +118,10 @@ const REVIEW: &[&str] = &[
 const KB: &[&str] = &[
     "知识库",
     "文档",
-    "资料",
+    "检索资料",
+    "搜索资料",
+    "查阅资料",
+    "根据资料",
     "knowledge base",
     "documents",
     "rag ",
@@ -144,16 +156,21 @@ fn position(text: &str, tool: &Tool) -> Option<usize> {
         .flat_map(|group| group.iter())
         .filter_map(|term| text.find(term))
         .min();
-    let simple = ["查询", "查找", "创建", "新增", "更新", "获取"]
-        .iter()
-        .find_map(|verb| name.strip_prefix(verb))
-        .unwrap_or(&name)
-        .trim_end_matches("查询");
-    topic.or_else(|| text.find(&name)).or_else(|| {
-        (simple.chars().count() >= 2)
-            .then(|| text.find(simple))
-            .flatten()
-    })
+    let simple = [
+        "查询", "查找", "创建", "新增", "更新", "获取", "读取", "新建", "检索", "提交", "登记",
+        "修改", "录入", "get ", "find ", "create ", "update ",
+    ]
+    .iter()
+    .find_map(|verb| name.strip_prefix(verb))
+    .unwrap_or(&name)
+    .trim_end_matches("查询");
+    text.find(&name)
+        .or_else(|| {
+            (simple.chars().count() >= 2)
+                .then(|| text.find(simple))
+                .flatten()
+        })
+        .or(topic)
 }
 
 fn threshold(s: &str) -> Result<Option<(Op, String)>> {
@@ -203,12 +220,39 @@ pub(super) fn resolve<'a>(
     warnings: &mut Vec<&'static str>,
 ) -> Result<Plan<'a>> {
     let s = q.requirement.to_lowercase();
-    let wants_write = has(&s, WRITE) && !has(&s, NO_WRITE);
+    // Submitting for review alone is not permission to call a write API.
+    let actions = s
+        .replace("提交审批", "")
+        .replace("提交审核", "")
+        .replace("submit for approval", "")
+        .replace("submit for review", "");
+    let denied = WRITE.iter().any(|verb| {
+        s.match_indices(verb).any(|(pos, _)| {
+            let prefix = s[..pos].trim_end();
+            [
+                "不", "别", "无需", "无须", "不必", "不能", "不得", "禁止", "不要", "勿",
+            ]
+            .iter()
+            .any(|word| prefix.ends_with(word))
+        })
+    });
+    let no_write = denied || has(&s, NO_WRITE);
+    let wants_write = has(&actions, WRITE) && !no_write;
     let review =
         has(&s, REVIEW) && !has(&s, &["无需审批", "不用审批", "不审批", "without approval"]);
-    let requested_kb = has(&s, KB);
-    let requested_generation = has(&s, GENERATE);
-    let no_write = has(&s, NO_WRITE);
+    // An explicit catalog name can contain terms such as “文档” or “摘要”.
+    // In that case the user named an API, not a separate RAG or LLM step.
+    let mut remainder = s.clone();
+    let mut named = Vec::new();
+    for (i, t) in candidates.iter().enumerate() {
+        let name = t.name.to_lowercase();
+        if let Some(pos) = s.find(&name) {
+            named.push((pos..pos + name.len(), i));
+            remainder = remainder.replace(&name, " ");
+        }
+    }
+    let requested_kb = has(&remainder, KB);
+    let requested_generation = has(&remainder, GENERATE);
     let condition = threshold(&s)?;
     for alternative in ["否则", "else ", "otherwise"] {
         if let Some((_, tail)) = s.split_once(alternative) {
@@ -221,14 +265,32 @@ pub(super) fn resolve<'a>(
             );
         }
     }
+    // Do not infer another operation from a word inside a named tool.
+    // In particular, “创建客户” must not select both create and update.
+    let named_write = named.iter().any(|(_, i)| candidates[*i].method != "GET");
+    let eligible = |i: usize| {
+        let t = &candidates[i];
+        named.iter().any(|(_, j)| *j == i)
+            || ((t.method == "GET" || !named_write)
+                && position(&s, t)
+                    .is_none_or(|p| !named.iter().any(|(range, _)| range.contains(&p))))
+    };
     let mut mentioned: Vec<_> = candidates
         .iter()
         .enumerate()
         .filter_map(|(i, t)| {
             let pos = position(&s, t)?;
-            (t.method == "GET" || wants_write).then_some((pos, i))
+            ((t.method == "GET" || wants_write) && eligible(i)).then_some((pos, i))
         })
         .collect();
+    ensure!(
+        mentioned
+            .iter()
+            .filter(|(_, i)| candidates[*i].method != "GET")
+            .count()
+            <= 1,
+        "匹配到多个写入接口，请只勾选要执行的目标 / Select a single matching write tool"
+    );
     mentioned.sort_by_key(|&(pos, i)| (candidates[i].method != "GET", pos));
     let mut chosen = Vec::new();
     if let Some(ids) = &model {
@@ -260,6 +322,7 @@ pub(super) fn resolve<'a>(
     // and order. Never infer extra writes unless the requested target matches.
     if model.is_some() {
         let original = chosen.clone();
+        chosen.retain(|&i| eligible(i));
         let has_selection = !original.is_empty();
         for &(pos, i) in &mentioned {
             if !has_selection {
@@ -277,6 +340,13 @@ pub(super) fn resolve<'a>(
         }
         chosen.retain(|&i| {
             let t = &candidates[i];
+            if t.method != "GET" {
+                // An unmentioned write is never selected over a matching
+                // target, nor can the model choose between unnamed writes.
+                return position(&s, t).is_some()
+                    || q.tool_ids.is_some()
+                        && candidates.iter().filter(|t| t.method != "GET").count() == 1;
+            }
             !TOPICS
                 .iter()
                 .any(|group| has(&t.name.to_lowercase(), group))
@@ -343,8 +413,18 @@ pub(super) fn resolve<'a>(
         !retrieve || tools.is_empty() || generate && writes == 0,
         "知识库与写入接口组合请在画布继续配置 / Configure knowledge search with writes on the canvas"
     );
+    // The approval gate is already mandatory on writes. A reviewer
+    // passing the request is not an additional numeric condition.
+    let conditions = s
+        .replace("审批通过后才", "")
+        .replace("审批通过才", "")
+        .replace("审批后才", "")
+        .replace("审核通过后才", "")
+        .replace("人工确认后才", "")
+        .replace("if approved", "")
+        .replace("when approved", "");
     if has(
-        &s,
+        &conditions,
         &[
             "如果",
             "否则",

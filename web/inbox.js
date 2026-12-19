@@ -74,16 +74,22 @@ const businessInbox = (() => {
   const actionable = (o) => !!(o.canReview || o.canReconcile ||
     (o.fulfillment?.remaining && (o.fulfillment.canTrack || o.fulfillment.canReceive)));
 
+  // An HTTP 202 finishes the workflow, but the destination may still be working.
+  const accepted = (run) => run.status === "succeeded" &&
+    (run.approval?.write_receipt?.http_status ?? run.write_http_status) === 202;
+  const workflowStatus = (run) => accepted(run) ? t("已受理", "Accepted") : status(run.status);
+
   function workflowRow(run, me) {
     const todo = run.status === "waiting" && me.role !== "editor";
     return {
       type: "workflow", id: run.id, todo, active: ["waiting", "processing"].includes(run.status),
       title: run.name, label: t("工作流", "Workflow"), number: "#" + run.id,
-      summary: run.question, owner: run.owner, created: run.created, status: status(run.status),
+      summary: run.question, owner: run.owner, created: run.created, status: workflowStatus(run),
       next: run.status === "waiting"
         ? todo ? t("核对请求后决定", "Check the request") : t("等待审批人处理", "Awaiting a reviewer")
         : run.status === "processing" ? t("请勿重复提交", "Do not resubmit")
-          : run.reviewer || (run.source === "api" ? t("已发布", "Published") : t("试运行", "Trial run")),
+          : accepted(run) ? t("请到业务系统查进度", "Check the destination for progress")
+            : run.reviewer || (run.source === "api" ? t("已发布", "Published") : t("试运行", "Trial run")),
       failed: run.status === "failed", search: run.reviewer,
     };
   }
@@ -97,7 +103,7 @@ const businessInbox = (() => {
     return {
       type: "office", id: o.runId, todo, active: pending(o), reconcile: o.canReconcile,
       title: officeName(o), label: officeSource(o), number: f ? o.reference : o.requestId,
-      incoming, late: overdue(f), receipt: incoming && f.canReceive, track: incoming && f.canTrack,
+      shipping: !!(o.sku || f), incoming, late: overdue(f), receipt: incoming && f.canReceive, track: incoming && f.canTrack,
       summary: officeSummary(o), owner: o.owner, created: o.created, status: officeStatus(o),
       next: progress || o.reference || (o.canReconcile ? t("只查原单", "Check original only")
         : o.canReview ? t("核对单据后决定", "Check the request")
@@ -114,6 +120,96 @@ const businessInbox = (() => {
     if (value != null) node.textContent = value;
     parent.append(node);
     return node;
+  }
+
+  // The saved HTTP response and a subsequent workflow answer can differ.
+  // Only highlight fields from the response, never from a generated answer.
+  function receiptFields(output) {
+    let body;
+    try { body = JSON.parse(output); } catch { return []; }
+    const labels = {
+      number: "单号", reference: "参考编号", id: "编号", request_id: "请求编号", requestId: "请求编号",
+      title: "标题", name: "名称", status: "状态", state: "状态", message: "消息",
+    };
+    const records = [body?.data, body?.result, body].filter((r) => r && typeof r === "object" && !Array.isArray(r));
+    const field = (record, names) => names.find((key) => Number.isSafeInteger(record[key]) ||
+      (typeof record[key] === "string" && record[key].trim() && record[key].length <= 160));
+    const ids = ["number", "reference", "id", "request_id", "requestId"];
+    const record = records.find((r) => field(r, ids)) || records[0];
+    if (!record) return [];
+    return [ids, ["title", "name"], ["status", "state", "message"]]
+      .map((names) => field(record, names)).filter(Boolean).map((key) => [t(labels[key], key), record[key]]);
+  }
+
+  // Shared by the Studio and the reviewer portal. Use text nodes for every
+  // value supplied by a tool or an applicant, including JSON and URLs.
+  function writePanel(run, detailed = false) {
+    const a = run.approval, tool = a?.tool, receipt = a?.write_receipt;
+    if (!tool || tool.mcp_tool || tool.method === "GET" ||
+        /^https:\/\/(practice|dsh)\.forgemind\.invalid\//.test(tool.url)) return null;
+    if (!receipt && run.status === "succeeded") return null; // Older runs have no separate receipt.
+    const panel = document.createElement("section");
+    panel.className = "fm-write";
+    panel.translate = false;
+    const waiting = run.status === "waiting";
+    const title = {
+      waiting: t("审批通过后将发送写入请求", "Approval will send a write request"),
+      rejected: t("已拒绝，未发送写入请求", "Rejected. No write was sent."),
+      processing: t("正在执行，请勿重复提交", "Processing. Do not resubmit."),
+      failed: t("执行失败，请先核对业务系统", "Run failed. Check the destination before retrying."),
+      succeeded: accepted(run)
+        ? t("请求已受理，最终结果请到业务系统查看", "Request accepted. Check the destination for the final result.")
+        : t("工作流已完成", "Workflow completed"),
+    }[run.status];
+    const header = element(panel, "div", "write-title");
+    element(header, "b", run.status === "failed" ? "error" : "", title);
+    if (receipt?.http_status) element(header, "span", "", "HTTP " + receipt.http_status);
+
+    function pairs(rows, style = "") {
+      const list = element(panel, "dl", style);
+      for (const [label, value] of rows) {
+        element(list, "dt", "", label);
+        element(list, "dd", "", value);
+      }
+    }
+    function raw(label, value, open = false) {
+      const details = element(panel, "details", "");
+      details.open = open;
+      element(details, "summary", "", label);
+      return element(details, "pre", "", value);
+    }
+    const output = receipt?.output;
+    if (output) {
+      const fields = receipt.truncated ? [] : receiptFields(output);
+      if (fields.length) pairs(fields, "write-result");
+      if (!fields.length && !receipt.truncated && output.length <= 160)
+        pairs([[t("接口回执", "Receipt"), output]], "write-result");
+      else raw(receipt.truncated ? t("接口回执（已截断）", "Receipt (truncated)") : t("接口回执原文", "Receipt text"), output);
+    } else if (receipt && run.status !== "processing") {
+      element(panel, "div", "write-note", receipt.http_status == null
+        ? t("未收到 HTTP 状态，写入结果未知。请勿重复提交。", "No HTTP status received. The outcome is unknown. Do not resubmit.")
+        : t("没有可展示的回执正文。", "No receipt text is available."));
+    }
+    if (run.answer && run.answer !== output && run.status === "succeeded")
+      raw(t("流程输出", "Workflow output"), run.answer, run.answer.length <= 160);
+    const rows = [
+      [t("操作", "Action"), tool.name],
+      [t("请求目标", "Destination"), a.preview?.split("\n", 1)[0] || tool.method + " " + tool.url],
+      [t("接口授权", "Access"), tool.requires_token ? t("使用工具令牌", "Tool token") : t("不发送令牌", "No token")],
+    ];
+    if (receipt?.idempotency_key && (detailed || run.status === "failed"))
+      rows.push([t("请求幂等键", "Idempotency key"), receipt.idempotency_key]);
+    pairs(rows);
+    if (detailed) {
+      if (waiting) element(panel, "div", "write-note", a.prompt);
+      const body = a.preview?.split("\n\n").slice(1).join("\n\n");
+      const fields = waiting && body && inputFields.summary(body);
+      if (fields) pairs(fields, "write-values");
+      raw(t("请求预览", "Request preview"), a.preview || a.text, waiting && !fields).id = "requestPreview";
+      raw(t("原始输入", "Original input"), run.question);
+      if (!waiting) raw(t("审批说明", "Review instructions"), a.prompt);
+    }
+    return panel;
   }
 
   function createList(me, onOpen) {
@@ -159,6 +255,15 @@ const businessInbox = (() => {
     }
     function draw() {
       if (!root?.isConnected) return;
+      const hasOffice = rows.some((r) => r.type === "office");
+      const hasShipping = rows.some((r) => r.type === "office" && r.shipping);
+      if (!hasShipping && view === "receiving") view = "all";
+      if (!hasOffice && type === "office") source.value = type = "all";
+      source.hidden = !hasOffice;
+      search.placeholder = hasShipping
+        ? t("搜索商品、供应商、单号或申请人", "Search applicant, SKU, ID or workflow")
+        : t("搜索工作流、申请内容、编号或申请人", "Search workflow, request, ID or applicant");
+      search.setAttribute("aria-label", search.placeholder);
       const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
       const hits = rows.filter((r) => (type === "all" || r.type === type) &&
         tokens.every((term) => r.index.includes(term)));
@@ -166,6 +271,7 @@ const businessInbox = (() => {
       views.forEach(([id, title, match], i) => {
         const group = hits.filter(match);
         const control = tabs.children[i];
+        control.hidden = id === "receiving" && !hasShipping;
         control.textContent = title;
         element(control, "span", "inbox-count", group.length);
         control.setAttribute("aria-pressed", String(id === view));
@@ -210,8 +316,6 @@ const businessInbox = (() => {
       const filters = element(root, "div", "inbox-filters");
       search = element(filters, "input", "");
       search.type = "search";
-      search.placeholder = t("搜索商品、供应商、单号或申请人", "Search applicant, SKU, ID or workflow");
-      search.setAttribute("aria-label", search.placeholder);
       search.value = query;
       source = element(filters, "select", "");
       source.setAttribute("aria-label", t("申请类型", "Request type"));
@@ -360,7 +464,8 @@ const businessInbox = (() => {
   }
 
   return {
-    load, poll, count, setBusiness, portal, status, officeName, officeSource, officeStatus, officeSummary, basisText, planningText, overdue, stage, formatTime,
+    load, poll, count, setBusiness, portal, status, accepted, workflowStatus, writePanel,
+    officeName, officeSource, officeStatus, officeSummary, basisText, planningText, overdue, stage, formatTime,
     render: () => '<div class="page"><section id="business-inbox"></section></div>',
     bind: () => view.mount(document.getElementById("business-inbox")),
     action: (a) => view?.action(a) || false,

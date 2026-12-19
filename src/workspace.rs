@@ -16,6 +16,7 @@ pub struct StateFilter {
 }
 
 fn workflows(db: &Connection) -> Result<Vec<Value>> {
+    let tools = crate::tools::catalog(db)?;
     let mut stmt = db.prepare(
         "SELECT id, version, flow, json_extract(published,'$.version'),
             json_extract(published,'$.flow.name'),json_extract(published,'$.release'),provider_route,
@@ -43,6 +44,9 @@ fn workflows(db: &Connection) -> Result<Vec<Value>> {
                 .get::<_, Option<String>>(7)?
                 .context("工作流指定的模型不存在")?;
             entry["provider"] = serde_json::from_str(&provider)?;
+        }
+        if let Some(form) = crate::designer::input_form(&flow, &tools) {
+            entry["input_form"] = form;
         }
         entries.push(entry);
     }

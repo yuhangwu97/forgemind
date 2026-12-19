@@ -42,7 +42,7 @@
     return;
   }
   let current, queue, opening = false;
-  const { officeName, officeSummary, officeStatus, officeSource, formatTime, status } = businessInbox;
+  const { officeName, officeSummary, officeStatus, officeSource, formatTime, workflowStatus, writePanel } = businessInbox;
 
   const dialog = el("officeDetails");
   const form = el("officeDecision");
@@ -151,20 +151,24 @@
     if (!a) throw Error(t("审批记录不存在，请刷新。", "Approval record no longer available. Refresh the list."));
     const waiting = run.status === "waiting";
     current = waiting ? id : null;
-    el("reviewTitle").textContent = waiting ? t("审核请求", "Review request") : status(run.status);
+    el("reviewTitle").textContent = waiting ? t("审核请求", "Review request") : workflowStatus(run);
     el("workflowChoices").disabled = el("workflowChoices").hidden = !waiting;
     el("decline").hidden = el("accept").hidden = !waiting;
     el("cancel").textContent = t("关闭", "Close");
     const body = el("payload");
     body.replaceChildren();
-    text(body, "h3", run.flow.name + " · v" + run.version + " · #" + id);
-    text(body, "small", t("提交人", "Submitted by") + " · " + run.owner);
-    text(body, "p", a.prompt).translate = false;
-    text(body, "h3", t("原始问题", "Original input"));
-    text(body, "pre", run.question);
-    if (a.tool) text(body, "h3", a.tool.name);
-    text(body, "h3", t("请求预览", "Request preview"));
-    text(body, "pre", a.preview || a.text);
+    text(body, "h3", run.flow.name + " · v" + run.version + " · #" + id).translate = false;
+    text(body, "small", t("提交人", "Submitted by") + " · " + run.owner).translate = false;
+    const write = writePanel(run, true);
+    if (write) body.append(write);
+    else {
+      text(body, "p", a.prompt).translate = false;
+      text(body, "h3", t("原始问题", "Original input"));
+      text(body, "pre", run.question);
+      if (a.tool) text(body, "h3", a.tool.name);
+      text(body, "h3", t("请求预览", "Request preview"));
+      text(body, "pre", a.preview || a.text);
+    }
     const notice = fmApprovalNotice(a, id);
     if (notice) {
       text(body, "h3", notice.title);
@@ -177,7 +181,7 @@
         ? t("已通过", "Approved") : t("已拒绝", "Rejected"), formatTime(a.decided_at)].filter(Boolean).join(" · "));
       if (a.note) text(body, "p", a.note).translate = false;
       if (run.error) text(body, "pre", run.error);
-      if (run.answer) text(body, "pre", run.answer);
+      if (run.answer && !write) text(body, "pre", run.answer);
       if (run.status === "processing")
         text(body, "p", t("正在执行。请核对原单，勿重复提交。", "Processing. Check the original request before any further action."));
     }
@@ -242,10 +246,13 @@
         if (!result || result.status === "waiting") throw original;
       }
       el("details").close();
-      await load();
       const notice = fmApprovalNotice(result.approval, result.id);
-      el("delivery").textContent = ["#" + result.id, status(result.status), notice?.title,
+      const delivery = el("delivery");
+      delivery.textContent = ["#" + result.id, workflowStatus(result), notice?.title,
         notice?.label].filter(Boolean).join(" · ");
+      const write = writePanel(result);
+      if (write) delivery.append(write);
+      await load().catch(error);
     } catch (error) {
       el("reviewError").textContent = error.message;
     } finally {
@@ -264,8 +271,8 @@
         : t("已发布应用", "Published apps");
       el("hint").textContent = reviewer
         ? t(
-            "在「待我处理」查看审批和到货任务。可按采购单号或送货单号查单。",
-            "Find approvals and deliveries under To do. Search by purchase order or delivery number.",
+            "在「待我处理」核对申请。处理后，打开详情查看审批记录和执行结果。",
+            "Review requests under To do. Open the details to see decisions and execution results.",
           )
         : t("选择一个应用开始提问。", "Choose an app to get started.");
       return load();

@@ -125,6 +125,8 @@ pub struct Approval {
     pub notification_status: Option<String>,
     pub tool: Option<tools::Tool>,
     pub preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_receipt: Option<tools::WriteReceipt>,
     pub note: String,
     pub decision: Option<bool>,
     pub decided_at: Option<i64>,
@@ -315,6 +317,7 @@ impl Run {
             }),
             tool,
             preview,
+            write_receipt: None,
             note: String::new(),
             decision: None,
             decided_at: None,
@@ -523,7 +526,7 @@ impl Run {
                 call.index + 1,
                 tool_label(tool)
             );
-            let result = tools::invoke(app, &tool.id, "GET", &call.query, None)
+            let result = tools::invoke(app, &tool.id, "GET", &call.query, None, None)
                 .await
                 .map_err(|error| anyhow::anyhow!("{label} · {error}"))?;
             frame.replace(result);
@@ -653,7 +656,14 @@ impl Run {
                     } else {
                         tool_label(&tool)
                     };
-                    frame.replace(tools::invoke(app, tool_id, method, &frame.text, run_id).await?);
+                    let receipt = self
+                        .approval
+                        .as_mut()
+                        .filter(|a| a.next == node.id)
+                        .and_then(|a| a.write_receipt.as_mut());
+                    frame.replace(
+                        tools::invoke(app, tool_id, method, &frame.text, run_id, receipt).await?,
+                    );
                     format!("{label} · 返回 {} 字", frame.text.chars().count())
                 }
                 Action::AgentTool { tool_id, method } => {
@@ -674,7 +684,9 @@ impl Run {
                         .zip(plan.tokens)
                         .and_then(|(a, b)| a.checked_add(b));
                     if let Some(query) = plan.query {
-                        frame.replace(tools::invoke(app, tool_id, method, &query, None).await?);
+                        frame.replace(
+                            tools::invoke(app, tool_id, method, &query, None, None).await?,
+                        );
                         format!(
                             "模型选择调用 {} · 返回 {} 字",
                             tool_label(&tool),
@@ -798,7 +810,12 @@ async fn execute(app: &App, mut run: Run, key: &str, run_id: Option<i64>) -> Run
             .skip(1)
             .any(|e| e.step == "tool" && e.node_id.as_ref() == Some(&a.next))
     {
-        *error = format!("写入接口已返回成功，后续步骤失败。请核对外部系统，勿重复提交。{error}");
+        let outcome = if a.write_receipt.as_ref().and_then(|r| r.http_status) == Some(202) {
+            "写入请求已受理（HTTP 202），最终结果待核对"
+        } else {
+            "写入接口已返回成功"
+        };
+        *error = format!("{outcome}，后续步骤失败。请核对外部系统，勿重复提交。{error}");
     }
     run.ms = run.ms.saturating_add(elapsed(start));
     run

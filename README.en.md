@@ -31,7 +31,7 @@
 
 1. **Design.** Choose tools and describe the task, or start from [an example](examples/). Generating a preview does not call business tools.
 2. **Revise.** Ask the editor to change a threshold from 5 to 10. [Compare the branches](docs/studio.en.md#edit-a-workflow-in-two-turns) on the same input before you save.
-3. **Connect.** Import OpenAPI or Swagger, register HTTP or MCP tools and [pass typed values](docs/parameters.md) from one step to the next.
+3. **Connect.** Import OpenAPI or Swagger, register HTTP or MCP tools and [pass typed values](docs/parameters.md) from one step to the next. With the [LoopForge API example](examples/project-delivery.yaml), a lookup supplies the project and title. A form collects the missing goal and acceptance criteria before review.
 4. **Publish.** Share a fixed version as a web app, API or MCP tool. Keep editing your draft while colleagues use the published version. Inspect a run to find the failing step or the approval record.
 
 <details>

@@ -136,6 +136,8 @@ function controls() {
   $("counter").classList.toggle("error", length > 4000);
   input.disabled = !app;
   $("send").disabled = !app || busy || paused() || full() || !length || length > 4000;
+  $("fill").hidden = !app?.input_form;
+  $("fill").disabled = busy || paused() || full() || !!thread.querySelector(".progress");
   $("clear").disabled = busy || (!conversation && !thread.childElementCount && !input.value);
   $("refresh").disabled = busy;
   for (const id of ["session", "newSession", "syncSession"]) $(id).disabled = busy || !app;
@@ -238,6 +240,12 @@ async function load() {
     document.title = app.name + " · ForgeMind";
     $("appName").textContent = $("title").textContent = app.name;
     $("version").textContent = "v" + app.version;
+    if (app.input_form) {
+      $("fill").textContent = textFor("填写申请", "Fill in the form");
+      document.querySelector("#intro p").textContent =
+        textFor("按表单填写本次业务信息，提交后在这里查看进度。", "Fill in the form and check progress here after submitting.");
+      input.placeholder = textFor("也可以直接输入 JSON…", "Or enter JSON directly…");
+    }
     $("notice").hidden = true;
   } catch (error) {
     unavailable(error.message);
@@ -259,13 +267,21 @@ function source(hit, number, inline = false) {
   action.title = title;
   return action;
 }
+function businessValues(raw) {
+  if (!app?.input_form) return;
+  const fields = inputFields.summary(raw);
+  if (!fields) return;
+  const list = element("dl", "", "business-fields");
+  for (const [name, value] of fields) list.append(element("dt", name), element("dd", value));
+  return list;
+}
 function renderAnswer(host, result) {
   const { answer, hits = [] } = result;
   if (typeof answer !== "string" || !answer.trim()) throw new Error(textFor("没有返回答案，请重新提问。", "No answer was returned."));
   host.className = "answer";
   host.replaceChildren();
   if (result.structured_output) {
-    host.append(element("code", JSON.stringify(result.structured_output,null,2)));
+    host.append(businessValues(answer) || element("code", JSON.stringify(result.structured_output,null,2)));
     return;
   }
   let cursor = 0;
@@ -359,7 +375,9 @@ function appendTurn(question) {
   identity.append(icon("assistant"), element("span", name), element("small", "v" + version));
   const host = element("div", textFor("正在回答…", "Working\u2026"), "answer");
   host.setAttribute("role", "status");
-  article.append(element("p", question, "ask"), identity, host);
+  const ask = element("div", "", "ask");
+  ask.append(businessValues(question) || question);
+  article.append(ask, identity, host);
   thread.append(article);
   return { article, host };
 }
@@ -430,6 +448,31 @@ input.onkeydown = (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     form.requestSubmit();
+  }
+};
+$("fill").onclick = () => {
+  if (!app?.input_form || busy) return;
+  $("fieldTitle").textContent = app.name + " · v" + app.version;
+  $("fieldNote").textContent = app.notice || "";
+  $("fieldError").textContent = "";
+  $("parameters").innerHTML = app.input_form.input_fields.map(inputFields.control).join("");
+  $("cancelFields").textContent = textFor("取消", "Cancel");
+  $("submitFields").textContent = textFor("提交运行", "Submit");
+  $("formDialog").showModal();
+};
+$("cancelFields").onclick = () => $("formDialog").close();
+$("submitFields").onclick = () => {
+  if (!app?.input_form || busy || $("fill").disabled) return;
+  try {
+    const question = inputFields.questionFor(app.input_form);
+    if (input.value.trim() && input.value !== question &&
+        !confirm(textFor("替换当前输入并提交表单？", "Replace the current input and submit?"))) return;
+    input.value = question;
+    $("formDialog").close();
+    controls();
+    form.requestSubmit();
+  } catch (error) {
+    $("fieldError").textContent = error.message;
   }
 };
 form.onsubmit = submit;

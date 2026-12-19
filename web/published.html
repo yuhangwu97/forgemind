@@ -188,6 +188,21 @@
       }
       dialog::backdrop { background: #11182c66 }
       dialog .row { justify-content: space-between }
+      #fill, #submitFields { background: var(--blue); color: white; padding: 9px 16px }
+      #fill { width: 100%; margin-bottom: 12px }
+      #parameters label { display: grid; gap: 4px; margin-block: 14px; font-size: 14px }
+      #parameters code, #parameters small, #fieldNote { color: var(--muted); font-size: 13px }
+      #parameters :is(textarea, input, select) {
+        width: 100%; padding: 9px 12px; border-radius: 9px; color: var(--ink);
+        border: 1px solid var(--stroke); background: var(--bg); font: inherit; font-size: 16px;
+      }
+      #parameters :is(textarea, input, select):focus { border-color: var(--blue); box-shadow: 0 0 0 3px var(--wash) }
+      #fieldError { margin-bottom: 8px }
+      #version { white-space: nowrap; flex-shrink: 0 }
+      .business-fields { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; font-size: 14px; white-space: pre-wrap }
+      .business-fields dt { color: var(--muted); font-weight: 500 }
+      .business-fields dd { margin: 0; user-select: text; unicode-bidi: plaintext }
+      .answer .business-fields { padding: 12px; border-radius: 10px; background: var(--sub) }
       h2 { font-size: 16px }
       #excerpt { margin: 12px 0; color: var(--text); max-height: 53vh; overflow: auto }
       @media (max-width: 580px) {
@@ -217,6 +232,7 @@
       }
     </style>
     <script src="/i18n.js" defer></script>
+    <script src="/input-fields.js" defer></script>
     <script src="/published.js" defer></script>
   </head>
   <body>
@@ -284,6 +300,7 @@
           <span id="problem"></span>
           <button id="refresh">重新加载应用</button>
         </div>
+        <button type="button" hidden id="fill"></button>
         <form>
           <textarea id="question" aria-label="你的问题" placeholder="输入你的问题…" rows="2" required disabled></textarea>
           <div class="row">
@@ -307,6 +324,16 @@
         <button id="close">关闭</button>
       </div>
       <p id="excerpt"></p>
+    </dialog>
+    <dialog id="formDialog" aria-labelledby="fieldTitle">
+      <h2 id="fieldTitle"></h2>
+      <p id="fieldNote"></p>
+      <div id="parameters" translate="no"></div>
+      <p class="error" role="alert" id="fieldError"></p>
+      <div class="row">
+        <button type="button" id="cancelFields"></button>
+        <button type="button" id="submitFields"></button>
+      </div>
     </dialog>
   </body>
 </html>

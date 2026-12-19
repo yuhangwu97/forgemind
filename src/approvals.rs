@@ -284,6 +284,10 @@ pub async fn decision(
                 run.history=crate::conversation::for_resume(&tx,id)?;
             }
             run.decide(approve,note)?;
+            if approve && let Some(approval) = &mut run.approval {
+                approval.write_receipt = approval.tool.as_ref()
+                    .and_then(|tool| tools::WriteReceipt::pending(tool, id));
+            }
             let notice=claim_notice(&mut run,binding.as_ref().and_then(Value::as_str))?;
             tx.execute("UPDATE runs SET data=?,reviewer=? WHERE id=?",params![stored(&run,&release),reviewer,id])?;
             tx.commit()?;

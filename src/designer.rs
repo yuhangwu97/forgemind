@@ -1,7 +1,10 @@
 //! Plan against a bounded snapshot of registrations. Only the model request
 //! may leave this endpoint. Saving and executing use their usual separate APIs.
 pub(crate) mod compiler;
+mod form;
 mod intent;
+
+pub(crate) use form::{input_form, published_form};
 
 use crate::{
     App, Error, Provider, Reply, approvals, conflict, model, practice,
@@ -169,7 +172,7 @@ pub async fn preview(State(app): State<App>, Json(q): Json<Request>) -> Reply {
             "知识库还没有文档，请先上传资料再试运行。"
         });
     }
-    let (flow, sample) = compiler::build(&q, &plan, &mut warnings)?;
+    let (flow, form) = compiler::build(&q, &plan, &mut warnings)?;
     flow.validate()?;
     let keys = app.tool_keys.read().await;
     if plan
@@ -190,7 +193,13 @@ pub async fn preview(State(app): State<App>, Json(q): Json<Request>) -> Reply {
             Ok(flow)
         })
         .await?;
-    Ok(Json(
-        json!({"flow":checked,"sample":sample,"source":if q.mode==Mode::Ai{"ai"}else{"local"},"tokens":tokens,"warnings":warnings}),
-    ))
+    Ok(Json(json!({
+        "flow":checked,
+        "sample":form.sample,
+        "input_format":form.format,
+        "input_fields":form.fields,
+        "source":if q.mode==Mode::Ai{"ai"}else{"local"},
+        "tokens":tokens,
+        "warnings":warnings
+    })))
 }
