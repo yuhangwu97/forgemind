@@ -18,7 +18,8 @@ pub struct StateFilter {
 fn workflows(db: &Connection) -> Result<Vec<Value>> {
     let mut stmt = db.prepare(
         "SELECT id, version, flow, json_extract(published,'$.version'),
-            json_extract(published,'$.flow.name'),json_extract(published,'$.release')
+            json_extract(published,'$.flow.name'),json_extract(published,'$.release'),provider_route,
+            (SELECT provider FROM provider_routes WHERE id=workflows.provider_route)
          FROM workflows ORDER BY id",
     )?;
     let mut rows = stmt.query([])?;
@@ -35,6 +36,13 @@ fn workflows(db: &Connection) -> Result<Vec<Value>> {
         });
         if let Some(revision) = row.get::<_, Option<String>>(5)? {
             entry["published_revision"] = json!(revision);
+        }
+        if let Some(route) = row.get::<_, Option<i64>>(6)? {
+            entry["provider_route"] = json!(route);
+            let provider = row
+                .get::<_, Option<String>>(7)?
+                .context("工作流指定的模型不存在")?;
+            entry["provider"] = serde_json::from_str(&provider)?;
         }
         entries.push(entry);
     }

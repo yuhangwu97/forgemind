@@ -157,7 +157,7 @@ function insertNode(type, tool) {
         .map((t) =>
           item(
             esc(toolLabel(t)),
-            esc(t.url) + " · " + toolAuth(t),
+            esc(toolTarget(t)) + " · " + toolAuth(t),
             "wrench",
             "bindTool:" + t.id,
           ),
@@ -359,7 +359,7 @@ function confirmTemplate(input, imported = false, sample = "") {
     .map(({ node, slot, method }, i) => {
       const options = tools
         .filter((t) => t.method === method)
-        .map((t) => [t.id, toolLabel(t) + " · " + t.url]);
+        .map((t) => [t.id, toolLabel(t) + " · " + toolTarget(t)]);
       const label =
         method === "GET"
           ? "只读工具"

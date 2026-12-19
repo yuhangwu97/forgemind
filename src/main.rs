@@ -7,6 +7,7 @@ mod designer;
 mod diagnostics;
 mod documents;
 mod drafts;
+mod dsh;
 mod editing;
 mod embedding;
 mod execution;
@@ -17,6 +18,7 @@ mod mcp_client;
 mod model;
 mod openapi;
 mod practice;
+mod providers;
 mod rag;
 mod retrieval;
 mod runtime;
@@ -96,6 +98,7 @@ fn init() -> Result<App> {
     history::init(&db)?;
     dashboard::init(&db)?;
     versions::init(&db)?;
+    providers::init(&db)?;
     automation::init(&db)?;
     conversation::init(&db)?;
     tools::init(&db)?;
@@ -249,6 +252,8 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
     Router::new()
         .merge(web::routes())
         .merge(auth::routes())
+        .merge(providers::routes())
+        .merge(dsh::routes())
         .merge(documents::routes())
         .merge(workflows::routes())
         .merge(execution::routes())

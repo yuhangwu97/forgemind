@@ -276,26 +276,42 @@ fn claim(db: &Connection, id: i64, key: &str, question: String) -> Result<Job> {
 // The run and its receipt are persisted together. Approval processing uses the
 // existing published-run path, including release and tool credential checks.
 async fn execute(app: &App, job: &Job) -> Result<()> {
-    let (provider, key) = app.provider.read().await.clone();
-    let provider_snapshot = json!(provider);
+    let default = app.provider.read().await.clone();
+    let keys = app.tool_keys.clone().read_owned().await;
     let (workflow, version, release, event) =
         (job.workflow, job.version, job.release.clone(), job.id);
-    let flow = app
+    let (flow, selected) = app
         .db(move |db| {
-            let raw:String=db.query_row(
+            let tx = db.transaction()?;
+            let raw:String=tx.query_row(
           "SELECT published FROM workflows WHERE id=? AND json_extract(published,'$.release')=?",
           params![workflow,release],|r|r.get(0)).optional()?.context("发布版本已失效。")?;
             let published: Value = serde_json::from_str(&raw)?;
             let flow: Flow = serde_json::from_value(published["flow"].clone())?;
             flow.validate()?;
+            let selected = crate::providers::resolve(
+                &tx,
+                published["provider_route"].as_i64(),
+                default,
+                &keys,
+                flow.uses_model(),
+            )?;
             ensure!(
-                !flow.uses_model() || published["provider"] == provider_snapshot,
+                !flow.uses_model() || published["provider"] == json!(selected.provider),
                 "模型配置已改变，请核对并重新发布。"
             );
-            Ok(flow)
+            Ok((flow, selected))
         })
         .await?;
-    let run = runtime::run(app, flow, job.question.clone(), provider, &key).await;
+    let mut run = runtime::run(
+        app,
+        flow,
+        job.question.clone(),
+        selected.provider.clone(),
+        &selected.key,
+    )
+    .await;
+    selected.record(&mut run);
     let raw = approvals::stored(&run, &Some(job.release.clone()));
     app.db(move |db| {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

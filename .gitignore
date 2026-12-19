@@ -7,3 +7,5 @@ __pycache__/
 .env.*
 admin.token
 studio.lock
+
+/dsh/node_modules/

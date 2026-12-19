@@ -43,31 +43,42 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
     if question.is_empty() || question.chars().count() > 4000 {
         return Err(anyhow!("问题应为 1 到 4000 字").into());
     }
-    let (provider, key) = app.provider.read().await.clone();
-    let (version, f, expected, release) = app
+    let default = app.provider.read().await.clone();
+    let keys = app.tool_keys.clone().read_owned().await;
+    let (version, flow, expected, release, selected) = app
         .db(move |db| {
+            let tx = db.transaction()?;
             let sql = if live {
                 "SELECT json_extract(published,'$.version'),json_extract(published,'$.flow'),
-                    json_extract(published,'$.provider'),json_extract(published,'$.release')
+                    json_extract(published,'$.provider'),json_extract(published,'$.release'),
+                    json_extract(published,'$.provider_route')
                FROM workflows WHERE id=? AND published IS NOT NULL"
             } else {
-                "SELECT version,flow,NULL,NULL FROM workflows WHERE id=?"
+                "SELECT version,flow,NULL,NULL,provider_route FROM workflows WHERE id=?"
             };
-            Ok(db
+            let Some((version, raw, expected, release, route)) = tx
                 .query_row(sql, [id], |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<i64>>(4)?,
                     ))
                 })
-                .optional()?)
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            let flow: Flow = serde_json::from_str(&raw).context("工作流读取失败")?;
+            flow.validate()?;
+            let selected =
+                crate::providers::resolve(&tx, route, default, &keys, flow.uses_model())?;
+            Ok(Some((version, flow, expected, release, selected)))
         })
         .await?
         .ok_or_else(missing)?;
-    let flow: Flow = serde_json::from_str(&f).context("工作流读取失败")?;
-    flow.validate()?;
+    let provider = selected.provider.clone();
     if !live && flow.uses_model() && q.expected_provider.is_some_and(|p| p != provider) {
         return Err(conflict());
     }
@@ -96,7 +107,16 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
         &provider,
     )
     .await?;
-    let run = runtime::run_with_history(&app, flow, question, provider, &key, turn.history()).await;
+    let mut run = runtime::run_with_history(
+        &app,
+        flow,
+        question,
+        provider,
+        &selected.key,
+        turn.history(),
+    )
+    .await;
+    selected.record(&mut run);
     let raw = approvals::stored(&run, &release);
     let rid = app
         .db(move |db| {

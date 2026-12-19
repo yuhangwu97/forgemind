@@ -4,6 +4,12 @@
 
 Describe a task in a sentence. ForgeMind selects registered tools and builds an editable workflow with field mappings and approval steps. Import OpenAPI and Swagger, connect remote MCP tools, search documents and inspect proposed writes before approval. Rust serves the visual editor and stores workflows, runs and conversations in SQLite. The interface supports English and Simplified Chinese.
 
+## Check inventory and review a restock request
+
+Stop any existing instance, then run `./scripts/start-dsh.sh` with Node.js 24.9+ and npm. Open [Enterprise](http://127.0.0.1:18788/#dsh) and check stock for USB-C. Request a transfer or review a purchase in two steps. The optional [DSH App SDK](https://github.com/yuhangwu97/dsh-app-sdk) integration starts a local simulated ERP. Its orders and inventory reset on restart. The standalone Rust server still runs without Node.js.
+
+See [enterprise applications and knowledge access](docs/dsh.md) and [per-workflow models and usage estimates](docs/model-routes.md) for configuration.
+
 ## Run a sample order
 
 Open [Quick start](http://127.0.0.1:18788/#start) and select **Run this order**. The default order `FM4096` returns 8 units. Try `FM2048` to see a pause for approval at 2 units. Only approval creates a simulated ticket. Try `FM404` to see the workflow stop before inventory lookup.

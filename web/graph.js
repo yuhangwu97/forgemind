@@ -143,7 +143,7 @@ window.GraphCanvas = (() => {
       case "retrieve":
         return retrievalLabel(flow) + " · Top " + flow.top_k;
       case "generate":
-        return state.provider.model;
+        return (entry.provider || state.provider).model;
       case "approval":
         return n.notify ? fmBotName(n.notify) + " · " + n.prompt : n.prompt;
       case "agent":
@@ -157,7 +157,7 @@ window.GraphCanvas = (() => {
       case "agent_tool":
       case "tool": {
         const t = registeredTool(n.tool_id);
-        return t ? toolLabel(t) : n.method + " · 工具缺失";
+        return t ? dshTool(t)?.label ?? toolLabel(t) : n.method + " · 工具缺失";
       }
       case "branch":
         return (
@@ -241,7 +241,7 @@ window.GraphCanvas = (() => {
         .map((id) => {
           const t = registeredTool(id);
           return `<label><input type="checkbox" value="${esc(id)}" ${ids.includes(id) ? "checked" : ids.length >= 8 ? "disabled" : ""}><span>${t ? esc(toolLabel(t)) : '<span class="error">工具缺失，取消勾选以移除</span>'}
-        <small>${t ? esc(t.url) + " · " + toolAuth(t) : esc(id)}</small>${t?.description ? `<small>${esc(t.description)}</small>` : ""}</span></label>`;
+        <small>${t ? esc(toolTarget(t)) + " · " + toolAuth(t) : esc(id)}</small>${t?.description ? `<small>${esc(t.description)}</small>` : ""}</span></label>`;
         })
         .join("") || '<p class="empty">请先在「业务工具」注册只读工具。</p>') +
       "</div><small>请选择 1 到 8 个工具。调用结果将发给模型，供它决定下一步。</small>"
@@ -400,7 +400,7 @@ window.GraphCanvas = (() => {
       body =
         (k === "retrieve"
           ? `<p class="story">用当前文本查询知识库，不改变文本。未命中时继续执行，可在下游用「检索有结果」判断。</p><p class="empty">${retrievalLabel(flow)} · Top ${flow.top_k}</p>`
-          : `<p class="story">使用当前文本与最近一次检索的资料生成回答，替换当前文本。若检索未命中则跳过模型，返回未命中提示。</p><p class="empty">${esc(state.provider.model)} · 温度 ${flow.temperature}</p>`) +
+          : `<p class="story">使用当前文本与最近一次检索的资料生成回答，替换当前文本。若检索未命中则跳过模型，返回未命中提示。</p><p class="empty">${esc((entry.provider || state.provider).model)} · 温度 ${flow.temperature}</p>`) +
         btn("调整共享配置", "settings-2", "config", "border");
     const targets = list
       .filter(

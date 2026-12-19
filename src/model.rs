@@ -101,6 +101,8 @@ async fn post(base: &str, key: &str, body: Value) -> Result<(Value, Option<u64>)
     if !key.is_empty() {
         req = req.bearer_auth(key);
     }
+    // Until a response supplies usage, the cost of this call is unknown.
+    let previous = crate::providers::start_call();
     let mut response = req.send().await.map_err(transport_error)?;
 
     // Do not propagate provider errors or raw bodies: they may include the
@@ -130,6 +132,7 @@ async fn post(base: &str, key: &str, body: Value) -> Result<(Value, Option<u64>)
         serde_json::from_slice(&bytes).map_err(|_| anyhow!("模型响应不是有效的 JSON"))?;
     ensure!(value["error"].is_null(), "模型服务返回错误，请检查配置");
     let count = tokens(&value["usage"]);
+    crate::providers::record_call(previous, count, &value["usage"]);
     let choice = &value["choices"][0];
     match choice["finish_reason"].as_str() {
         Some("length") => bail!("模型输出被截断，请缩短输入或调整模型配置"),

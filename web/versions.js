@@ -199,6 +199,7 @@ const workflowVersions = (() => {
         String(b.dataset.do === "version-select:" + s.selected),
       );
     $("version-panel").innerHTML = `
+      <p class="desc">${ui("此处只对比和恢复流程定义。模型绑定请在「模型服务」查看。", "Only flow definitions are compared and restored. Check model bindings in Models.")}</p>
       <div class="v-reference">
         <label for="version-base">${ui("对照版本", "Compare")}</label>
         ${select("version-base", choices, s.base)}

@@ -12,12 +12,17 @@ const studioPages = [
     load: async () => { tools = await api("/tools"); },
     render: toolsPage,
   },
+  {
+    id: 12, title: ui("企业应用", "Enterprise"), icon: "layers", hash: "#dsh",
+    load: dshStudio.load, render: dshStudio.render, bind: dshStudio.bind,
+  },
   { id: 3, title: "API 与 MCP", icon: "blocks", group: "服务与监测", render: () => services() },
   {
     id: 8, title: "自动化", icon: "timer", hash: "#automations", admin: true,
     load: () => loadAutomations(), render: automationPage,
   },
-  { id: 4, title: "模型服务", icon: "box", admin: true, render: () => providerPage() },
+  { id: 4, title: "模型服务", icon: "box", admin: true, hash: "#providers", load: providerRoutes.load,
+    render: () => providerPage(), bind: providerRoutes.bind },
   {
     id: 7, title: "人工审批", icon: "circle-check", hash: "#approvals", admin: true,
     async load() {
@@ -52,7 +57,7 @@ function agentSettings() {
   return page(
     "智能体配置",
     "配置当前工作流的模型行为和检索策略。切换工作流可以维护不同的助手。",
-    `<div class="config">${flowFields()}${btn("保存版本", "check", "save", "primary")}<div class="line"></div>${canVisit(4) ? item("模型服务", esc(state.provider.model), "box", "nav:4") : ""}${item("本地知识库", state.docs.length + " 份文档", "book-open", "nav:2")}${item("业务工具", "从 OpenAPI、Swagger 或 MCP 接入工具", "plug", "nav:6")}</div>`,
+    `<div class="config">${flowFields()}${btn("保存版本", "check", "save", "primary")}<div class="line"></div>${canVisit(4) ? item("模型服务", esc((entry.provider || state.provider).model), "box", "nav:4") : ""}${item("本地知识库", state.docs.length + " 份文档", "book-open", "nav:2")}${item("业务工具", "从 OpenAPI、Swagger 或 MCP 接入工具", "plug", "nav:6")}</div>`,
   );
 }
 

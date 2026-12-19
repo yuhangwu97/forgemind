@@ -165,34 +165,29 @@ struct Publish {
 }
 
 async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<Publish>) -> Reply {
-    let p = app.provider.read().await;
-    if input.enabled
-        && input
-            .expected_provider
-            .is_some_and(|current| current != p.0)
-    {
-        return Err(conflict());
-    }
-    let provider = json!(p.0).to_string();
+    let default = app.provider.read().await.clone();
+    let keys = app.tool_keys.clone().read_owned().await;
     let n = app
         .db(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if input.enabled {
-                let raw: Option<String> = tx
-                    .query_row(
-                        "SELECT flow FROM workflows WHERE id=? AND version=?",
-                        [id, input.version],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if let Some(raw) = raw {
-                    let flow: Flow = serde_json::from_str(&raw)?;
-                    flow.validate()?;
-                    drafts::check_bindings(&tx, &flow)?;
+            let provider = if input.enabled {
+                let Some((raw,route)) = tx.query_row(
+                    "SELECT flow,provider_route FROM workflows WHERE id=? AND version=?",
+                    [id, input.version],
+                    |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<i64>>(1)?)),
+                ).optional()? else { return Ok(0) };
+                let flow: Flow = serde_json::from_str(&raw)?;
+                flow.validate()?;
+                drafts::check_bindings(&tx, &flow)?;
+                let selected = crate::providers::resolve(&tx, route, default, &keys, flow.uses_model())?;
+                if input.expected_provider.is_some_and(|current| current != selected.provider) {
+                    return Ok(0);
                 }
-            }
+                Some(selected.provider)
+            } else { None };
             let sql = "UPDATE workflows SET published = CASE WHEN ?
-            THEN json_object('release',lower(hex(randomblob(16))),'version',version,'flow',json(flow),'provider',json(?))
+            THEN json_object('release',lower(hex(randomblob(16))),'version',version,'flow',json(flow),
+                'provider',json(?),'provider_route',provider_route)
             END WHERE id=? AND version=?
             AND (?5 IS NULL OR coalesce(json_extract(published,'$.version'),0)=?5)
             AND (?6 IS NULL OR coalesce(json_extract(published,'$.release'),'')=?6)";
@@ -200,7 +195,7 @@ async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<
                 sql,
                 params![
                     input.enabled,
-                    provider,
+                    json!(provider).to_string(),
                     id,
                     input.version,
                     input.expected_published,

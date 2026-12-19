@@ -147,3 +147,59 @@
 .team-shell footer {
   justify-content: flex-end;
 }
+.team-shell #office {
+  margin: 32px 0;
+}
+.team-shell #office h2,
+.team-shell #office p {
+  margin: 8px 0;
+}
+.team-shell #officeRows small {
+  display: block;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.team-shell #officeRows span {
+  color: var(--blue);
+  background: var(--wash);
+  border-radius: 5px;
+  font-size: 14px;
+  margin-left: 10px;
+  padding: 3px 7px;
+}
+.team-shell #officeRows summary {
+  cursor: pointer;
+  padding: 12px 0;
+}
+.team-shell #officeResult:not(:empty) {
+  margin: 14px 0;
+  padding: 12px;
+  background: var(--wash);
+  border-radius: 7px;
+}
+.team-shell #officeChoices {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 12px 16px 0;
+  margin: 0 0 16px;
+}
+.team-shell #officeChoices label:not([for]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-right: 20px;
+  cursor: pointer;
+}
+.team-shell #officeChoices input {
+  width: 18px;
+  min-height: 18px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--blue);
+}
+.team-shell #officeNoteLabel {
+  display: block;
+  cursor: text;
+  min-height: 0;
+}

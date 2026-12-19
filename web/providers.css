@@ -1,0 +1,61 @@
+#provider-routes {
+  margin-top: 24px;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#provider-routes article,
+#provider-routes .route-heading,
+#provider-routes .route-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#provider-routes article {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+#provider-routes article .grow {
+  min-width: min(260px, 100%);
+  flex: 1;
+}
+#provider-routes article small,
+#provider-routes td small {
+  display: block;
+  margin-top: 4px;
+}
+#provider-routes td:first-child {
+  white-space: normal;
+  min-width: 156px;
+}
+#provider-routes .route-heading {
+  justify-content: space-between;
+  margin: 18px 0;
+}
+#provider-routes .route-heading h3,
+#provider-routes .field {
+  margin: 0;
+}
+.route-selection,
+.route-prices {
+  display: grid;
+  align-items: end;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) max-content;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.route-selection select {
+  text-overflow: ellipsis;
+}
+.route-prices {
+  margin-top: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#provider-routes .desc:last-of-type {
+  margin-bottom: 10px;
+}
+@media (max-width: 700px) {
+  .route-selection { grid-template-columns: minmax(0, 1fr); }
+  #provider-routes .route-actions { gap: 4px; }
+}

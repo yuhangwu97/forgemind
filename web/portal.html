@@ -19,6 +19,14 @@
       <p id="hint"></p>
       <button id="refresh" type="button">刷新</button>
       <div role="status" id="delivery"></div>
+      <section id="office" hidden translate="no" aria-labelledby="officeTitle">
+        <h2 id="officeTitle"></h2>
+        <p id="officeHint"></p>
+        <div id="officeResult" role="status"></div>
+        <div id="officeError" role="alert"></div>
+        <div id="officeRows"></div>
+      </section>
+      <h2 id="workflowTitle" hidden></h2>
       <div id="rows"></div>
       <p id="error" role="alert"></p>
     </main>
@@ -35,6 +43,23 @@
           <button type="button" id="cancel">取消</button>
           <button type="submit" value="no">拒绝</button>
           <button type="submit" value="yes" class="primary">通过并执行</button>
+        </footer>
+      </form>
+    </dialog>
+    <dialog id="officeDetails" aria-labelledby="officeHeading" translate="no">
+      <form id="officeDecision">
+        <h2 id="officeHeading"></h2>
+        <div id="officePayload"></div>
+        <fieldset id="officeChoices">
+          <legend id="officeLegend"></legend>
+          <label><input type="radio" name="choice" value="approve" required /><span id="officeApprove"></span></label>
+          <label><input type="radio" name="choice" value="reject" /><span id="officeReject"></span></label>
+          <label id="officeNoteLabel" for="officeNote"></label>
+          <textarea id="officeNote" maxlength="2048" rows="2"></textarea>
+        </fieldset>
+        <footer>
+          <button type="button" id="officeCancel"></button>
+          <button type="submit" class="primary" id="officeSubmit"></button>
         </footer>
       </form>
     </dialog>

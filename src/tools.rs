@@ -552,10 +552,10 @@ pub async fn remove(State(app): State<App>, Path(id): Path<String>) -> Reply {
     let removed = app
         .db(move |db| Ok(db.execute("DELETE FROM http_tools WHERE id=?", [tool_id])?))
         .await?;
-    keys.remove(&id);
     if removed == 0 {
         return Err(missing());
     }
+    keys.remove(&id);
     Ok(Json(json!({"removed":true})))
 }
 
@@ -664,6 +664,13 @@ fn prepare(tool: &Tool, input: &str) -> Result<Request> {
 /// and the idempotency key are added as headers only when sending.
 pub fn preview(tool: &Tool, input: &str) -> Result<String> {
     let req = prepare(tool, input)?;
+    if crate::dsh::matches(tool) && tool.method == "POST" {
+        let target = req.url.path().trim_start_matches("/apps/");
+        return Ok(format!(
+            "DSH · 应用 / 发布版本　{target}\n将以申请人的权限调用，可能产生业务写入。\n\n{}",
+            req.body.unwrap_or_default()
+        ));
+    }
     if !tool.mcp_tool.is_empty() {
         let args = req.body.ok_or_else(|| anyhow!("MCP 工具缺少参数"))?;
         return Ok(format!(
@@ -833,6 +840,9 @@ pub async fn invoke(
     run_id: Option<i64>,
 ) -> Result<String> {
     let (tool, token) = resolved(app, id, method).await?;
+    if crate::dsh::matches(&tool) {
+        return crate::dsh::tool(app, &tool, input, run_id).await;
+    }
     if let Some(result) = crate::practice::invoke(&tool, input, run_id) {
         return result;
     }

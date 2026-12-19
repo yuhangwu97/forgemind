@@ -6,11 +6,34 @@ const isToolNode = (n) =>
   n.kind === "tool" || n.kind === "agent_tool" || n.kind === "agent";
 const writesData = (n) => n?.kind === "tool" && n.method !== "GET";
 const registeredTool = (id) => tools.find((t) => t.id === id);
+// Match the reserved routes and request shapes in src/dsh.rs, not tool names.
+function dshTool(t) {
+  if (!t || t.requires_token || t.mcp_tool || t.request_schema || t.path_param ||
+      t.body_template || t.result_pointer) return;
+  const route = /^https:\/\/dsh\.forgemind\.invalid\/(?:stock\/(transfer|purchase|lost-reply)|apps\/([\w-]{1,64})\/([1-9]\d*))$/.exec(t.url);
+  if (!route) return;
+  const [, scenario, appId, revision] = route;
+  if (scenario && t.method === "GET" && t.input_field === "sku") {
+    const name = {
+      transfer: ui("跨仓调拨", "Stock transfer"),
+      purchase: ui("采购补货", "Purchase order"),
+      "lost-reply": ui("调拨回执丢失", "Lost transfer receipt"),
+    }[scenario];
+    return { scenario, label: ui("DSH 本地模拟 ERP", "DSH local ERP simulation") + " · " + name };
+  }
+  if (appId && t.method === "POST" && t.input_field === "input")
+    return { appId, label: ui("DSH 应用 ", "DSH app ") + appId + " · v" + revision };
+}
+const toolTarget = (t) => dshTool(t)?.label ?? t.url;
 const toolMethod = (t) =>
   t.mcp_tool ? "MCP · " + (t.method === "GET" ? "只读" : "需审批") : t.method;
 const toolLabel = (t) => toolMethod(t) + " · " + t.name;
-const toolAuth = (t) =>
-  t.requires_token ? (t.has_token ? "已授权" : "待授权") : "无需令牌";
+function toolAuth(t) {
+  const dsh = dshTool(t);
+  if (dsh?.scenario) return ui("本地只读", "Local read only");
+  if (dsh?.appId) return ui("按申请人授权", "Requester access");
+  return t.requires_token ? (t.has_token ? "已授权" : "待授权") : "无需令牌";
+}
 const toolPrompt = (t) =>
   window.fmLang === "en"
     ? "Review the request for “" + t.name + "” before running it."
@@ -71,7 +94,8 @@ function toolInfo(t, preview = false) {
             ? "查询参数 "
             : "JSON 字段 ") + esc(t.input_field);
   return `<div class="tool-info">
-  <p><code>${esc(toolMethod(t))}</code>　${esc(t.url)}</p>
+  <p><code>${esc(toolMethod(t))}</code>　${esc(toolTarget(t))}</p>
+  ${dshTool(t)?.appId ? `<small>${ui("批准后以申请人身份调用应用，可能写入外部业务系统。", "Approval calls this app as the requester and may write to external systems.")}</small>` : ""}
   ${t.mcp_tool ? "<small>远端工具名　<code>" + esc(t.mcp_tool) + "</code></small>" : ""}
   <small>${request} · ${t.result_pointer ? "提取 " + esc(t.result_pointer) : "返回全文"}</small>
   ${t.body_template && !preview ? `<pre>${esc(t.body_template)}</pre>` : ""}
@@ -97,7 +121,7 @@ function toolsPage() {
       <span class="tool-method">${t.mcp_tool ? "MCP" : esc(t.method)}</span>
       <div class="grow"><div class="flex"><b translate="no">${esc(t.name)}</b>${tag(toolAuth(t), t.has_token)}</div>
       <p class="muted" translate="no">${esc(t.description)}</p>
-      <code>${esc(t.url)}</code>
+      <code>${esc(toolTarget(t))}</code>
       ${t.mcp_tool ? '<small class="mcp-policy">' + (t.method === "GET" ? "只读" : "需审批") + " · " + esc(t.mcp_tool) + "</small>" : ""}
       <details><summary>接入参数</summary>${toolInfo(t)}<small>工具 ID　<code>${esc(t.id)}</code></small></details></div>
       <div class="tool-actions">${btn("创建工作流", "workflow", "toolFlow:" + t.id, "border")}${t.method === "GET" ? btn("Agent 调用", "bot", "agentFlow:" + t.id, "border", "由模型决定是否查询，创建独立工作流") : ""}
@@ -238,7 +262,8 @@ async function useTool(t, agent) {
     temperature: 0.1,
     prompt: "根据当前文本回答问题。",
   };
-  const sample = !agent && t.input_example?.length <= 4000 ? t.input_example : "";
+  const sample = !agent && dshTool(t)?.scenario ? "USB-C"
+    : !agent && t.input_example?.length <= 4000 ? t.input_example : "";
   if (!canReplaceInput(sample)) return;
   const saved = await api("/flows", "POST", { flow });
   mode = "graph";
@@ -250,7 +275,7 @@ async function useTool(t, agent) {
       ? "已创建带审批的工作流。试运行时需先核对并批准请求。"
       : agent
         ? "已创建 Agent 工作流，请使用支持工具调用的模型。"
-        : orderPractice.isDemo(t)
+        : orderPractice.isDemo(t) || dshTool(t)?.scenario
           ? ui("已创建本地练习工作流。试运行使用模拟数据。", "Practice workflow created. Runs use simulated data.")
           : "已创建工具工作流。试运行会发送真实请求。",
   );
@@ -303,6 +328,11 @@ async function openReview(id) {
   const edge = `${esc(a.node_id)} → ${esc(a.next)}`;
   const status = reviewLabels[r.status];
   const notice = fmApprovalNotice(a, id);
+  // Only relabel the exact adapter endpoint. Never rewrite the submitted body.
+  const target = dshTool(a.tool);
+  const preview = target && a.preview?.startsWith(a.tool.method + " " + a.tool.url)
+    ? a.preview.replace(a.tool.url, () => target.label)
+    : a.preview;
   const details = `<div class="review-detail"><div class="spread"><b translate="no">${esc(r.flow.name)} · v${r.version}</b>${tag(status, r.status === "succeeded")}</div>
   <p class="sm">${reviewSource(r)} · 运行 #${id}${receipt ? "" : " · " + edge}</p>
   ${waiting && !canDecide ? `<p class="review-readonly">${ui("你是编辑，只能查看进度。管理员或审批员处理后，可回到运行记录查看结果。", "Editors can view progress only. Check the run history after an admin or reviewer acts.")}</p>` : ""}
@@ -311,7 +341,7 @@ async function openReview(id) {
   ${receipt ? "" : `<h3>原始问题</h3><p class="story" translate="no">${esc(r.question)}</p>`}
   ${receipt ? `<details><summary>${I("chevron-right", "chev")}${ui("核对模拟请求与工具", "Inspect simulated request and tool")}</summary><small>${edge}</small>` : ""}
   ${a.tool ? `<h3>目标工具 · <span translate="no">${esc(a.tool.name)}</span></h3>${toolInfo(a.tool, true)}` : ""}
-  ${a.preview ? `<h3>请求预览</h3><pre id="requestPreview">${esc(a.preview)}</pre>` : ""}
+  ${preview ? `<h3>请求预览</h3><pre id="requestPreview">${esc(preview)}</pre>` : ""}
   ${receipt ? "</details>" : ""}
   ${notice ? `<h3>${esc(notice.title)}</h3><p class="${notice.warning ? "error" : "story"}">${esc(notice.label)}</p>${notice.text ? `<pre id="approvalMessage" translate="no">${esc(notice.text)}</pre>` : ""}` : ""}
   ${!a.preview ? `<h3>当前文本</h3><pre>${esc(a.text)}</pre>` : ""}

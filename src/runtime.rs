@@ -142,6 +142,14 @@ pub struct Run {
     events: Vec<Event>,
     pub ms: u64,
     pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_route: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_split: Option<crate::providers::TokenSplit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rates: Option<crate::providers::Rates>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cny: Option<f64>,
     #[serde(default)]
     pub status: String,
     pub approval: Option<Approval>,
@@ -706,19 +714,35 @@ pub async fn run_with_history(
         events: vec![],
         ms: 0,
         tokens: Some(0),
+        provider_route: None,
+        token_split: None,
+        rates: None,
+        estimated_cny: None,
         status: "processing".into(),
         approval: None,
         structured_output: None,
         history: history.to_vec(),
     };
-    execute(app, run, key, None).await
+    crate::providers::metered(
+        run.tokens,
+        Some(Default::default()),
+        execute(app, run, key, None),
+    )
+    .await
 }
 
 pub async fn resume(app: &App, run: Run, key: &str, run_id: i64) -> Run {
     if run.status != "processing" {
         return run;
     }
-    execute(app, run, key, Some(run_id)).await
+    let mut run = crate::providers::metered(
+        run.tokens,
+        run.token_split,
+        execute(app, run, key, Some(run_id)),
+    )
+    .await;
+    crate::providers::estimate(&mut run);
+    run
 }
 
 async fn execute(app: &App, mut run: Run, key: &str, run_id: Option<i64>) -> Run {

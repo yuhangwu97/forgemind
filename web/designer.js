@@ -49,7 +49,7 @@ const designerAction = (() => {
           (
             t,
           ) => `<div class="design-tool"><label><input type="checkbox" name="candidate" value="${t.id}" ${ids.includes(t.id) ? "checked" : ""}>
-    <span class="design-method">${esc(t.method)}</span><span>${esc(name(t))}<small>${demo(t) ? ui("本地练习", "Practice") : esc(t.url)} · ${esc(input(t))}</small></span></label>
+    <span class="design-method">${esc(t.method)}</span><span>${esc(name(t))}<small>${demo(t) ? ui("本地练习", "Practice") : esc(toolTarget(t))} · ${esc(input(t))}</small></span></label>
     ${t.method === "GET" ? `<input type="text" aria-label="${esc(name(t))} JSON Pointer" placeholder="/data/sku" id="design-path-${t.id}" maxlength="512" spellcheck="false">` : ""}</div>`,
         )
         .join("")
@@ -252,7 +252,7 @@ const designerAction = (() => {
         details.push(
           tool.method +
             " " +
-            (demo(tool) ? ui("本地模拟", "Local simulation") : tool.url),
+            (demo(tool) ? ui("本地模拟", "Local simulation") : toolTarget(tool)),
         );
         if (tool.mcp_tool) details.push("MCP · " + tool.mcp_tool);
         if (tool.result_pointer) details.push("→ " + tool.result_pointer);

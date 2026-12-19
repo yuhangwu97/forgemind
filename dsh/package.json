@@ -1,0 +1,9 @@
+{
+  "name": "forgemind-dsh-bridge",
+  "version": "0.10.0-dev",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.9.0" },
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": { "@yuhangwu97/dsh-app-sdk": "0.8.0" }
+}

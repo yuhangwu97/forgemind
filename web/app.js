@@ -360,7 +360,7 @@ async function api(path, method = "GET", body, signal) {
     throw Error(text.slice(0, 200) || "请求失败");
   }
   if (res.status === 401) location.reload();
-  if (!res.ok) throw Error(data.error || "请求失败");
+  if (!res.ok) throw Object.assign(Error(data.error || "请求失败"), { status: res.status });
   return data;
 }
 function failure(e) {
@@ -436,7 +436,7 @@ function drawGraph() {
     input: ["用户问题", "String"],
     plan: ["模型选择工具", "Agent"],
     retrieve: [retrievalLabel(f), "Top " + f.top_k],
-    generate: [state.provider.model, "LLM"],
+    generate: [(entry.provider || state.provider).model, "LLM"],
     output: [flowUses(f, "generate") ? "回答与来源" : "命中片段", "Text"],
   };
   $("graph").classList.toggle("running", busy);
@@ -519,7 +519,7 @@ function nodePanel(i) {
       `<textarea rows="5" id="sampleQ">${esc(buffer || last?.question || "")}</textarea>`,
       "每次运行独立处理一个问题。",
     ),
-    plan: `<p class="story">模型通过工具调用，在搜索知识库与直接回答之间选择。该步骤会增加一次模型调用。</p><div class="line"></div>${item("模型服务", esc(state.provider.model), "box", "nav:4")}`,
+    plan: `<p class="story">模型通过工具调用，在搜索知识库与直接回答之间选择。该步骤会增加一次模型调用。</p><div class="line"></div>${item("模型服务", esc((entry.provider || state.provider).model), "box", "nav:4")}`,
     retrieve:
       retrievalFields(f) +
       item("知识库", `${state.docs.length} 份本地文档`, "book-open", "nav:2"),
@@ -532,7 +532,7 @@ function nodePanel(i) {
         '温度　<output id="tempval">' + f.temperature + "</output>",
         `<input id="temp" type="range" min="0" max="2" step="0.1" value="${f.temperature}">`,
       ) +
-      item("模型服务", esc(state.provider.model), "box", "nav:4"),
+      item("模型服务", esc((entry.provider || state.provider).model), "box", "nav:4"),
     output:
       item("试运行", "查看回答和检索来源", "play", "chat") +
       item("本地 API", "查看发布与调用方式", "plug", "publish"),
@@ -567,7 +567,7 @@ function providerPage() {
   const p = state.provider;
   return page(
     "模型服务",
-    "所有工作流共用一个 OpenAI 兼容的 Chat Completions 服务。",
+    ui("设置默认服务，或为不同工作流指定模型。", "Set a default service or choose a model per workflow."),
     `<div class="config">
  ${field("Base URL", `<input type="url" id="base" autocomplete="off" value="${esc(p.base)}">`, "填写到 /v1 等服务前缀，不带 /chat/completions。仅本机允许 HTTP。")}
  ${field("模型名称", `<input id="modelName" value="${esc(p.model)}">`)}
@@ -575,7 +575,7 @@ function providerPage() {
  ${state.has_key ? '<label class="flex"><input type="checkbox" id="forget">清除当前密钥</label><br>' : ""}
  <p class="muted">模型会收到问题、系统提示词和命中的文档片段。请仅连接你信任的服务。更改模型后，涉及生成的已发布流程需重新发布。</p><br>
  <div class="flex">${btn("保存配置", "check", "saveModel", "primary")}${btn("测试已保存的连接", "plug", "testModel", "border")}</div>
- <p id="connection" class="story" style="margin-top:20px"></p></div>`,
+ <p id="connection" class="story" style="margin-top:20px"></p></div>${providerRoutes.render()}`,
   );
 }
 function endpoint(id) {
@@ -682,6 +682,28 @@ function guideOptions() {
     btn("打开知识库", "book-open", "nav:2", "primary"),
   );
 }
+async function createDshFlow(key, value) {
+  const stock = key === "dsh-flow";
+  const sample = stock || value === "inventory" ? "USB-C" : "";
+  if (!canReplaceInput(sample)) return;
+  const tool = await api(stock ? "/dsh/stock-tool" : "/dsh/app-tool", "POST",
+    stock ? { scenario: value } : { appId: value });
+  const nodes = [{ id: "dsh", kind: "tool", method: tool.method, tool_id: tool.id, next: "output" }];
+  if (!stock) nodes.unshift({
+    id: "review", kind: "approval", next: "dsh",
+    prompt: ui("请核对应用、输入和业务影响，批准后将以申请人的身份调用 ", "Check the input and impact. Approval calls this app as the requester: ") + tool.name,
+  });
+  const saved = await api("/flows", "POST", { flow: {
+    name: tool.name, steps: [], graph: { start: nodes[0].id, nodes },
+    top_k: 3, retrieval: "keyword", document_ids: [], temperature: 0.1, prompt: "",
+  } });
+  mode = "graph";
+  await refresh(saved.id);
+  setTestInput(sample);
+  await navigate(1);
+  showSide("chat");
+  notify(ui("草稿已创建，可以试运行。", "Draft created. Ready for a trial."));
+}
 async function action(a) {
   const [key, val] = a.split(":"),
     n = Number(val);
@@ -718,6 +740,7 @@ async function action(a) {
     !keepDraft &&
     [
       "templates",
+      "dsh-open",
       "nav",
       "new",
       "refresh",
@@ -746,6 +769,10 @@ async function action(a) {
     pages();
     showSide("");
   }
+  if (key === "provider") return providerRoutes.action(a);
+  if (key === "dsh-open") return navigate(12, val);
+  if (key === "dsh-flow" || key === "dsh-app-flow") return createDshFlow(key, val);
+  if (await dshStudio.action(a)) return;
   if (await diagnostics.action(a)) return;
   if (await quickStart.action(a)) return;
   if (await workflowVersions.action(a)) return;
@@ -998,7 +1025,7 @@ async function action(a) {
         return;
       await api("/flows/" + w.id + "/publish", "PUT", {
         enabled: key === "on",
-        expected_provider: state.provider,
+        expected_provider: w.provider || state.provider,
         expected_published: w.published ?? 0,
         expected_revision: w.published_revision || "",
         version: w.version,

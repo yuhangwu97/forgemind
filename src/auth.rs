@@ -175,6 +175,9 @@ fn permitted(role: &str, method: &Method, path: &str) -> bool {
     if role == "admin" || path == "/api/me" {
         return true;
     }
+    if matches!(path, "/api/dsh/state" | "/api/dsh/{action}") {
+        return matches!(role, "editor" | "reviewer");
+    }
     if path == "/api/published" || path.starts_with("/api/published/") {
         return role != "reviewer";
     }

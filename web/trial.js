@@ -17,6 +17,55 @@ function branchExamples() {
     item(esc(branchSample(false)), "试试没有匹配时的路径", "play", "sampleNo")
   );
 }
+function directDshStock(flow) {
+  const graph = flow?.graph;
+  if (graph?.nodes?.length !== 1) return;
+  const [node] = graph.nodes;
+  if (node.kind !== "tool" || node.method !== "GET" ||
+      node.id !== graph.start || node.next !== "output") return;
+  const route = dshTool(registeredTool(node.tool_id));
+  if (route?.scenario) return route;
+}
+
+// Render the saved result only. Never query today's stock for an earlier run.
+function dshStockReceipt(run) {
+  if (run.status !== "succeeded" || run.error || run.failed || run.approval ||
+      run.structured_output != null || typeof run.answer !== "string") return "";
+  const route = directDshStock(run.flow);
+  if (!route || !run.events.some((e) => e.step === "tool" && e.node_id === run.flow.graph.start))
+    return "";
+  let stock;
+  try {
+    stock = JSON.parse(run.answer);
+  } catch {
+    return "";
+  }
+  if (stock?.sku !== run.question.trim()) return "";
+  return dshStockCard(stock, route);
+}
+function dshStockCard(stock, route) {
+  if (stock?.scenario !== route.scenario || Object.keys(stock).length !== 5 ||
+      typeof stock.sku !== "string" || !stock.sku ||
+      ![stock.east, stock.west, stock.minimum].every((n) => Number.isSafeInteger(n) && n >= 0))
+    return "";
+  const gap = Math.max(0, stock.minimum - stock.east);
+  const summary = gap
+    ? ui(`东仓缺 ${gap} 件`, `East needs ${gap} more`)
+    : ui("东仓库存充足", "East meets its safety stock target");
+  return `<section class="order-receipt dsh-stock-receipt" translate="no">
+    <small>${esc(route.label)}</small>
+    <strong>${esc(stock.sku)} · ${summary}</strong>
+    <dl>
+      <dt>${ui("东仓库存", "East stock")}</dt><dd>${stock.east}</dd>
+      <dt>${ui("西仓库存", "West stock")}</dt><dd>${stock.west}</dd>
+      <dt>${ui("安全库存", "Safety stock")}</dt><dd>${stock.minimum}</dd>
+    </dl>
+    <p>${ui("这是查询时的库存，本次未发起补货。", "Stock at the time of this query. No restock was requested.")}</p>
+    ${gap ? btn(ui("核对库存并补货", "Review restock options"), "layers", "dsh-open:" + route.scenario, "border") : ""}
+    <details><summary>${I("chevron-right", "chev")}${ui("原始 JSON", "Raw JSON")}</summary>
+      <pre>${esc(JSON.stringify(stock, null, 2))}</pre></details>
+  </section>`;
+}
 function toolNotice(flow) {
   const bound = (flow.graph?.nodes || [])
     .filter(isToolNode)
@@ -31,6 +80,11 @@ function toolNotice(flow) {
     ? `<p>${ui("审批通过后，已配置的机器人会发送真实群通知", "Approving sends a real group notice if the bot is configured")} · ${fmBotName(bot)}</p>`
     : "";
   if (!bound.length && !review) return "";
+  const stock = directDshStock(flow);
+  if (stock) {
+    return `<div class="tool-notice"><b>${esc(stock.label)}</b>
+      <p>${ui("输入 USB-C 查询东、西两仓库存。此工作流只读，不会提交补货申请。", "Enter USB-C to check both warehouses. This read-only workflow cannot request restocking.")}</p></div>`;
+  }
   if (
     bound.length &&
     bound.every((n) => orderPractice.isDemo(registeredTool(n.tool_id)))
@@ -40,7 +94,7 @@ function toolNotice(flow) {
   return `<div class="tool-notice"><b>${bound.length ? "运行会调用实际业务接口" : "此流程含人工审批"}</b>${bound
     .map((n) => {
       const t = registeredTool(n.tool_id);
-      return `<div>${esc(t ? toolMethod(t) : n.method)} · ${esc(t?.name || "未绑定")}</div><small>${esc(t?.url || "请检查工具配置")}</small>`;
+      return `<div>${esc(t ? toolMethod(t) : n.method)} · ${esc(t?.name || "未绑定")}</div><small>${esc(t ? toolTarget(t) : "请检查工具配置")}</small>`;
     })
     .join(
       "",
@@ -86,7 +140,7 @@ function emptyChat() {
     (flowUses(f, "generate") ||
     flowUses(f, "agent_tool") ||
     flowUses(f, "agent")
-      ? item("模型服务", esc(state.provider.model), "box", "nav:4")
+      ? item("模型服务", esc((entry.provider || state.provider).model), "box", "nav:4")
       : "")
   );
 }
@@ -119,7 +173,7 @@ function answer() {
     : r.flow.graph
       ? "本地工作流"
       : "原文检索";
-  const receipt = practiceReceipt(r);
+  const receipt = practiceReceipt(r) || dshStockReceipt(r);
   const review =
     r.status !== "waiting"
       ? "审批详情"
@@ -138,7 +192,7 @@ function answer() {
  ${r.error ? `<p class="error" style="margin-top:15px">${esc(r.error)}</p><div class="diagnostic-links">${diagnostics.button(r)}${help}</div>` : receipt || `<div class="answer" id="answerText">${r.status === "waiting" ? "已暂停，等待人工审批。" : r.status === "processing" ? "正在执行，请勿重复提交。" : content}</div>`}
  ${r.hits.length ? `<div class="sources"><small>检索来源 · ${r.hits.length}</small>${r.hits.map((h, i) => `<button class="doc" data-do="src:${i}">${I("file-text", "blue")}<span class="trunc">[${i + 1}] ${esc(h.name)} · 第 ${h.chunk} 段</span>${I("arrow-up-right")}</button>`).join("")}</div>` : ""}
  ${receipt && !inspectingRun() ? `<div class="practice-next">${btn(ui("查看运行记录", "Run history"), "activity", "nav:5", "blue")}${tab === 1 ? btn(ui("回到画布", "View canvas"), "workflow", "dismiss", "border") : ""}</div>` : ""}
- <div class="stats">${I("timer")}${time(r.ms)}${r.tokens == null ? "" : ` · ${r.tokens} tokens`}<span class="grow"></span>${r.answer ? ib("copy", "copy", "复制结果") : ""}${inspectingRun() || r.approval ? "" : ib("refresh-cw", "rerun", "再次运行")}</div>`;
+ <div class="stats">${I("timer")}${time(r.ms)}${r.tokens == null ? "" : ` · ${r.tokens} tokens`}${r.estimated_cny == null ? "" : ` · ≈ ¥${Number(r.estimated_cny.toPrecision(4))}`}<span class="grow"></span>${r.answer ? ib("copy", "copy", "复制结果") : ""}${inspectingRun() || r.approval ? "" : ib("refresh-cw", "rerun", "再次运行")}</div>`;
 }
 function chat() {
   const memory = inspectingRun() ? null : activeChat;
@@ -154,7 +208,7 @@ function trace() {
   if (busy || !last)
     return `<div class="scroll muted">${busy ? "运行结束后可查看轨迹。" : "先发送一个问题，查看各步骤的实际执行情况。"}</div>`;
   const r = last;
-  return `<div class="scroll"><div class="spread"><b>运行 #${r.id}</b>${runTag(r)}</div><p class="muted" style="margin:10px 0 20px">${time(r.ms)}${r.tokens == null ? "" : ` · ${r.tokens} tokens`} · v${r.version}</p>
+  return `<div class="scroll"><div class="spread"><b>运行 #${r.id}</b>${runTag(r)}</div><p class="muted" style="margin:10px 0 20px">${time(r.ms)}${r.tokens == null ? "" : ` · ${r.tokens} tokens`}${r.estimated_cny == null ? "" : ` · ≈ ¥${Number(r.estimated_cny.toPrecision(4))}`} · v${r.version}</p>
  ${diagnostics.button(r)}
  ${flowUses(r.flow, "retrieve") ? `<div class="sm">检索设置 · ${retrievalLabel(r.flow, true)} · Top ${r.flow.top_k}</div>${r.hits.map((h, i) => item(esc(h.name) + " · 第 " + h.chunk + " 段", rankInfo(h), "file-text", "src:" + i)).join("")}` : ""}
  ${r.events.map((ev, i) => `<details ${i === 1 || (r.error && i === r.events.length - 1) ? "open" : ""}><summary><span class="flex">${I("chevron-right", "chev")}${nodes[ev.step][0]}${ev.node_id ? ` <small class="trunc">${esc(ev.node_id)}</small>` : ""}<span class="grow"></span>${time(ev.ms)}</span><div class="water"><i style="background:${nodes[ev.step][2]};width:${(100 * ev.ms) / Math.max(r.ms, 1)}%"></i></div></summary><pre>${esc(ev.detail)}</pre></details>`).join("")}
@@ -199,7 +253,7 @@ async function execute(s) {
       last = await api(flowPath() + "/run", "POST", {
         question: buffer,
         conversation_id: previous?.id,
-        expected_provider: state.provider,
+        expected_provider: entry.provider || state.provider,
         version: entry.version,
       });
     } catch (error) {

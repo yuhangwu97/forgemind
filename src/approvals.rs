@@ -253,7 +253,7 @@ pub async fn decision(
     let account_app = app.clone();
     tokio::spawn(async move {
         let _slot = slot;
-        let (provider, key) = app.provider.read().await.clone();
+        let default = app.provider.read().await.clone();
         let keys = app.tool_keys.clone().read_owned().await;
         let claimed = app.db(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -269,9 +269,14 @@ pub async fn decision(
             let release = data.as_object_mut().and_then(|d|d.remove("release")).and_then(|v| v.as_str().map(String::from));
             let binding=data.as_object_mut().and_then(|d|d.remove("notify_binding"));
             let mut run:Run = serde_json::from_value(data)?;
+            let mut key = String::new();
             if approve {
                 ensure!(valid, "工作流已修改、撤回或重新发布。请拒绝旧申请并重新提交");
-                ensure!(run.provider.as_ref().is_none_or(|p| p==&provider), "模型配置已变更，无法继续执行");
+                if let Some(provider) = &run.provider {
+                    let selected = crate::providers::resolve(&tx, run.provider_route, default, &keys, true)?;
+                    ensure!(provider == &selected.provider, "模型配置已变更，无法继续执行");
+                    key = selected.key;
+                }
                 run.flow.validate()?;
                 check_bindings(&tx,&run.flow)?;
                 retrieval::check_scope(&tx,&run.flow.document_ids)?;
@@ -282,9 +287,9 @@ pub async fn decision(
             let notice=claim_notice(&mut run,binding.as_ref().and_then(Value::as_str))?;
             tx.execute("UPDATE runs SET data=?,reviewer=? WHERE id=?",params![stored(&run,&release),reviewer,id])?;
             tx.commit()?;
-            Ok(Some((run,release,notice)))
+            Ok(Some((run,release,notice,key)))
         }).await?;
-        let Some((mut run,release,notice)) = claimed else {
+        let Some((mut run,release,notice,key)) = claimed else {
             return Err(Error(StatusCode::CONFLICT,"这条申请已处理或不存在，请刷新列表".into()))
         };
         if approve {
