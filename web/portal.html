@@ -6,6 +6,8 @@
     <title>ForgeMind · 团队工作区</title>
     <link rel="stylesheet" href="/team.css" />
     <script defer src="/i18n.js"></script>
+    <link rel="stylesheet" href="/inbox.css" />
+    <script defer src="/inbox.js"></script>
     <script defer src="/team.js"></script>
   </head>
   <body class="team-shell">
@@ -15,34 +17,30 @@
       ><button id="logout" type="button">退出</button>
     </header>
     <main>
-      <h1 id="title">团队工作区</h1>
+      <div class="portal-heading">
+        <h1 id="title">团队工作区</h1>
+        <button id="refresh" type="button">刷新</button>
+      </div>
       <p id="hint"></p>
-      <button id="refresh" type="button">刷新</button>
       <div role="status" id="delivery"></div>
-      <section id="office" hidden translate="no" aria-labelledby="officeTitle">
-        <h2 id="officeTitle"></h2>
-        <p id="officeHint"></p>
-        <div id="officeResult" role="status"></div>
-        <div id="officeError" role="alert"></div>
-        <div id="officeRows"></div>
-      </section>
-      <h2 id="workflowTitle" hidden></h2>
       <div id="rows"></div>
       <p id="error" role="alert"></p>
     </main>
-    <dialog id="details">
+    <dialog id="details" aria-labelledby="reviewTitle">
       <form id="decision">
-        <h2>审核请求</h2>
+        <h2 id="reviewTitle">审核请求</h2>
         <div id="payload"></div>
-        <label for="note">审批备注（可选）</label>
-        <textarea id="note" maxlength="2000"></textarea>
-        <label for="credential">审批口令（已启用时填写）</label>
-        <input id="credential" type="password" autocomplete="off" />
+        <fieldset id="workflowChoices">
+          <label for="note">审批备注（可选）</label>
+          <textarea id="note" maxlength="2000"></textarea>
+          <label for="credential">审批口令（已启用时填写）</label>
+          <input id="credential" type="password" autocomplete="off" />
+        </fieldset>
         <p role="alert" id="reviewError"></p>
         <footer>
           <button type="button" id="cancel">取消</button>
-          <button type="submit" value="no">拒绝</button>
-          <button type="submit" value="yes" class="primary">通过并执行</button>
+          <button id="decline" type="submit" value="no">拒绝</button>
+          <button id="accept" type="submit" value="yes" class="primary">通过并执行</button>
         </footer>
       </form>
     </dialog>

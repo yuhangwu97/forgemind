@@ -117,10 +117,22 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
     )
     .await;
     selected.record(&mut run);
+    let market_request = !live && version == 1 && run.status == "waiting";
     let raw = approvals::stored(&run, &release);
     let rid = app
         .db(move |db| {
-            let tx = db.transaction()?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if market_request {
+                // Two tabs submitting the same internal form must not open two approvals.
+                let duplicate = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM installed_templates t JOIN runs r ON t.workflow=r.workflow
+                     WHERE r.workflow=? AND r.version=? AND r.owner=? AND r.source='studio'
+                     AND json_extract(r.data,'$.status')='waiting'
+                     AND json_extract(r.data,'$.question')=json_extract(?,'$.question'))",
+                    params![id,version,owner,raw],|r|r.get::<_,bool>(0)
+                )?;
+                anyhow::ensure!(!duplicate, "相同申请已在待办中心，请核对原单。");
+            }
             tx.execute(
                 "INSERT INTO runs(workflow,version,source,data,owner) VALUES(?,?,?,?,?)",
                 params![id, version, source, raw, owner],

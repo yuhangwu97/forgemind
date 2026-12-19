@@ -25,7 +25,7 @@ const dshStudio = (() => {
   const pendingOrder = (o) =>
     o.status === "pending_approval" || o.status === "running" || o.canReconcile;
 
-  let info, account, area = "inventory", error = "";
+  let info, account, area = "assistant", error = "";
   let scenario = "transfer", stock, orders = [], selected, comments = "", decision;
   const isRefund = () => scenario === "refund";
   let appId, input = "", result, grants;
@@ -51,12 +51,25 @@ const dshStudio = (() => {
     input = "";
   }
   const app = () => info.apps.find((a) => a.id === appId);
-  const currentOrder = () => orders.find((o) => o.scenario === scenario && pendingOrder(o))
-    || orders.find((o) => o.scenario === scenario);
+  const matchLegacy = o => o.scenario === scenario && (scenario === "refund" || o.sku === sku);
+  const currentOrder = () => orders.find((o) => matchLegacy(o) && pendingOrder(o))
+    || orders.find(matchLegacy);
+  let customerId = "", customer, connectionStatus;
+  async function refreshCount() {
+    try {
+      const state = await api("/dsh/state");
+      if (state.connected) {
+        businessInbox.setBusiness(state.business);
+        nav();
+      }
+    } catch {}
+  }
 
   async function catalog() {
     info = await api("/dsh/state");
     if (!info.connected) return;
+    businessInbox.setBusiness(info.business);
+    if (!info.stockSource && area === "assistant") area = info.connectors?.length ? "connections" : "apps";
     if (!info.demo && area === "inventory") area = "apps";
     if (!info.sources.some((s) => s.id === source)) {
       source = info.sources[0]?.id;
@@ -86,7 +99,10 @@ const dshStudio = (() => {
     const user = "fm.dsh." + JSON.stringify([state.me.name, state.me.role, state.me.team]);
     if (user !== account) {
       account = user;
-      area = "inventory";
+      stockAssistant.reset();
+      customerId = "";
+      customer = connectionStatus = null;
+      area = "assistant";
       scenario = "transfer";
       query = "";
       orders = [];
@@ -97,10 +113,21 @@ const dshStudio = (() => {
         uncertain = JSON.parse(sessionStorage.getItem(account)) || {};
       } catch {}
     }
+    if (openScenario === "assistant" || area === "detail" && !openScenario?.runId) area = "assistant";
+    if (area === "connections") customer = connectionStatus = null;
     info = hits = result = stock = decision = null;
     error = "";
     try {
       await catalog();
+      if (info.connected && openScenario?.runId) {
+        area = "detail";
+        resetReview();
+        const order = await post("order", { runId: openScenario.runId });
+        scenario = order.scenario;
+        resetReview(order);
+        if (order.runId === uncertain.decision) remember("decision");
+        return;
+      }
       const open = info.demo && ["transfer", "purchase", "lost-reply"].includes(openScenario);
       if (open) {
         area = "inventory";
@@ -143,7 +170,7 @@ const dshStudio = (() => {
   const money = (cents) => cents == null ? null : "¥ " + (cents / 100).toFixed(2);
   function refundView() {
     if (!stock) return `<p class="desc">${ui("查询这笔演示订单，核对商品和金额后申请整单退货退款。", "Check the demo order and amount before requesting a full return.")}</p>`;
-    const pending = orders.some((o) => o.scenario === scenario && pendingOrder(o));
+    const pending = orders.some((o) => matchLegacy(o) && pendingOrder(o));
     const delivered = stock.status === "已签收";
     const status = delivered ? ui("已签收", "Delivered")
       : stock.status === "退货退款申请已受理" ? ui("退货退款申请已受理", "Return request accepted") : stock.status;
@@ -158,9 +185,9 @@ const dshStudio = (() => {
   function stockView() {
     if (!stock) return `<p class="desc">${ui("查询东、西两仓的可用库存，确认缺口后发起补货。", "Check both warehouses before requesting more stock.")}</p>`;
     const gap = Math.max(0, stock.minimum - stock.east);
-    const waiting = orders.some((o) => o.scenario === scenario && pendingOrder(o));
+    const waiting = orders.some((o) => matchLegacy(o) && pendingOrder(o));
     const purchased = scenario === "purchase" && orders.some((o) =>
-      o.scenario === scenario && o.status === "completed");
+      matchLegacy(o) && o.status === "completed");
     const blocked = waiting || purchased || uncertain.replenish || uncertain.decision;
     const label = !gap ? ui("东仓库存充足", "East stock meets target")
       : waiting ? ui("已有补货单处理中", "Request in progress")
@@ -199,7 +226,8 @@ const dshStudio = (() => {
       reject: ui("拒绝", "Reject"),
       withdraw: ui("撤回申请", "Withdraw"),
     };
-    const note = !state.me.team
+    const note = o.source === "enterprise" ? ui("此操作将提交到企业系统，请核对商品、数量和金额。", "This acts on the enterprise system. Check the item, quantity and amount.")
+      : !state.me.team
       ? ui("单机演示，每一级都需要手动确认。", "Local demo. Confirm each review step separately.")
       : ui("申请人不能自批，采购与财务由不同人员审批。", "Requesters cannot approve. Purchasing and finance require different reviewers.");
     if (!o.canReview && !o.canWithdraw) return `<p class="desc">${note}</p>`;
@@ -245,6 +273,7 @@ const dshStudio = (() => {
       ${isRefund() ? `<p class="desc">${ui("仅模拟受理退货退款申请，不会实际退款或划款。", "This demo only records a return request. No money will be transferred.")}</p>` : ""}`;
     if (!o) return head + `<p class="desc">${ui("此场景暂无申请。提交后，在这里跟进审批和业务回执。", "No requests in this scenario. Track reviews and receipts here after submission.")}</p>`;
     return head + `${facts([
+        [ui("商品", "SKU"), o.sku],
         [ui("申请人", "Requester"), o.owner],
         [ui("订单号", "Order"), o.orderId],
         [ui("申请数量", "Quantity"), o.quantity],
@@ -253,7 +282,7 @@ const dshStudio = (() => {
         [ui("写入次数", "Write calls"), o.writeCalls],
         [ui("回执查询", "Receipt lookups"), o.receiptQueries],
       ])}
-      ${o.message && o.status !== "completed" ? `<p>${esc(o.message)}</p>` : ""}
+      ${o.message && o.status !== "completed" ? `<p>${esc(businessInbox.basisText(o))}</p>` : ""}
       ${o.reference && purchase ? `<p class="desc">${ui("采购单已生成，入库后库存才会增加。", "The purchase order does not increase stock until delivery.")}</p>` : ""}
       ${review(o)}
       <details><summary>${I("chevron-right", "chev")}${ui("原单信息与审批记录", "Request details and review history")}</summary>
@@ -261,7 +290,7 @@ const dshStudio = (() => {
           [ui("申请时间", "Created"), o.created ? date(o.created) : ""],
           [ui("请求号", "Request ID"), o.requestId],
           [ui("运行编号", "Run ID"), o.runId],
-        ])}${reviewHistory(o)}</details>
+        ])}${o.basis ? `<p>${esc(o.message)}</p>` : ""}${reviewHistory(o)}</details>
       ${o.runId ? `<div>${btn(ui("查询原单", "Refresh request"), "refresh-cw", "dsh:order", "blue")}</div>` : ""}`;
   }
 
@@ -295,7 +324,7 @@ const dshStudio = (() => {
           [ui("场景", "Scenario"), ui("状态", "Status"), ui("操作", "Action"),
             ui("回执", "Receipt"), ui("申请人", "Requester"), ui("申请时间", "Created")],
           orders.map((o, index) => [
-            esc(scenarioName(o.scenario)), badge(o),
+            esc(o.sku + " · " + scenarioName(o.scenario)), badge(o),
             btn(selected?.runId === o.runId ? ui("当前单据", "Viewing") : ui("查看原单", "Open"),
               "arrow-up-right", "dsh:order:" + index, "blue"),
             esc(o.reference || "—"), esc(o.owner), date(o.created),
@@ -389,6 +418,8 @@ const dshStudio = (() => {
     const sum = (key) => stats.reduce((n, r) => n + r[key], 0);
     const total = sum("total"), failed = sum("failed");
     const names = {
+      advise: ui("库存咨询", "Inventory question"), "submit-proposal": ui("提交建议", "Submit proposal"),
+      "connector-check": ui("连接器检测", "Connector check"), customer: ui("客户查询", "Customer lookup"),
       stock: ui("库存查询", "Stock check"), replenish: ui("发起补货", "Restock request"),
       orders: ui("申请记录", "Request history"), order: ui("原单查询", "Request lookup"),
       sale: ui("订单查询", "Order lookup"), refund: ui("退货退款", "Return and refund"),
@@ -396,7 +427,7 @@ const dshStudio = (() => {
       check: ui("检测连接", "Connection check"), run: ui("应用运行", "Application run"), publish: ui("发布管理", "Publication"),
     };
     const summary = info.business;
-    return `${summary ? `<h3>${ui("本次模拟业务", "Current demo session")}</h3>
+    return `${summary ? `<h3>${ui("业务单据", "Business requests")}</h3>
       <div class="dsh-metrics">
         ${metric(ui("待处理申请", "Pending"), summary.pending)}
         ${metric(ui("已完成申请", "Completed"), summary.completed)}
@@ -415,13 +446,68 @@ const dshStudio = (() => {
         stats.map((s) => [esc(Object.hasOwn(names, s.action) ? names[s.action] : s.action), esc(s.total), esc(s.failed), s.avgMs == null ? "—" : time(Math.round(s.avgMs))]),
       )}`;
   }
+  function detail() {
+    return `<div class="spread" style="margin-bottom:16px">
+      ${btn(ui("返回待办中心", "Back to inbox"), "chevron-left", "nav:7", "border")}
+      ${selected && !isRefund() ? btn(ui("查询最新库存", "Check stock"), "search", "dsh:latest", "blue") : ""}</div>
+      ${selected ? `<p class="dsh-demo">${esc(selected.connector || ui("本地模拟 ERP", "Local simulated ERP"))} · ${esc(selected.requestId)}</p>
+        ${uncertainView("decision")}<section class="dsh-panel" id="dsh-review">${receipt()}</section>` : ""}`;
+  }
+  function setupLinks(links) {
+    if (!admin()) return "";
+    const available = info.feishuConfigured;
+    const examples = [
+      ["erp", ui("ERP 库存与采购", "ERP inventory and purchasing"),
+        ui("读库存、生成建议、提交申请和核对回执。需对接审批网关。", "Inventory, requests and receipts require an approval gateway."),
+        { id:"warehouse", kind:"erp", name:"ERP", baseURL:"https://erp.example.org/forge", keys:{ local:"ERP_LOCAL_KEY" } }],
+      ["sqlite", ui("只读库存快照", "Read-only inventory snapshot"),
+        ui("只读取 forgemind_stock 表。可以核对缺口，不能提交审批。", "Read the forgemind_stock snapshot without submitting requests."),
+        { id:"stock", kind:"sqlite", name:"Stock", path:"/srv/inventory/stock.sqlite3", readers:["local"] }],
+      ["crm", ui("CRM 客户查询", "CRM lookup"),
+        ui("按客户编号查询名称、状态和负责人。", "Find a customer by ID and check the owner and status."),
+        { id:"accounts", kind:"crm", name:"CRM", baseURL:"https://crm.example.org/forge", keys:{ local:"CRM_LOCAL_KEY" } }],
+    ];
+    const cards = examples.filter(([kind]) => !links.some((link) => link.kind === kind))
+      .map(([,title,description,spec]) => `<section class="dsh-panel">
+        <h3>${I("plug")}${title}</h3><p class="desc">${description}</p>
+        <details><summary>${ui("查看配置示例", "View sample settings")}</summary>
+          <pre>${esc(JSON.stringify({tenant:"shop",connectors:[spec]}, null, 2))}</pre>
+        </details></section>`).join("");
+    return `${cards}<section class="dsh-panel">
+      <div class="spread"><h3>${I("send")}${ui("飞书群通知", "Feishu notifications")}</h3>
+        ${tag(available ? ui("已配置", "Configured") : ui("未配置", "Not configured"), available)}</div>
+      <p class="desc">${ui("工作流审批和自动化支持飞书机器人通知。库存助手不会自动发群消息。",
+        "Workflow approvals and automations support Feishu. The inventory assistant never messages a group automatically.")}</p>
+      ${available ? "" : "<code>FORGEMIND_FEISHU_WEBHOOK</code>"}
+      <div>${btn(ui("查看自动化", "Open automations"), "arrow-up-right", "nav:8", "border")}</div>
+    </section>`;
+  }
+  function connections() {
+    const links = info.connectors ?? [];
+    return `<div class="dsh-grid">${links.map((link) => `<section class="dsh-panel">
+      <div class="spread"><h3>${I("plug")}${esc(link.name)}</h3>${tag(esc(link.kind.toUpperCase()))}</div>
+      <p class="desc">${esc(link.description || (link.kind === "sqlite" ? ui("只读库存快照", "Read-only inventory") : ""))}</p>
+      <div>${btn(ui("检测连接", "Check connection"), "refresh-cw", "dsh:probe:" + link.id, "border")}</div>
+      ${link.id === connectionStatus ? `<strong class="ok">${ui("连接正常", "Connected")}</strong>` : ""}
+      ${link.kind === "crm" ? `<div class="dsh-search">
+        <label class="field">${ui("客户编号", "Customer ID")}<input id="customer-id" maxlength="64" value="${esc(customerId)}"></label>
+        ${btn(ui("查询客户", "Find customer"), "search", "dsh:customer", "primary")}</div>
+        ${customer ? facts([[ui("编号","ID"),customer.id],[ui("客户","Name"),customer.name],[ui("状态","Status"),customer.status],[ui("负责人","Owner"),customer.owner]]) : ""}`
+        : `<div>${btn(ui("打开库存助手", "Check inventory"), "box", "dsh:tab:assistant", "blue")}</div>`}
+      </section>`).join("")}${setupLinks(links)}</div>
+      ${admin() ? `<p class="desc">${ui("将配置合并到服务器上的 FORGEMIND_DSH_CONFIG 文件后重启。ERP 和 SQLite 二选一，启用前请关闭模拟 ERP。密钥只填环境变量名，团队按成员分别授权。详见 docs/connectors.md。",
+        "Merge settings into FORGEMIND_DSH_CONFIG and restart. Use ERP or SQLite with simulation disabled. Map each member to a credential environment variable. See docs/connectors.md.")}</p>` : ""}`;
+  }
   function render() {
     const areas = [
+      ["assistant", ui("库存助手", "Inventory assistant"), () => stockAssistant.render(info)],
       ["inventory", ui("库存与售后", "Inventory & returns"), inventory],
       ["knowledge", ui("知识检索", "Knowledge"), knowledge],
       ["apps", ui("企业应用", "Apps"), applications],
       ["analytics", ui("业务分析", "Analytics"), analytics],
-    ].filter(([key]) => key !== "inventory" || info?.demo);
+      ["connections", ui("连接器", "Connectors"), connections],
+    ].filter(([key]) => key === "inventory" ? info?.demo : key === "assistant" ? info?.stockSource :
+      key === "connections" ? admin() || info?.connectors?.length : true);
     const sdk = info?.sdk ? " · SDK " + esc(info.sdk) : "";
     const online = info?.connected;
     return `<div class="page" id="dsh" translate="no">
@@ -432,13 +518,14 @@ const dshStudio = (() => {
       ${online ? `<div class="tabs">${areas.map(([key, title]) =>
         `<button data-do="dsh:tab:${key}" class="${area === key ? "tabon" : ""}" aria-pressed="${area === key}">${title}</button>`).join("")}</div>` : ""}
       ${error ? `<div role="alert" class="error">${esc(error)}</div>` : ""}
-      ${online && area === "inventory" && info.demo ? `<p class="dsh-demo">${I("plug")}${ui("DSH SDK 连接本地模拟 ERP。各场景库存独立，重启后重置。", "DSH SDK uses a local simulated ERP. Each scenario has separate stock that resets on restart.")}</p>` : ""}
-      ${online ? areas.find(([key]) => key === area)[2]() : unavailable()}
+      ${online && area === "inventory" && info.demo ? `<p class="dsh-demo">${I("plug")}${ui("本地模拟 ERP · 跨仓调拨与库存助手共用 USB-C 库存，其他场景独立。", "The transfer exercise shares USB-C stock with the assistant. Other exercises are independent.")}</p>` : ""}
+      ${online ? (area === "detail" ? detail() : (areas.find(([key]) => key === area) ?? areas[0])[2]()) : unavailable()}
     </div>`;
   }
 
   function bind() {
     const root = $("dsh");
+    if ($("stock-assistant")) stockAssistant.bind();
     root.onchange = (e) => {
       const el = e.target;
       if (el.id === "dsh-scenario") dispatch("dsh:scenario:" + el.value);
@@ -507,7 +594,8 @@ const dshStudio = (() => {
       if (index < 0) orders.unshift(order);
       else orders[index] = order;
     }
-    await readStock();
+    if (area === "inventory" && matchLegacy(order)) await readStock();
+    else area = "detail";
   }
   async function changePublication(enabled) {
     const a = app();
@@ -522,6 +610,26 @@ const dshStudio = (() => {
   async function perform(key, value) {
     switch (key) {
       case "refresh": return load();
+      case "latest":
+        if (info.demo && (scenario === "lost-reply" || (scenario === "purchase" && selected.sku === "USB-C"))) {
+          area = "inventory";
+          await readOrders();
+          return readStock();
+        }
+        area = "assistant";
+        await stockAssistant.latest(selected.sku, info);
+        return;
+      case "probe":
+        connectionStatus = null;
+        await post("connector-check", { id: value });
+        connectionStatus = value;
+        return;
+      case "customer":
+        customerId = $("customer-id").value.trim();
+        customer = null;
+        if (!customerId) throw Error(ui("请填写客户编号", "Enter a customer ID"));
+        customer = await post("customer", { customerId });
+        return;
       case "tab":
         if (value === area) return;
         area = value;
@@ -601,12 +709,14 @@ const dshStudio = (() => {
     }
     try {
       await perform(key, value);
+      if (["replenish", "refund", "commit", "decision"].includes(key)) await refreshCount();
     } catch (e) {
       error = e.message;
       if ([403, 404, 409].includes(e.status)) {
         decision = null;
         try {
           if (area === "inventory") await readOrders();
+          if (area === "detail" && selected) resetReview(await post("order", { runId:selected.runId }));
           if (area === "apps") await catalog();
         } catch {}
       }
@@ -626,5 +736,5 @@ const dshStudio = (() => {
     }
     return true;
   }
-  return { load, render, bind, action };
+  return { load, render, bind, action, refreshCount };
 })();

@@ -295,28 +295,7 @@ function updateReviewedRun(run) {
     if (side === "chat" || side === "trace") showSide();
   }
 }
-function approvalsPage() {
-  const waiting = approvals.filter((r) => r.status === "waiting");
-  const others = approvals.filter((r) => r.status !== "waiting");
-  function rows(list) {
-    return list
-      .map(
-        (r) => `<div class="review-line">
-      ${tag(reviewLabels[r.status] || "未知状态", r.status === "succeeded")}
-      <div class="grow"><b translate="no">${esc(r.name)}</b><p class="muted trunc" translate="no">${esc(r.question)}</p>
-      <small>${reviewSource(r)} · v${r.version} · 运行 #${r.id} · ${date(r.created)}</small></div>
-      ${btn(r.status === "waiting" ? "审核" : "详情", "chevron-right", "review:" + r.id, r.status === "waiting" ? "border" : "")}
-    </div>`,
-      )
-      .join("");
-  }
-  return page(
-    "审批队列",
-    "请核对工作流、请求目标和实际内容。通过后立即继续执行，拒绝则结束本次运行。",
-    `<h3>待审批 · ${waiting.length}</h3>${rows(waiting) || '<p class="empty">目前没有待审批的请求。</p>'}` +
-      (others.length ? `<h3>其他审批记录</h3>${rows(others)}` : ""),
-  );
-}
+
 async function openReview(id) {
   const r = await api("/runs/" + id);
   const a = r.approval;

@@ -772,6 +772,13 @@ async function action(a) {
   if (key === "provider") return providerRoutes.action(a);
   if (key === "dsh-open") return navigate(12, val);
   if (key === "dsh-flow" || key === "dsh-app-flow") return createDshFlow(key, val);
+  if (key === "business-order") return navigate(12, { runId: decodeURIComponent(val) });
+  if (await businessInbox.action(a)) return;
+  if (await appMarket.action(a)) return;
+  if (await stockAssistant.action(a)) {
+    if (val === "send") await dshStudio.refreshCount();
+    return;
+  }
   if (await dshStudio.action(a)) return;
   if (await diagnostics.action(a)) return;
   if (await quickStart.action(a)) return;
@@ -803,7 +810,7 @@ async function action(a) {
       break;
     case "nav":
       $("dialog").close();
-      await navigate(n);
+      await navigate(n, n === 12 ? "assistant" : undefined);
       break;
     case "refresh":
       await refresh();
@@ -1204,6 +1211,7 @@ refresh()
     window.addEventListener("hashchange", openStudioLink);
     window.addEventListener("focus", updateQueue);
     setInterval(updateQueue, 15000);
+    updateQueue();
     return openStudioLink();
   })
   .catch(failure);

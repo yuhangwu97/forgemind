@@ -1,7 +1,6 @@
 // A single synthetic sales order. DSH requestReturn records an approved request.
 // There is no payment connector, refund transaction or automatic approval.
-import { randomUUID } from 'node:crypto'
-import { businessTools, createApp, enterpriseIdentity, memoryCheckpointStore } from '@yuhangwu97/dsh-app-sdk/app'
+import { businessTools, createApp, enterpriseIdentity } from '@yuhangwu97/dsh-app-sdk/app'
 
 export const saleId = 'SO-8'
 const line = { orderId: saleId, sku: 'BAT-6', quantity: 1 }
@@ -21,12 +20,10 @@ const identity = enterpriseIdentity({
   reviewers: { requestReturn: ['finance'] },
 })
 
-export async function openRefund() {
-  const row = { orderId: saleId, status: '已签收', totalCents, revision: 1 }
-  const proposal = { ...line, revision: row.revision }
-  let receipt
-  let writeCalls = 0
-  let receiptQueries = 0
+export async function openRefund({ name, storage, state }) {
+  if (!state.row) Object.assign(state, { row:{ orderId:saleId, status:'已签收', totalCents, revision:1 }, writeCalls:0, receiptQueries:0 })
+  const { row } = state
+  const proposal = { ...line, revision:1 }
   const eligible = (who, input) => who.tenant === tenant && who.user === employee &&
     Object.entries(proposal).every(([key, value]) => input[key] === value)
   const getSalesOrder = {
@@ -38,25 +35,25 @@ export async function openRefund() {
     reviewer: (who, input, review) => who.tenant === tenant && who.user === 'finance' && eligible(review.owner, input),
     async execute(input, { principal, checkAccess, idempotencyKey }) {
       await checkAccess()
-      writeCalls++
-      if (receipt?.key === idempotencyKey) return receipt.output
-      if (receipt || !eligible(principal, input) || row.revision !== input.revision ||
+      state.writeCalls++
+      if (state.receipt?.key === idempotencyKey) return state.receipt.output
+      if (state.receipt || !eligible(principal, input) || row.revision !== input.revision ||
           row.status !== '已签收' || row.totalCents !== totalCents) throw new Error('Order changed')
       row.status = '退货退款申请已受理'
       row.revision++
-      receipt = { key: idempotencyKey, output: { reference: 'RETURN-8' } }
-      return receipt.output
+      state.receipt = { key: idempotencyKey, output: { reference: 'RETURN-8' } }
+      return state.receipt.output
     },
     async readReceipt({ checkAccess, idempotencyKey }) {
       await checkAccess()
-      receiptQueries++
-      return receipt?.key === idempotencyKey ? { status: 'completed', output: receipt.output } : null
+      state.receiptQueries++
+      return state.receipt?.key === idempotencyKey ? { status: 'completed', output: state.receipt.output } : null
     },
   }
   const [lookup] = businessTools({ tenant, operations: { getSalesOrder } }, identity)
   const app = await createApp({
-    preset: 'office', name: 'forgemind-' + randomUUID(), tenant, authenticate, identity,
-    storage: memoryCheckpointStore(), business: { getSalesOrder, requestReturn },
+    preset: 'office', name, tenant, authenticate, identity,
+    storage, business: { getSalesOrder, requestReturn },
     inbox: { routes: { requestReturn: ['finance'] } },
     // The server supplies all line items and the original revision.
     model: { script: () => ({ tool: 'requestReturn', args: proposal }) },
@@ -68,7 +65,7 @@ export async function openRefund() {
     return { ...line, ...JSON.parse(raw) }
   }
   return {
-    app, sale, close: () => app.close(), report: () => ({ writeCalls, receiptQueries }),
+    app, sale, close: () => app.close(), report: () => ({ writeCalls:state.writeCalls, receiptQueries:state.receiptQueries }),
     async submit() {
       const current = await sale()
       if (current.revision !== proposal.revision || current.status !== '已签收' || current.totalCents !== totalCents)

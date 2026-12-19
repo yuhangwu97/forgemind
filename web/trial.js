@@ -359,20 +359,7 @@ async function updateQueue() {
       state.waiting = summary.count;
       nav();
     }
-    if (
-      tab === 7 &&
-      (summary.latest !==
-        (approvals.find((r) => r.status === "waiting")?.id ?? null) ||
-        summary.count !==
-          approvals.filter((r) => r.status === "waiting").length ||
-        approvals.some((r) => r.status === "processing"))
-    ) {
-      const rows = await api("/runs?approvals=true");
-      if (!blocked() && tab === 7) {
-        approvals = rows;
-        $("surface").innerHTML = approvalsPage();
-      }
-    }
+    await businessInbox.poll(summary, blocked);
     if (
       last?.approval &&
       ["waiting", "processing"].includes(last.status) &&

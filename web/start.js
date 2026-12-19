@@ -119,6 +119,12 @@ const quickStart = (() => {
          <p id="start-outcome"></p>
        </div>
       </div>
+      <h3>${ui("处理业务申请", "Handle requests")}</h3>
+      <div class="start-tasks">
+       ${link("nav:12", "box", ui("查询库存", "Check inventory"), ui("查看缺口，核对并提交补货建议", "Review shortages and request replenishment"))}
+       ${link("nav:13", "blocks", ui("应用市场", "App market"), ui("采购、报销、请假与售后申请", "Purchasing, expenses, leave and support"))}
+       ${link("nav:7", "circle-check", ui("待办中心", "Inbox"), ui("查看待办、审批进度和业务回执", "Track reviews and receipts"))}
+      </div>
       <h3>${ui("用自己的业务开始", "Build your own workflow")}</h3>
       <div class="start-tasks">
        ${link("designer", "spark", ui("描述需求", "Describe a task"), ui("用一句话生成工作流", "Turn a sentence into a draft"))}

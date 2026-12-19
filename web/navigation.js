@@ -4,6 +4,18 @@
 // independent of those IDs. Both menu clicks and direct links use canVisit.
 const studioPages = [
   { id: 11, title: ui("快速开始", "Quick start"), icon: "play", hash: "#start", mount: quickStart.render },
+  {
+    id: 12, title: ui("业务工作台", "Business"), icon: "layers", hash: "#dsh",
+    load: dshStudio.load, render: dshStudio.render, bind: dshStudio.bind,
+  },
+  {
+    id: 7, title: ui("待办中心", "Inbox"), icon: "circle-check", hash: "#approvals",
+    load: businessInbox.load, render: businessInbox.render, bind: businessInbox.bind,
+  },
+  {
+    id: 13, title: ui("应用市场", "App market"), icon: "blocks", hash: "#market",
+    load: appMarket.load, render: appMarket.render, bind: appMarket.bind,
+  },
   { id: 0, title: "智能体", icon: "bot", group: "构建", render: agentSettings },
   { id: 1, title: "工作流", icon: "workflow", mount: () => board() },
   { id: 2, title: "知识库", icon: "book-open", render: knowledge },
@@ -12,10 +24,6 @@ const studioPages = [
     load: async () => { tools = await api("/tools"); },
     render: toolsPage,
   },
-  {
-    id: 12, title: ui("企业应用", "Enterprise"), icon: "layers", hash: "#dsh",
-    load: dshStudio.load, render: dshStudio.render, bind: dshStudio.bind,
-  },
   { id: 3, title: "API 与 MCP", icon: "blocks", group: "服务与监测", render: () => services() },
   {
     id: 8, title: "自动化", icon: "timer", hash: "#automations", admin: true,
@@ -23,14 +31,6 @@ const studioPages = [
   },
   { id: 4, title: "模型服务", icon: "box", admin: true, hash: "#providers", load: providerRoutes.load,
     render: () => providerPage(), bind: providerRoutes.bind },
-  {
-    id: 7, title: "人工审批", icon: "circle-check", hash: "#approvals", admin: true,
-    async load() {
-      approvals = await api("/runs?approvals=true");
-      state.waiting = approvals.filter((r) => r.status === "waiting").length;
-    },
-    render: approvalsPage,
-  },
   {
     id: 10, title: "运行看板", icon: "layout-dashboard", hash: "#dashboard",
     load: () => dashboard.load(), render: dashboard.render, bind: dashboard.bind,
@@ -64,7 +64,8 @@ function agentSettings() {
 function nav() {
   const menu = studioPages.filter((p) => canVisit(p.id)).map(({ id, title, icon, group }) => {
     const label = group ? `<div class="label">${group}</div>` : "";
-    const count = id === 7 && state.waiting ? " · " + state.waiting : "";
+    const waiting = id === 7 && businessInbox.count(state.waiting);
+    const count = waiting ? " · " + waiting : "";
     return label + btn(title + count, icon, "nav:" + id, tab === id ? "nav active" : "nav");
   });
   document.body.dataset.role = state.me.role;

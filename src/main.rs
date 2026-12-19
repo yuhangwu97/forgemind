@@ -13,6 +13,7 @@ mod embedding;
 mod execution;
 mod graph;
 mod history;
+mod market;
 mod mcp;
 mod mcp_client;
 mod model;
@@ -99,6 +100,7 @@ fn init() -> Result<App> {
     dashboard::init(&db)?;
     versions::init(&db)?;
     providers::init(&db)?;
+    market::init(&db)?;
     automation::init(&db)?;
     conversation::init(&db)?;
     tools::init(&db)?;
@@ -254,6 +256,7 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
         .merge(auth::routes())
         .merge(providers::routes())
         .merge(dsh::routes())
+        .merge(market::routes())
         .merge(documents::routes())
         .merge(workflows::routes())
         .merge(execution::routes())

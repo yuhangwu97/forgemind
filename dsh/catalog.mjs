@@ -1,3 +1,5 @@
+import { createAdvice } from './advice.mjs'
+import { createConnectors } from './connectors.mjs'
 // The browser can only select server-owned configurations by ID.
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
@@ -94,6 +96,9 @@ export function createCatalog(config, demo, office, file) {
     add(apps, { id, name, description, baseURL:base(spec.baseURL), bindings:keys,
       keys:Object.fromEntries(Object.entries(keys).map(([user, env]) => [user, credential(env)])) })
   }
+  const connectors = createConnectors(config)
+  const inventory = config.connectors?.find(s => s.kind !== 'crm')
+  requireSetting(!demo || !inventory)
   const db = new DatabaseSync(file)
   db.exec(`PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS releases (
@@ -113,9 +118,18 @@ export function createCatalog(config, demo, office, file) {
     const users = enabled ? JSON.parse(row.users).filter(p => eligible.includes(p)) : []
     return { id, name, description, revision:row?.revision ?? 0, enabled, people:eligible, users, binding }
   }
+  const advice = createAdvice(db, office, connectors, digest([tenant,inventory]))
   const scope = user => JSON.stringify([tenant,user.team])
   async function dispatch(action, data, user, people) {
     const admin = user.role === 'admin'
+    const links = connectors.catalog(user)
+    const stockLink = links.find(link => link.kind !== 'crm')
+    if (action === 'advise') return advice.advise(data,user)
+    if (action === 'order' && !data.runId && typeof data.requestId === 'string' && (office || stockLink?.kind === 'erp'))
+      return advice.recover(data,user)
+    if (action === 'submit-proposal') return advice.submit(data,user)
+    if (['customer','connector-check'].includes(action) || (!demo && stockLink && ['orders','order','decision'].includes(action)))
+      return connectors.handle(action,data,user)
     if (action === 'state') {
       const entries = []
       for (const app of apps.values()) {
@@ -126,17 +140,22 @@ export function createCatalog(config, demo, office, file) {
       const stats = db.prepare(`SELECT action,sum(total) AS total,sum(failed) AS failed,round(sum(ms)*1.0/sum(total)) AS avgMs
         FROM metrics WHERE scope=? AND (? OR member=?) GROUP BY action ORDER BY total DESC`).all(scope(user), +admin, user.name)
       let business
-      if (demo) {
-        // Use distinct orders, never click or refresh counts, for the business measures.
-        const { items } = await office.handle('orders', {}, user)
-        const completed = items.filter(o => o.status === 'completed')
-        business = {
-          pending:items.filter(o => ['pending_approval','running'].includes(o.status)).length,
-          completed:completed.length,
-          purchasedCents:completed.filter(o => o.scenario === 'purchase').reduce((sum,o) => sum + o.totalCents,0),
+      if (demo || stockLink?.kind === 'erp') {
+        // A temporarily unavailable ERP must not hide the other workspace tools.
+        const response = await (office ?? connectors).handle('orders', {}, user).catch(() => null)
+        if (response) {
+          const {items} = response
+          const completed = items.filter(o => o.status === 'completed')
+          business = {
+            actionable:items.filter(o => o.canReview || o.canReconcile).length,
+            revision:digest(items.map(o => [o.runId,o.status,o.stage,o.reference,o.canReview])),
+            pending:items.filter(o => ['pending_approval','running'].includes(o.status)).length,
+            completed:completed.length,
+            purchasedCents:completed.filter(o => o.scenario === 'purchase').reduce((sum,o) => sum + (o.totalCents ?? 0),0),
+          }
         }
       }
-      return { connected:true, configured:true, sdk:'0.8.0', demo, apps:entries, stats, business, people:admin ? people : [],
+      return { connectors:links,stockSource:demo?'本地模拟 ERP':stockLink?.name, connected:true, configured:true, sdk:'0.8.0', demo, apps:entries, stats, business, people:admin ? people : [],
         sources:[...sources.values()].filter(s => s.allow(user.name)).map(({id,name,kind}) => ({id,name,kind})) }
     }
     if (action === 'knowledge') {
@@ -211,6 +230,6 @@ export function createCatalog(config, demo, office, file) {
         if (action !== 'state') record.run(scope(user), user.name, action, failed, Math.round(performance.now()-start))
       }
     },
-    close: () => db.close(),
+    close() { connectors.close(); db.close() },
   }
 }

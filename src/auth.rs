@@ -186,6 +186,7 @@ fn permitted(role: &str, method: &Method, path: &str) -> bool {
             matches!(
                 path,
                 "/api/state"
+                    | "/api/market"
                     | "/api/designer/preview"
                     | "/api/flows/{id}/edits/preview"
                     | "/api/flows/{id}/edits/confirm"

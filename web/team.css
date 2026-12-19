@@ -26,6 +26,7 @@
     --red: #ff9e9e;
   }
 }
+.team-shell [hidden] { display: none; }
 .team-shell * {
   box-sizing: border-box;
 }
@@ -147,35 +148,56 @@
 .team-shell footer {
   justify-content: flex-end;
 }
-.team-shell #office {
-  margin: 32px 0;
+.team-shell .portal-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
 }
-.team-shell #office h2,
-.team-shell #office p {
-  margin: 8px 0;
+.team-shell .portal-heading h1 {
+  font-size: 28px;
 }
-.team-shell #officeRows small {
-  display: block;
-  color: var(--muted);
-  margin-top: 4px;
+.team-shell main:has(.portal-heading) {
+  padding-top: 28px;
 }
-.team-shell #officeRows span {
-  color: var(--blue);
-  background: var(--wash);
-  border-radius: 5px;
-  font-size: 14px;
-  margin-left: 10px;
-  padding: 3px 7px;
+.team-shell #workflowChoices {
+  border: 0;
+  padding: 0;
+  margin: 0;
 }
-.team-shell #officeRows summary {
-  cursor: pointer;
-  padding: 12px 0;
-}
-.team-shell #officeResult:not(:empty) {
+.team-shell #delivery:not(:empty) {
   margin: 14px 0;
   padding: 12px;
   background: var(--wash);
   border-radius: 7px;
+}
+.team-shell #officePayload small {
+  display: block;
+  margin: 6px 0;
+  color: var(--muted);
+}
+.team-shell #officePayload .enterprise-notice {
+  padding: 12px;
+  font-weight: 600;
+  background: var(--wash);
+  color: var(--ink);
+  border-radius: 6px;
+}
+@media (max-width: 540px) {
+  .team-shell header {
+    padding: 12px 0;
+    gap: 8px;
+  }
+  .team-shell footer {
+    gap: 8px;
+  }
+  .team-shell footer button {
+    flex: 1;
+    padding: 6px;
+  }
+  .team-shell dialog {
+    padding: 16px;
+  }
 }
 .team-shell #officeChoices {
   border: 1px solid var(--line);
@@ -203,3 +225,17 @@
   cursor: text;
   min-height: 0;
 }
+
+#officePayload summary { cursor: pointer; color: var(--blue); }
+#officePayload details { margin: 10px 0; font-size: 14px; color: var(--muted); }
+#officeSubmit:disabled { opacity: .55; cursor: not-allowed; }
+
+#officeDecision footer {
+  position: sticky;
+  bottom: -1px;
+  padding: 8px 0;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+#officeDecision { scroll-padding-bottom: 64px; }
+#officeNote { scroll-margin-bottom: 66px; }

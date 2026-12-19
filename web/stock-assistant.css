@@ -1,0 +1,227 @@
+#stock-assistant {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  font-variant-numeric: tabular-nums;
+}
+#stock-assistant :is(.sa-source, .sa-stages) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: var(--muted);
+}
+.sa-source .i,
+.sa-stages .i {
+  width: 14px;
+  height: 14px;
+}
+.sa-compose {
+  padding: 14px 16px;
+  border: 1px solid var(--stroke);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.sa-compose:focus-within {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px var(--wash);
+}
+#stock-question {
+  resize: vertical;
+  border: none;
+  padding: 0;
+  background: transparent;
+  font-size: 16px;
+  min-height: 54px;
+  max-height: 200px;
+  outline: none;
+}
+.sa-compose .spread {
+  margin-top: 8px;
+}
+.sa-options {
+  display: grid;
+  flex: 1 1 240px;
+  gap: 5px;
+}
+.sa-options label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text);
+}
+#stock-model {
+  accent-color: var(--blue);
+  margin: 0;
+}
+.sa-compose .primary {
+  margin-left: auto;
+  min-width: 100px;
+  height: 38px;
+}
+.sa-examples {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  margin-top: 6px;
+}
+.sa-examples small {
+  margin-bottom: 2px;
+}
+.sa-example {
+  width: 100%;
+  max-width: 580px;
+  min-height: 46px;
+  height: auto;
+  gap: 11px;
+  padding: 10px;
+  margin-left: -10px;
+  text-align: left;
+  justify-content: flex-start;
+  white-space: normal;
+}
+.sa-example .i:first-child {
+  color: var(--blue);
+  background: var(--wash);
+  width: 29px;
+  height: 29px;
+  padding: 6px;
+  border-radius: 8px;
+}
+.sa-example .i:last-child {
+  color: var(--muted);
+  margin-left: auto;
+  width: 15px;
+  height: 15px;
+}
+#stock-assistant [tabindex="-1"] {
+  outline: none;
+  scroll-margin-block: 14px;
+}
+.sa-results > .spread {
+  padding: 7px 0 15px;
+}
+#dsh .sa-results h3 {
+  flex: 1 1 280px;
+  font-size: 15px;
+}
+.sa-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: clamp(15px, 2cqw, 22px);
+  gap: clamp(16px, 3cqw, 32px);
+  border: 1px solid var(--stroke);
+  border-radius: 13px;
+}
+.sa-row + .sa-row {
+  margin-top: 12px;
+}
+.sa-stock > .flex {
+  color: var(--text);
+}
+.sa-stock strong {
+  font-size: 17px;
+  color: var(--ink);
+}
+.sa-stock p {
+  font-size: 13px;
+  margin-top: 10px;
+}
+.sa-numbers {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-top: 14px;
+}
+.sa-numbers div {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 4px;
+}
+.sa-numbers b {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.sa-plan {
+  display: grid;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  border-left: 1px solid var(--line);
+  padding-left: clamp(16px, 3cqw, 32px);
+}
+.sa-plan > .spread {
+  font-size: 15px;
+}
+.sa-plan > button {
+  justify-self: start;
+}
+.sa-plan p,
+.sa-stages {
+  color: var(--text);
+  font-size: 13px;
+}
+.sa-plan > p {
+  white-space: pre-line;
+}
+.sa-confirm,
+.sa-order {
+  background: var(--wash);
+  padding: 12px 14px;
+  border-radius: 9px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.sa-confirm .flex {
+  margin-top: 4px;
+}
+.sa-order .spread {
+  gap: 4px;
+}
+.sa-order button {
+  padding: 0;
+  height: auto;
+  min-height: 28px;
+}
+@container (max-width: 740px) {
+  .sa-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sa-plan {
+    padding: 14px 0 0;
+    border-top: 1px solid var(--line);
+    border-left: none;
+  }
+  .sa-plan > .primary {
+    width: 100%;
+    height: 40px;
+  }
+  .sa-example {
+    margin-left: 0;
+    padding-inline: 0;
+  }
+}
+@container (max-width: 415px) {
+  .sa-compose {
+    padding: 12px;
+  }
+  .sa-source {
+    flex-basis: 100%;
+  }
+  .sa-compose .primary {
+    min-width: 78px;
+  }
+  .sa-confirm .primary {
+    flex: 1 1 auto;
+  }
+}
+@container (max-width: 300px) {
+  .sa-numbers {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+}

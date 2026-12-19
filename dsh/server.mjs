@@ -14,10 +14,11 @@ process.umask(0o077)
 mkdirSync(home, { recursive:true, mode:0o700 })
 const token = Buffer.from('Bearer ' + env.FORGEMIND_DSH_TOKEN)
 const demo = env.FORGEMIND_DSH_DEMO === '1'
-const office = demo ? createOfficeService() : null
+let office
 let catalog
 try {
   const config = env.FORGEMIND_DSH_CONFIG ? JSON.parse(readFileSync(env.FORGEMIND_DSH_CONFIG, 'utf8')) : {}
+  office = demo ? createOfficeService(join(home,'office.sqlite3'),config.tenant ?? 'demo') : null
   catalog = createCatalog(config, demo, office, join(home,'dsh.sqlite3'))
 } catch {
   console.error('无法打开 DSH 目录。请检查工作目录、配置文件、租户、授权和密钥环境变量。')
