@@ -1,8 +1,18 @@
-# ForgeMind Studio 0.9.0
+# ForgeMind Studio 0.10.0-dev
 
 [Website](https://yuhangwu97.github.io/forgemind/) · [中文文档](README.md) · [Examples](examples) · [Release history](https://github.com/yuhangwu97/forgemind/releases)
 
 Describe a task in a sentence. ForgeMind selects registered tools and builds an editable workflow with field mappings and approval steps. Import OpenAPI and Swagger, connect remote MCP tools, search documents and inspect proposed writes before approval. Rust serves the visual editor and stores workflows, runs and conversations in SQLite. The interface supports English and Simplified Chinese.
+
+## Diagnose a failure and compare versions
+
+1. Create a **Normalize customer data** draft from [Templates](http://127.0.0.1:18788/#templates). Send `{"name":"Cedar","account":{"seats":12,"tags":["trial","design"]},"channel":"web"}`. This input deliberately puts `name` at the top level.
+2. Open the failure in [Dashboard](http://127.0.0.1:18788/#dashboard) and select **Debug assistant**. Check the input format. If this is the expected shape, review the proposed change from `/account/name` to `/name`, select the option to fill in the original input, save the fix and send it manually.
+3. Open [Versions](http://127.0.0.1:18788/#versions) in the toolbar. Compare the mapping, copy any saved version to an independent draft or restore an earlier version as a new draft. Published apps stay on their existing releases. Upgrades retain the current draft and active publication. Deleting a workflow removes its version history.
+
+Local diagnostics work offline. **Ask AI** sends categories and generic troubleshooting guidance to the configured provider. Raw inputs, error messages and node names stay local. Model responses are advisory. Only the server can propose a specific change, and saving it requires confirmation.
+
+Dashboard groups runs by creation date in UTC+8 over 7 or 30 days. Success rate and mean runtime cover succeeded and failed runs. Token totals exclude missing usage. The approval backlog includes requests from all dates. Admins see the workspace, editors see their own runs.
 
 ## Add a stock check and an approval branch
 

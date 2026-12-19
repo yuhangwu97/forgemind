@@ -1,0 +1,110 @@
+.diagnostic-links {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+#dialog:has(#diagnosis) {
+  width: min(570px, 94vw);
+}
+#dialog:has(#diagnosis) .scroll {
+  max-height: min(68vh, calc(100dvh - 185px));
+}
+#diagnosis {
+  line-height: 1.65;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+#diagnosis h3 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0;
+  font-size: 15px;
+  color: var(--ink);
+}
+#diagnosis h3 .i,
+#diagnosis .diag-ai .i {
+  color: var(--blue);
+}
+#diagnosis .diag-meta,
+#diagnosis small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+#diagnosis p {
+  margin: 6px 0;
+}
+#diagnosis .diag-advice {
+  color: var(--ink);
+  font-weight: 500;
+}
+#diagnosis .diag-warning {
+  background: var(--sub);
+  border-left: 3px solid #d8992a;
+  padding: 9px 12px;
+}
+#diagnosis section {
+  margin-top: 16px;
+}
+.diag-fix {
+  padding: 8px 14px 14px;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+}
+.diag-fix label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  margin-top: 10px;
+  cursor: pointer;
+}
+.diag-fix input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--blue);
+  flex-shrink: 0;
+}
+.diag-diff {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+}
+#diagnosis code {
+  font-size: 13px;
+  background: var(--sub);
+  color: var(--text);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  padding: 3px 7px;
+}
+.diag-diff code {
+  min-width: 0;
+}
+#diagnosis .diag-diff code:last-child {
+  background: var(--mint);
+  color: var(--ok);
+}
+.diag-ai {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.diag-ai button {
+  margin-bottom: 6px;
+}
+.diag-output {
+  white-space: pre-wrap;
+}
+@media (max-width: 500px) {
+  #dialog:has(#diagnosis) .panelfoot button {
+    padding: 0 8px;
+  }
+  #dialog:has(#diagnosis) .panelfoot .i {
+    display: none;
+  }
+}

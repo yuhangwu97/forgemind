@@ -72,6 +72,10 @@ body[data-role="editor"]
   ) {
   display: none;
 }
+.runtime small {
+  font-size: 11px;
+  white-space: nowrap;
+}
 html[lang="en"] .nav {
   gap: 8px;
   padding-inline: 9px;

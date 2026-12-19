@@ -1,8 +1,16 @@
-# ForgeMind Studio 0.9.0
+# ForgeMind Studio 0.10.0-dev
 
 用一句话生成工作流，再通过对话增删节点、调整条件和重新连线。ForgeMind 根据已注册的接口映射参数，展示修改前后的差异，确认后才保存草稿。Rust 程序内嵌网页，以 SQLite 保存文档、工作流和运行记录。可以在个人电脑使用，也可用 Docker 部署一个带角色权限的团队工作区。
 
 [English](README.en.md) · [官网](https://yuhangwu97.github.io/forgemind/) · [Docker 与成员权限](docs/team.md) · [业务模板](#业务模板库) · [快速试用](#不装模型也能试的第一个工作流) · [接入业务 API](#试跑业务-api-和人工审批) · [源码构建](#从源码构建) · [验证](#验证)
+
+## 从一次失败定位到修复
+
+1. 从[模板](http://127.0.0.1:18788/#templates)创建「客户数据标准化」草稿，试运行时发送 `{"name":"云杉","account":{"seats":12,"tags":["试用","设计"]},"channel":"官网"}`。这个输入故意把 `name` 放在顶层。
+2. 从[运行看板](http://127.0.0.1:18788/#dashboard)打开这条失败记录，点「调试助手」。确认上游输入格式后，把 `fields` 节点的 `customer` 映射从 `/account/name` 调整为 `/name`。勾选回填原输入、确认保存，再手动发送。检查结果中的姓名和席位数。
+3. 在工作流顶部点[版本](http://127.0.0.1:18788/#versions)，对照修复前后的字段。可以复制独立草稿，或将旧配置恢复为新草稿。两项操作都保留已发布版本。
+
+本地诊断不需要模型。点「请 AI 分析」才会调用当前配置的模型，模型只提供文字建议。统计口径、数据范围和接口见[运行看板、调试与版本管理](docs/operations.md)。
 
 ## 从查订单到低库存审批
 
@@ -325,5 +333,5 @@ cargo clippy --locked --all-targets -- -D warnings
 ```sh
 RUSTFLAGS="--remap-path-prefix=$HOME=/local" CFLAGS="-ffile-prefix-map=$HOME=/local" cargo build --release --locked
 python3 -B scripts/package-macos.py
-(cd dist && shasum -a 256 -c forgemind-0.9.0-SHA256SUMS)
+(cd dist && shasum -a 256 -c forgemind-0.10.0-dev-SHA256SUMS)
 ```

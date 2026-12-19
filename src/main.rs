@@ -2,7 +2,9 @@ mod approvals;
 mod auth;
 mod automation;
 mod conversation;
+mod dashboard;
 mod designer;
+mod diagnostics;
 mod editing;
 mod embedding;
 mod graph;
@@ -16,6 +18,7 @@ mod rag;
 mod retrieval;
 mod runtime;
 mod tools;
+mod versions;
 mod workspace;
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -86,6 +89,8 @@ fn init() -> Result<App> {
  CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT,created INTEGER DEFAULT (unixepoch()),workflow INTEGER,version INTEGER,source TEXT,data TEXT NOT NULL);")?;
     auth::init(&db)?;
     history::init(&db)?;
+    dashboard::init(&db)?;
+    versions::init(&db)?;
     automation::init(&db)?;
     conversation::init(&db)?;
     tools::init(&db)?;
@@ -700,6 +705,9 @@ fn ui_assets() -> Router<App> {
         "designer.js",
         "editing.js",
         "history.js",
+        "dashboard.js",
+        "versions.js",
+        "diagnostics.js",
         "workspace.js"
     );
     assets!(
@@ -710,6 +718,9 @@ fn ui_assets() -> Router<App> {
         "designer.css",
         "editing.css",
         "history.css",
+        "dashboard.css",
+        "versions.css",
+        "diagnostics.css",
         "workspace.css"
     );
     routes
@@ -718,6 +729,9 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
     Router::new()
         .merge(auth::routes())
         .merge(editing::routes())
+        .merge(versions::routes())
+        .merge(diagnostics::routes())
+        .merge(dashboard::routes())
         .merge(automation::routes())
         .merge(conversation::router())
         .route(

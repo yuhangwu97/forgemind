@@ -88,6 +88,7 @@ Object.assign(window.fmEnglish, {
   "API 与 MCP": "API & MCP",
   模型服务: "Model provider",
   运行记录: "Run history",
+  运行看板: "Dashboard",
   人工审批: "Approvals",
   自动化: "Automations",
   团队成员: "Team",

@@ -195,11 +195,25 @@ fn permitted(role: &str, method: &Method, path: &str) -> bool {
                     | "/api/flows/{id}/conversations"
                     | "/api/flows/{id}/conversations/{cid}"
                     | "/api/approvals/waiting"
-            ) || (*method == Method::GET
+            ) || (*method == Method::POST
                 && matches!(
                     path,
-                    "/api/tools" | "/api/docs/{id}" | "/api/runs" | "/api/runs/{id}"
+                    "/api/flows/{id}/versions/{version}/restore"
+                        | "/api/flows/{id}/versions/{version}/copy"
+                        | "/api/runs/{id}/diagnose"
+                        | "/api/runs/{id}/diagnose/confirm"
                 ))
+                || (*method == Method::GET
+                    && matches!(
+                        path,
+                        "/api/tools"
+                            | "/api/docs/{id}"
+                            | "/api/runs"
+                            | "/api/runs/{id}"
+                            | "/api/dashboard"
+                            | "/api/flows/{id}/versions"
+                            | "/api/flows/{id}/versions/{version}"
+                    ))
         }
         "reviewer" => {
             matches!(

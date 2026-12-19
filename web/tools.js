@@ -366,8 +366,8 @@ async function decide(id, approve) {
   }
   dialog.close();
   updateReviewedRun(result);
-  if (tab === 7 || tab === 5) {
-    const reopen = tab === 5 && last?.id === id;
+  if (tab === 7 || inspectingRun()) {
+    const reopen = inspectingRun() && last?.id === id;
     await navigate(tab);
     if (reopen) {
       last = result;
