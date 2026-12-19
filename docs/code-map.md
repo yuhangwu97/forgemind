@@ -7,6 +7,7 @@
 | 操作 | 浏览器入口 | 接口与服务端处理 |
 | --- | --- | --- |
 | 打开工作台、切换工作流 | [app.js](../web/app.js) 的 `refresh`、[navigation.js](../web/navigation.js) 的 `navigate` | `GET /api/state` → [workspace.rs](../src/workspace.rs)，`GET /api/tools` → [tools.rs](../src/tools.rs) |
+| 业务工作台、安装应用 | [market.js](../web/market.js) 的 `launchpad`、`card` | `GET /api/market` 和 `POST /api/market/{id}` → [market.rs](../src/market.rs)，可选服务状态见 [dsh.rs](../src/dsh.rs) |
 | 快速开始、预览订单 | [start.js](../web/start.js)、[practice.js](../web/practice.js)、[designer.js](../web/designer.js) | `POST /api/designer/practice` → [practice.rs](../src/practice.rs)，`POST /api/designer/preview` → [designer.rs](../src/designer.rs) |
 | 模板、画布、YAML | [workflow.js](../web/workflow.js)、[graph.js](../web/graph.js)、`app.js` 的 `saveFlow` | `/api/templates`、`/api/flows`、`/api/flows/{id}` → [workflows.rs](../src/workflows.rs) 和 [drafts.rs](../src/drafts.rs) |
 | 对话修改、确认修复 | [editing.js](../web/editing.js)、[diagnostics.js](../web/diagnostics.js) | `/api/flows/{id}/edits/…` → [editing.rs](../src/editing.rs)，`/api/runs/{id}/diagnose` 及其确认接口 → [diagnostics.rs](../src/diagnostics.rs) |
@@ -22,5 +23,5 @@
 - **页面与资源**　[index.html](../web/index.html) 决定脚本加载顺序，[web.rs](../src/web.rs) 注册静态资源，`app.js` 最后启动工作台。页面编号还用于已有的 `data-do="nav:…"`，调整菜单排序时保留原编号。菜单、页面加载、渲染和直达链接集中在 `navigation.js`。
 - **身份与可见范围**　[main.rs](../src/main.rs) 组装路由和中间件，[auth.rs](../src/auth.rs) 按身份、请求方法和路由模板授权。工作台的管理员与编辑、独立门户的审批员与运行成员使用不同入口。记录、看板和调试在进入数据库线程前确定可见范围。详见[团队权限](team.md)。
 - **草稿与发布**　传入 JSON 或 YAML 时先保留文档范围、检索方式是否显式指定，再做校验。确认对话修改和诊断修复时，由服务端重算变更。写事务内复核版本、文档和工具绑定，版本快照随写入一起提交。恢复会生成新版本，复制会生成独立工作流，发布快照只有显式发布时才会改变。
-- **执行与回执**　预览、保存、运行、审批是独立操作。练习工具沿用保留地址并在本地执行，真实工具和已配置通知需单独核对。会话请求中断时先读取已保存的运行状态，避免重复提交。详见[审批与恢复](../README.md#审批与恢复)。
+- **执行与回执**　预览、保存、运行、审批是独立操作。练习工具沿用保留地址并在本地执行，真实工具和已配置通知需单独核对。会话请求中断时先读取已保存的运行状态，避免重复提交。详见[审批与恢复](studio.md#审批与恢复)。
 - **状态与查询**　旧记录的状态缺失或为空时，`history.rs` 的 `STATUS_SQL` 依据错误字段推断状态。看板、列表、详情和诊断共同使用该规则。历史筛选先限定可见数据，再按编号分页。审批队列有独立排序和数量规则。详见[看板与运行记录](operations.md)。

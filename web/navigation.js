@@ -9,11 +9,13 @@ const studioPages = [
     load: dshStudio.load, render: dshStudio.render, bind: dshStudio.bind,
   },
   {
-    id: 7, title: ui("审批与收货", "Reviews & receiving"), icon: "circle-check", hash: "#approvals",
+    id: 7, get title() {
+      return dshStudio.hasStock() ? ui("审批与收货", "Reviews & receiving") : ui("审批中心", "Approvals");
+    }, icon: "circle-check", hash: "#approvals",
     load: businessInbox.load, render: businessInbox.render, bind: businessInbox.bind,
   },
   {
-    id: 13, title: ui("应用市场", "App market"), icon: "blocks", hash: "#market",
+    id: 13, title: ui("业务工作台", "Workspace"), icon: "layout-dashboard", hash: "#market",
     load: appMarket.load, render: appMarket.render, bind: appMarket.bind,
   },
   { id: 0, hash: "#agent", title: "智能体", icon: "bot", group: "构建", render: agentSettings },
@@ -75,13 +77,13 @@ const workPage = () => [7, 12, 13].includes(tab);
 function nav() {
   const business = workPage();
   const area = tab === 12 ? dshStudio.section() : "";
-  const more = tab === 13 || extraPages.some(([key]) => key === area);
+  const more = tab === 12 && area !== "detail";
   function link(id) {
     if (!canVisit(id)) return "";
     const { title, icon } = pageById.get(id);
     const count = id === 7 && businessInbox.count(state.waiting);
     const suffix = count ? `<span class="nav-count">${count}</span>` : "";
-    const active = area === "detail" ? id === 7 : id === tab && (id !== 12 || !more);
+    const active = area === "detail" ? id === 7 : id === tab && (id !== 12 || area === "assistant");
     return btn(title + suffix, icon, "nav:" + id, active ? "nav active" : "nav");
   }
   const section = (title) => `<div class="label">${title}</div>`;
@@ -89,17 +91,17 @@ function nav() {
     btn(title, icon, "dsh-open:" + key, area === key ? "nav active" : "nav")).join("");
   const menu = business
     ? `<div class="focus-nav" translate="no">
-         ${link(12)}${link(7)}
-         <details id="more-pages" ${more || moreOpen ? "open" : ""}>
+         ${link(13)}${link(7)}
+         ${extensions || dshStudio.hasStock() ? `<details id="more-pages" ${more || moreOpen ? "open" : ""}>
            <summary>${I("blocks")}${ui("更多功能", "More tools")}${I("chevron-right")}</summary>
-           ${link(13)}${extensions}
-         </details>
+           ${dshStudio.hasStock() ? link(12) : ""}${extensions}
+         </details>` : ""}
        </div>`
-    : `${btn(ui("业务工作台", "Business workspace"), "undo", "nav:12", "nav work-back")}
+    : `${btn(ui("业务工作台", "Workspace"), "undo", "nav:13", "nav work-back")}
        <button class="space flex border" data-do="switch">${I("layers", "blue")}<span class="trunc">${esc(f.name)}</span>${I("chevrons-up-down")}</button>
        ${[1,0,2,6].map(link).join("")}
        ${section(ui("发布与运行", "Operations"))}${[3,8,10,5,7].map(link).join("")}
-       ${section(ui("工作区", "Workspace"))}${[4,9,11,13].map(link).join("")}`;
+       ${section(ui("工作区", "Workspace"))}${[4,9,11].map(link).join("")}`;
   document.body.dataset.role = state.me.role;
   document.body.dataset.space = business ? "business" : "studio";
   const dark = document.body.classList.contains("dark");
@@ -144,7 +146,7 @@ function head() {
   if (tab === 12) {
     const area = dshStudio.section();
     title = area === "detail" ? ui("单据详情","Order details") :
-      extraPages.find(([key]) => key === area)?.[2] || (dshStudio.hasStock() ? title : ui("业务工作台", "Business workspace"));
+      extraPages.find(([key]) => key === area)?.[2] || (dshStudio.hasStock() ? title : ui("企业接入", "Integrations"));
   }
   document.title = fmText(title) + " · ForgeMind";
   $("top").innerHTML =
@@ -177,7 +179,7 @@ async function navigate(i, historyScope) {
   }
   if (tab === 11 && i !== 11) quickStart.dismiss();
   tab = i;
-  if (tab === 7 || (tab === 12 && dshStudio.section() === "assistant")) moreOpen = false;
+  if (tab !== 12) moreOpen = false;
   dirty = false;
   pages();
   showSide(innerWidth > 880 ? (i < 2 ? "chat" : i === 2 ? "search" : "") : "");
@@ -213,9 +215,7 @@ async function openInitialPage() {
     history.replaceState(null, "", location.pathname + location.search);
     return navigate(linked.id, linked.id === 12 ? "assistant" : undefined);
   }
-  if (!location.hash) {
-    const info = await api("/dsh/state").catch(() => null);
-    if (info?.connected && info.stockSource) return navigate(12, { catalog: info });
-  }
-  return navigate(quickStart.firstVisit() ? 11 : 1);
+  // Direct editor actions (#designer, #templates, …) need the canvas beneath
+  // their dialog. The root workspace should work with or without an ERP.
+  return navigate(location.hash ? 1 : 13);
 }

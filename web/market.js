@@ -24,15 +24,20 @@ const appMarket = (() => {
   const description = (item) => ui(item.description, descriptions[item.id] || item.description);
   const fieldName = (label) => ui(label, labels[label] || label);
   const name = (item) => ui(item.name, names[item.id] || item.name);
-  let stockSource;
+  let stockSource, connected;
   const ready = (item) => item.id === "stock" ? !!stockSource : !!item.workflowId;
   let items = [], query = "", category = "", installed = false, form;
 
   async function load() {
     const [catalog, service] = await Promise.all([api("/market"), api("/dsh/state").catch(() => null)]);
     dshStudio.rememberCatalog(service);
-    items = catalog.items;
-    stockSource = service?.connected && service.stockSource;
+    if (service?.connected) businessInbox.setBusiness(service.business);
+    // An inventory source adds one optional app. Keep the other workflows
+    // discoverable even in a new workspace without any integrations.
+    const order = ["expense", "leave", "discount", "ticket", "purchase", "stock"];
+    items = catalog.items.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+    connected = service?.connected;
+    stockSource = connected && service.stockSource;
     if (!items.some((item) => item.category === category)) category = "";
     form = null;
   }
@@ -43,8 +48,9 @@ const appMarket = (() => {
     let status = "", controls = "";
     if (stock) {
       status = tag(stockSource ? esc(stockSource) : ui("未接入库存", "No inventory source"));
-      controls = stockSource ? btn(ui("打开库存补货", "Replenishment"), "arrow-up-right", "nav:12", "primary")
-        : btn(ui("查看业务工作台", "Business workspace"), "arrow-up-right", "nav:12", "border");
+      controls = stockSource ? btn(ui("打开库存补货", "Replenishment"), "arrow-up-right", "nav:12", "border")
+        : state.me.role === "admin" ? btn(ui("查看接入方式", "Setup guide"), "plug", connected ? "dsh-open:connections" : "nav:12", "border")
+          : `<small>${ui("请联系管理员接入", "Ask an admin to connect")}</small>`;
     } else if (workflowId) {
       status = tag(modified ? ui("已自定义", "Customized") : ui("已安装", "Installed"), !modified);
       controls = opening + (modified ? "" : btn(ui("发起申请", "Start request"), "plus", "market:open:" + id, "primary"));
@@ -76,16 +82,37 @@ const appMarket = (() => {
         ${btn(ui("清空筛选", "Clear filters"), "rotate-ccw", "market:reset", "blue")}</div>`;
   }
 
+  function launchpad() {
+    const first = quickStart.firstVisit();
+    const order = state.me.role === "admin" || orderPractice.select(tools);
+    const shortcut = (action, icon, title, detail) =>
+      `<button class="market-shortcut" data-do="${action}">${I(icon, "blue")}<b>${title}</b>
+        <span class="trunc">${detail}</span>${I("chevron-right")}</button>`;
+    return `<header class="market-launch">
+      <div>
+        <h2>${ui("创建工作流", "Create a workflow")}</h2>
+        <p>${ui("描述你想完成的任务，预览处理步骤和审批条件，再保存为草稿。",
+          "Describe a task, review the steps and approval rules, then save a draft.")}</p>
+        <div class="flex">
+          ${btn(ui("描述需求", "Describe a task"), "spark", "designer", "primary")}
+          ${btn(ui("从模板开始", "Use a template"), "layers", "templates", "border")}
+        </div>
+      </div>
+      <div class="market-shortcuts">
+        ${first ? "" : shortcut("nav:1", "workflow", ui("继续编辑", "Resume"), esc(entry.flow.name))}
+        ${shortcut("nav:11", "play", order ? ui("试跑订单", "Try an order") : ui("查看示例", "View example"),
+          ui("本地示例，无需模型", "No model required"))}
+        ${shortcut("nav:7", "circle-check", ui("查看待办", "Open inbox"), ui("审批与申请进度", "Review requests"))}
+      </div>
+    </header>`;
+  }
+
   function render() {
     const categories = [...new Set(items.map((i) => i.category))];
     return `<div class="page" id="app-market" translate="no">
-      <header class="spread">
-        <div><h2>${ui("业务应用", "Business apps")}</h2>
-          <p class="desc">${ui("安装后生成可编辑的工作流草稿。申请进入统一待办，审批通过后保留内部记录。",
-            "Install an editable draft. Track internal requests and decisions in the inbox.")}</p></div>
-        ${canVisit(7) ? btn(ui("查看待办", "Inbox"), "circle-check", "nav:7", "border") : ""}
-      </header>
+      ${launchpad()}
       <div class="market-filter">
+        <h2>${ui("业务应用", "Business apps")}</h2>
         <div class="market-switch">${[false, true].map((enabled) =>
           `<button aria-pressed="${installed === enabled}" data-do="market:${enabled ? "available" : "all"}">
             ${enabled ? ui("可使用", "Available") : ui("全部", "All")}

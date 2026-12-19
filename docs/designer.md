@@ -1,6 +1,6 @@
 # AI 生成工作流
 
-[返回中文首页](../README.md) · [English quick start](../README.en.md#design-a-workflow-from-a-sentence) · [打开本机生成器](http://127.0.0.1:18788/#designer)
+[返回中文首页](../README.md) · [English quick start](studio.en.md#design-a-workflow-from-a-sentence) · [打开本机生成器](http://127.0.0.1:18788/#designer)
 
 ## 从需求到草稿
 

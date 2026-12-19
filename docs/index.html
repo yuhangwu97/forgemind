@@ -1,321 +1,134 @@
 <!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta
-      name="description"
-      content="Ask AI to add steps, remove nodes or reconnect branches. ForgeMind Studio maps fields between your tools and previews changes before you confirm."
-    />
-    <meta name="theme-color" content="#fafbf9" />
-    <title>ForgeMind Studio — Build and edit workflows in conversation</title>
-    <link rel="stylesheet" href="./site.css" />
-    <script defer src="./site.js"></script>
-  </head>
-  <body>
-    <header>
-      <a class="brand" href="#home" aria-label="ForgeMind home">
-        <svg aria-hidden="true" viewBox="0 0 34 34">
-          <path fill="#2042d3" d="M3 10 16 3v22L3 32z" />
-          <path fill="#4564fa" d="M3 10 16 3h16l-8 8H3z" />
-          <path fill="#7797ff" d="M3 19 16 12h12l-8 8H3z" />
-          <path fill="#3659ee" d="m3 10 13 1-13 8z" />
-        </svg>
-        ForgeMind
-      </a>
-      <nav aria-label="Main">
-        <a class="overview" href="#features">Features</a>
-        <a href="#install">Install</a>
-        <a href="https://github.com/yuhangwu97/forgemind/blob/main/README.en.md"
-          >Docs</a
-        >
-        <a href="https://github.com/yuhangwu97/forgemind"
-          >GitHub <span aria-hidden="true">↗</span></a
-        >
-      </nav>
-    </header>
-    <main id="home">
-      <section class="hero">
-        <div class="intro">
-          <a
-            class="version mono"
-            href="https://github.com/yuhangwu97/forgemind/releases/tag/v0.9.0"
-            ><i></i> V0.9.0 &nbsp; / &nbsp; RELEASE NOTES ↗</a
-          >
-          <h1>
-            Edit workflows<br />
-            <em>in your own words.</em>
-          </h1>
-          <p>
-            Ask AI to add a step, remove one or reroute a branch. ForgeMind maps
-            fields between your tools and shows you what will change before you
-            save.
-          </p>
-          <div class="actions">
-            <a class="cta" href="#install"
-              >Get started <span aria-hidden="true">→</span></a
-            >
-            <a href="http://127.0.0.1:18788/#edit"
-              >Edit in local Studio <span aria-hidden="true">↗</span></a
-            >
-          </div>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ForgeMind · 用 AI 搭建可审批、可追溯的业务流程</title>
+  <meta name="description" content="用自然语言搭建业务流程，连接知识库和业务 API，关键写入交给人审批。在线体验销售线索、报销、售后和知识检索，或在自己的服务器上部署 ForgeMind。">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="canonical" href="https://yuhangwu97.github.io/forgemind/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="ForgeMind · 用 AI 搭流程，关键一步你来定">
+  <meta property="og:description" content="从一句需求到可运行的流程。连接知识库和业务工具，预览、审批、执行，留下每一步的记录。">
+  <meta property="og:url" content="https://yuhangwu97.github.io/forgemind/">
+  <meta property="og:image" content="https://yuhangwu97.github.io/forgemind/studio-home.png">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 34'%3E%3Cpath fill='%233859ff' d='M3 10 16 3h16l-8 8H3zM3 13h24l-7 7H3zM3 22h13v3L3 32z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="site.css">
+  <script defer src="site.js"></script>
+</head>
+<body>
+  <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="logo" viewBox="0 0 34 34"><path fill="#2042d3" d="M3 10 16 3v22L3 32z"/><path fill="#4564fa" d="M3 10 16 3h16l-8 8H3z"/><path fill="#7797ff" d="M3 19 16 12h12l-8 8H3z"/><path fill="#3659ee" d="m3 10 13 1-13 8z"/></symbol>
+    <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.7 22.6c.6.1.8-.3.8-.6v-2.2c-3.2.7-3.9-1.4-3.9-1.4-.5-1.4-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.2.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17.1 5 18 5.3 18 5.3c.7 1.6.3 2.8.2 3.1a4.5 4.5 0 0 1 1.2 3.1c0 4.5-2.8 5.5-5.4 5.8.5.4.8 1.1.8 2.1v3.3c0 .3.2.7.8.6A11.6 11.6 0 0 0 12 .7Z"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="shell" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="m6 4 13 8-13 8z"/></symbol>
+    <symbol id="sale" viewBox="0 0 24 24"><path d="M3 20h18M6 16v-4m6 4V9m6 7V6M4 8l5-5 4 2 6-4"/></symbol>
+    <symbol id="expense" viewBox="0 0 24 24"><path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM9 7l3 4 3-4m-6 5h6m-3-1v5"/></symbol>
+    <symbol id="ticket" viewBox="0 0 24 24"><path d="M3 14v-3a9 9 0 0 1 18 0v4a6 6 0 0 1-6 6h-3M7 10H4a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h3zm10 0h3a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-3z"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></symbol>
+    <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 13 4 4 10-10"/></symbol>
+    <symbol id="redo" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 1.5 7M3 4v6h6"/></symbol>
+    <symbol id="spark" viewBox="0 0 24 24"><path d="M10 3Q10 12 2 13q8 1 8 9 1-8 9-9-8-1-9-10Zm9-2v6m-3-3h6"/></symbol>
+  </svg>
+
+  <header class="wrap top" id="home">
+    <a class="brand" href="#home"><svg aria-hidden="true"><use href="#logo"/></svg>ForgeMind</a>
+    <nav>
+      <a href="#demo" data-en="Try a workflow">场景演示</a>
+      <a href="#studio" data-en="Studio">工作流设计</a>
+      <a href="#install" data-en="Install">部署</a>
+      <a href="https://github.com/yuhangwu97/forgemind/blob/main/docs/studio.md" data-doc data-en="Docs">使用手册</a>
+    </nav>
+    <div class="tools">
+      <a id="language" href="?lang=en" lang="en" hreflang="en">EN</a>
+      <a class="button dark" href="https://github.com/yuhangwu97/forgemind"><svg aria-hidden="true"><use href="#github"/></svg>GitHub</a>
+    </div>
+  </header>
+  <main>
+    <section class="wrap hero">
+      <div class="intro">
+        <div class="eyebrow"><span class="pulse"></span><span data-en="Self-hosted AI workflow studio">可自托管的 AI 工作流平台</span></div>
+        <h1><span data-en="Build with AI.">用 AI 搭流程，</span><br><em data-en="Stay in control.">关键一步你来定。</em></h1>
+        <p data-en="Describe a task. ForgeMind drafts an editable workflow that connects your documents and business tools. Review the request before it changes a record.">说出你要办的事，ForgeMind 帮你生成可编辑的流程，连接知识库和业务系统。写入前先看清要改什么，再决定是否放行。</p>
+        <div class="actions">
+          <a class="button primary" href="#demo"><svg aria-hidden="true"><use href="#play"/></svg><span data-en="Try the demo">在线试跑</span></a>
+          <a class="button plain" href="#install"><svg aria-hidden="true"><use href="#shell"/></svg><span data-en="Run locally">本地部署</span></a>
         </div>
-        <div class="demo" role="region" aria-label="Offline workflow examples">
-          <div class="demo-header">
-            <a class="mono" href="#preview"
-              >01 &nbsp; / &nbsp; OFFLINE DEMO ↓</a
-            >
-            <span>Local simulation. No AI calls or messages.</span>
+      </div>
+      <div class="art" aria-hidden="true"><img src="forgemind.svg" width="1280" height="440" alt=""></div>
+    </section>
+
+    <section class="playground" id="demo">
+      <div class="wrap">
+        <div class="row">
+          <h2 data-en="Choose a workflow to try">选个场景，试跑一次</h2>
+          <p class="note" data-en="Sample data · Runs in this browser only">示例数据 · 仅在浏览器内模拟</p>
+        </div>
+        <noscript><p>启用 JavaScript 后可在本页体验流程。也可直接查看<a href="https://github.com/yuhangwu97/forgemind/blob/main/docs/studio.md">工作流手册</a>。</p></noscript>
+        <div class="sandbox" hidden>
+          <div class="cases" role="group" aria-label="场景 / Scenarios">
+            <button data-case="sales" aria-pressed="true"><svg aria-hidden="true"><use href="#sale"/></svg><span data-en="Sales leads">销售线索</span></button>
+            <button data-case="expense" aria-pressed="false"><svg aria-hidden="true"><use href="#expense"/></svg><span data-en="Expenses">费用报销</span></button>
+            <button data-case="support" aria-pressed="false"><svg aria-hidden="true"><use href="#ticket"/></svg><span data-en="Support">售后工单</span></button>
+            <button data-case="knowledge" aria-pressed="false"><svg aria-hidden="true"><use href="#book"/></svg><span data-en="Knowledge">知识检索</span></button>
           </div>
-          <noscript
-            >Enable JavaScript to explore these offline examples.</noscript
-          >
-          <div id="preview" hidden>
-            <div
-              class="examples"
-              role="group"
-              aria-label="Choose a sample request"
-            >
-              <button
-                type="button"
-                data-example="flow"
-                aria-pressed="true"
-                aria-controls="flow-demo"
-              >
-                Flow<span> editor</span>
-              </button>
-              <button
-                type="button"
-                data-example="edit"
-                aria-pressed="false"
-                aria-controls="edit-demo"
-              >
-                Fields
-              </button>
-              <button
-                type="button"
-                data-example="order"
-                aria-pressed="false"
-                aria-controls="workflow"
-              >
-                Orders
-              </button>
-              <button
-                type="button"
-                data-example="sales"
-                aria-pressed="false"
-                aria-controls="workflow"
-              >
-                Sales
-              </button>
-              <button
-                type="button"
-                data-example="stock"
-                aria-pressed="false"
-                aria-controls="workflow"
-              >
-                Stock
-              </button>
-            </div>
-            <div id="flow-demo" role="group" aria-labelledby="flow-title">
-              <div class="edit-title">
-                <h2 id="flow-title">Order review</h2>
-                <samp id="flow-version"></samp>
-                <button
-                  id="compare-flow"
-                  type="button"
-                  aria-controls="flow-graph"
-                  hidden
-                >
-                  Show saved
-                </button>
-              </div>
-              <div id="flow-graph" role="img"></div>
-              <p id="flow-result" aria-live="polite"></p>
-              <div
-                id="flow-requests"
-                class="edit-prompts"
-                role="group"
-                aria-label="Choose a request to preview"
-              ></div>
-              <div class="edit-controls">
-                <button type="button" id="save-flow" disabled>
-                  Confirm &amp; save
-                </button>
-                <button type="button" id="undo-flow" disabled>Undo</button>
-                <button type="button" id="reset-flow">Reset</button>
-              </div>
-              <p id="flow-status" role="status" aria-live="polite"></p>
-            </div>
-            <div
-              id="edit-demo"
-              role="group"
-              aria-labelledby="edit-title"
-              hidden
-            >
-              <div class="edit-title">
-                <h2 id="edit-title">Low-stock tickets</h2>
-                <samp id="edit-version">Draft v1</samp>
-              </div>
-              <p class="edit-flow">
-                Check stock <span aria-hidden="true">→</span> Get approval
-                <span aria-hidden="true">→</span> Create ticket
-              </p>
-              <p id="edit-help">Choose a request to preview its effect.</p>
-              <div
-                class="edit-prompts"
-                role="group"
-                aria-labelledby="edit-help"
-              >
-                <button
-                  type="button"
-                  data-edit="threshold"
-                  aria-controls="edit-diff"
-                >
-                  Change the stock threshold to 10.
-                </button>
-                <button
-                  type="button"
-                  data-edit="notify"
-                  aria-controls="edit-diff"
-                >
-                  Notify Feishu after approval.
-                </button>
-              </div>
-              <table id="edit-diff" aria-label="Changes to the draft">
-                <thead>
-                  <tr>
-                    <th scope="col">Setting</th>
-                    <th scope="col">Saved</th>
-                    <th scope="col">Proposed</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr id="diff-threshold">
-                    <th scope="row">Stock rule</th>
-                    <td></td>
-                    <td></td>
-                  </tr>
-                  <tr id="diff-notify">
-                    <th scope="row">After approval</th>
-                    <td></td>
-                    <td></td>
-                  </tr>
-                </tbody>
-              </table>
-              <div class="edit-controls">
-                <button type="button" id="save-edit" disabled>
-                  Confirm changes
-                </button>
-                <button type="button" id="undo-edit" disabled>Undo</button>
-                <button type="button" id="restart-edit" hidden>Reset</button>
-              </div>
-              <p id="edit-status" role="status" aria-live="polite"></p>
-            </div>
-            <div id="workflow" role="group" aria-labelledby="request" hidden>
-              <h2 id="request" aria-live="polite"></h2>
-              <ol
-                class="trace"
-                id="trace"
-                aria-label="Selected tools and field mappings"
-              ></ol>
-              <div class="decision">
-                <button type="button" id="approve">Approve</button>
-                <button type="button" id="decline">Decline</button>
-              </div>
-              <button type="button" id="reset" hidden>Run again ↻</button>
-              <div id="outcome" role="status" aria-live="polite"></div>
+          <div class="canvas">
+            <p class="ask"><svg aria-hidden="true"><use href="#spark"/></svg><span id="prompt"></span></p>
+            <ol id="nodes"></ol>
+          </div>
+          <div class="decision">
+            <div role="status" aria-live="polite" aria-atomic="true"><strong id="state"></strong><p id="explain"></p></div>
+            <div class="choices">
+              <button class="button plain" id="reject" data-en="Reject">拒绝</button>
+              <button class="button primary" id="approve"><svg aria-hidden="true"><use href="#check"/></svg><span data-en="Approve">批准执行</span></button>
+              <button class="button plain" id="reset" hidden><svg aria-hidden="true"><use href="#redo"/></svg><span data-en="Try again">重新试跑</span></button>
+              <a id="sample" class="link" href="https://github.com/yuhangwu97/forgemind/tree/main/examples" hidden><span data-en="View example">查看示例</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
             </div>
           </div>
         </div>
-      </section>
-      <section id="features">
-        <div class="caption mono">02 &nbsp; / &nbsp; HOW IT WORKS</div>
-        <div class="details">
-          <h2>See what happens<br />before you run it.</h2>
-          <dl>
-            <dt>Register your tools</dt>
-            <dd>
-              Open <a href="http://127.0.0.1:18788/#designer">AI design</a> and
-              choose <strong>Try order flow</strong> for simulated orders, stock
-              and tickets. For your own tools, import OpenAPI or Swagger, or
-              connect an MCP server.
-            </dd>
-            <dt>Refine the draft in conversation</dt>
-            <dd>
-              Save a draft, then
-              <a href="http://127.0.0.1:18788/#edit">ask for an edit</a>. Add an
-              inventory lookup after the order lookup. ForgeMind can pass the
-              SKU from one tool to the next. Ask for approval only when stock is
-              below 10.
-            </dd>
-            <dt>Control what changes</dt>
-            <dd>
-              Compare the old and new paths, check variable mappings and undo
-              any turn. Confirm once to save a new draft. The published version
-              stays live. Writes still require human approval when the workflow
-              runs.
-            </dd>
-          </dl>
-        </div>
-      </section>
-      <section id="install">
-        <div class="caption mono">03 &nbsp; / &nbsp; QUICK START</div>
-        <div class="details">
-          <div>
-            <h2>Run it locally.</h2>
-            <p>
-              ForgeMind runs on Rust and SQLite with a built-in web editor.
-              Start with a
-              <a href="http://127.0.0.1:18788/#templates">template</a>
-              without a model or API key, or connect a model to draft your own
-              workflow.
-            </p>
+      </div>
+    </section>
+
+    <section class="wrap showcase" id="studio">
+      <div>
+        <div class="eyebrow">Workflow Studio</div>
+        <h2 data-en="Edit a workflow in your own words">改流程，也可以直接说</h2>
+        <p data-en="“Add a review step for large orders.” Check how the branch changes, which fields it uses and where it writes before saving the draft.">“把审批门槛从 5 改成 10。” 先对比修改前后的分支和字段映射，再用样例数据试算。确认后保存为新版本。</p>
+        <a class="link" href="./workflows.html#edit-demo"><span data-en="Explore the editor">体验流程编辑（英文）</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+      <a class="screen" href="topology.png"><img src="topology.png" alt="对话修改工作流与差异预览" width="1440" height="992" loading="lazy"></a>
+    </section>
+    <div class="wrap capabilities">
+      <article><svg aria-hidden="true"><use href="#book"/></svg><h3 data-en="Ground answers in your docs">知识有出处</h3><p data-en="Search your documents, inspect the original passages and choose which files each workflow may use.">导入团队资料，为不同流程指定文档范围。回答有疑问时，点开引用查看原文。</p></article>
+      <article><svg aria-hidden="true"><use href="#shell"/></svg><h3 data-en="Connect your systems">工具接得上</h3><p data-en="Connect HTTP, OpenAPI and MCP tools. Pass typed fields from a lookup into the next step.">接入 HTTP、OpenAPI 或 MCP 工具。把上一步查到的客户编号，直接交给下一步使用。</p></article>
+      <article><svg aria-hidden="true"><use href="#check"/></svg><h3 data-en="Publish and trace each run">执行有记录</h3><p data-en="Publish a version as a web app, API or MCP tool. Inspect a failed step or look up an approval.">发布成独立网页、API 或 MCP 工具。运行失败时定位到具体步骤，审批后可查原单。</p></article>
+    </div>
+    <section class="wrap install" id="install">
+      <div>
+        <h2 data-en="Run on your machine">在自己的环境里运行</h2>
+        <p id="setup" data-en="Install stable Rust and a C compiler. You can try the sample order without an AI key.">准备好 Rust stable、Cargo 和 C 编译器。内置订单示例无需模型密钥。</p>
+        <a id="guide" class="link" href="https://github.com/yuhangwu97/forgemind/blob/main/docs/studio.md"><span data-en="Setup guide">查看启动说明</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+      <div class="terminal">
+        <div class="row">
+          <div class="modes" role="group" aria-label="启动方式 / Setup">
+            <button data-mode="local" aria-pressed="true" data-en="Local">个人版</button>
+            <button data-mode="docker" aria-pressed="false" data-en="Docker team">团队版</button>
           </div>
-          <div>
-            <div class="install-options">
-              <button type="button" data-mode="docker" aria-pressed="true">
-                Docker Compose
-              </button>
-              <button type="button" data-mode="cargo" aria-pressed="false">
-                Cargo
-              </button>
-              <button type="button" id="copy">Copy</button>
-            </div>
-            <pre><code id="commands">git clone https://github.com/yuhangwu97/forgemind.git
+          <button id="copy" hidden><svg aria-hidden="true"><use href="#copy-icon"/></svg><span data-en="Copy" aria-live="polite">复制命令</span></button>
+        </div>
+        <pre><code id="commands">git clone https://github.com/yuhangwu97/forgemind.git
 cd forgemind
-docker compose up -d --build</code></pre>
-            <p id="help">
-              For team sign-in, retrieve your private administrator token in a
-              trusted terminal with
-              <code>docker compose exec studio cat /data/admin.token</code>.
-            </p>
-            <p>
-              Open <a href="http://127.0.0.1:18788/">Studio</a> and select
-              English in the sidebar. Configure a model, register your tools or
-              <a
-                href="https://github.com/yuhangwu97/forgemind/tree/main/examples"
-                >import the sample APIs</a
-              >, then
-              <a href="http://127.0.0.1:18788/#designer">describe your task</a>.
-            </p>
-          </div>
-        </div>
-      </section>
-    </main>
-    <footer>
-      <span
-        >ForgeMind Studio &nbsp; / &nbsp; Public source, no project
-        license.</span
-      >
-      <a
-        href="https://github.com/yuhangwu97/forgemind/blob/main/README.md"
-        lang="zh-CN"
-        >中文文档</a
-      >
-      <a href="https://github.com/yuhangwu97/forgemind/issues"
-        >Report an issue ↗</a
-      >
-    </footer>
-  </body>
+cargo run --locked -- start</code></pre>
+        <p><span data-en="After startup, visit">启动后访问</span> <a href="http://127.0.0.1:18788/">127.0.0.1:18788 ↗</a></p>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap row">
+    <span>ForgeMind Studio</span>
+    <div><a href="https://github.com/yuhangwu97/forgemind/tree/main/examples" data-en="Examples">示例库</a><a href="https://github.com/yuhangwu97/forgemind/blob/main/docs/studio.md" data-doc data-en="Docs">使用手册</a><a href="https://github.com/yuhangwu97/forgemind/issues" data-en="Feedback">反馈问题</a></div>
+  </footer>
+</body>
 </html>
