@@ -102,7 +102,7 @@ fn summary_query(conditions: &str) -> String {
             'decisions',json(coalesce(json_extract(data,'$.approval.decisions'),'[]'))
           ) END,
           json_type(data,'$.approval.write_receipt') IS 'object',
-          CASE WHEN {STATUS_SQL}='failed' THEN {CURRENT} ELSE 1 END,
+          CASE WHEN {STATUS_SQL} IN ('failed','waiting') THEN {CURRENT} ELSE 1 END,
           EXISTS(SELECT 1 FROM request_links l WHERE l.previous=runs.id OR l.child=runs.id),
           {delivery}, json_extract(data,'$.flow.form.fields')
          FROM runs WHERE {conditions}"

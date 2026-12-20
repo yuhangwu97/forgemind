@@ -1,0 +1,29 @@
+openapi: 3.0.3
+info:
+  title: 公开项目交付核对
+  version: 1.0.0
+servers:
+  - url: https://api.github.com
+paths:
+  /repos/yuhangwu97/{repo}:
+    get:
+      summary: 核对公开项目
+      description: 查询已选公开仓库的名称、默认分支和主页，供回访登记前核对。
+      parameters:
+        - name: repo
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [forgemind, dsh-app-sdk]
+      responses:
+        '200':
+          description: 公开仓库的项目资料
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+                  default_branch: {type: string}
+                  html_url: {type: string}

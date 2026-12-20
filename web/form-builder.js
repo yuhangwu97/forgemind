@@ -297,6 +297,10 @@ const formBuilder = (() => {
       if (flow.workspace) {
         const keep = new Set((value?.fields || base).map(f=>f.name));
         flow.workspace = {...flow.workspace};
+        for(const page of flow.workspace.pages||[]){
+          page.columns=page.columns.filter(name=>keep.has(name));
+          if (!keep.has(page.group_by)||value?.fields.some(f=>f.name===page.group_by && (rows(f)||f.control==="textarea")))page.group_by="";
+        }
         for (const key of ["columns","details","shared"]) {
           const names = flow.workspace[key];
           if (Array.isArray(names)) flow.workspace[key]=names.filter(name=>keep.has(name) &&

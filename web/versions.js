@@ -101,13 +101,16 @@ const workflowVersions = (() => {
       ].filter(Boolean).join(" · "))].filter(Boolean).join("\n");
     }
     if (key === "workspace") return [
+      ...(value.pages||[]).map((p,i)=> pageBuilder.summary([p]).replace("1.",(i+1)+".")+" · "+[p.description,p.columns?.join(" / "),p.group_by&&ui("分组 ","Group ")+p.group_by].filter(Boolean).join(" · ")),
       ui("列表","Columns")+" · "+(value.columns?.join(" / ")||ui("默认前四项","First four")),
       ui("详情","Details")+" · "+(value.details?.join(" / ")||ui("全部","All")),
       ui("同部门共享","Department")+" · "+(value.shared?.join(" / ")||ui("关闭","Off")),
       value.oldest_first ? ui("最早优先","Oldest first") : ui("最新优先","Newest first")
     ].join("\n");
     if (key === "delivery" && Array.isArray(value))
-      return value.map((s, i) => (i+1) + ". " + describe("tool_id",s.tool_id) + (s.parallel ? ui(" · 并行"," · Parallel") : "") + (s.confirm ? ui(" · 待办结"," · Wait") : "") + (s.timeout_minutes?" · "+s.timeout_minutes+" min":"") + " · " + s.instruction).join("\n");
+      return value.map((s, i) => (i+1) + ". " + describe("tool_id",s.tool_id) + (s.parallel ? ui(" · 并行"," · Parallel") : "") + (s.confirm ? ui(" · 待办结"," · Wait") : "") + (s.when?" · "+s.when.field+" "+({eq:"=",ne:"≠",present:ui("已填","present"),absent:ui("未填","absent"),contains:ui("包含","contains"),gte:"≥",lte:"≤"}[s.when.op]||s.when.op)+" "+(s.when.value??""):"")
+        + (s.delay_minutes?ui(" · 延后 "," · Delay ")+s.delay_minutes+" min":"")
+        + (s.timeout_minutes?" · "+s.timeout_minutes+" min":"") + " · " + s.instruction).join("\n");
     if (key === "tool_ids")
       return value.map((id) => describe("tool_id", id)).join("\n");
     if (key === "tool_id") {

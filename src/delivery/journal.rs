@@ -8,6 +8,8 @@ use rusqlite::{TransactionBehavior, params};
 #[serde(rename_all = "snake_case")]
 pub(super) enum Status {
     Pending,
+    Skipped,
+    Scheduled,
     Running,
     Check,
     Confirm,
@@ -18,6 +20,10 @@ pub(super) enum Status {
 pub(super) struct Entry {
     #[serde(flatten)]
     pub(super) task: Step,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) branch: Option<rules::Branch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) start_at: Option<i64>,
     pub(super) name: String,
     pub(super) url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,8 +80,14 @@ impl Entry {
         self.status == Status::Confirm && self.due_at.is_some_and(|due| due <= time)
     }
 
+    fn ready(&self, time: i64) -> bool {
+        self.status == Status::Pending
+            || (self.status == Status::Scheduled && self.start_at.is_some_and(|when| when <= time))
+    }
+
     fn target(&self) -> Value {
-        self.task.target(&self.name, &self.url)
+        self.task
+            .target(&self.name, &self.url, self.branch.as_ref())
     }
 }
 
@@ -88,6 +100,8 @@ pub(super) struct Job {
     pub(super) source_id: String,
     pub(super) record_id: String,
     pub(super) updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) wake_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) due_at: Option<i64>,
     pub(super) status: Status,
@@ -167,7 +181,15 @@ pub(crate) fn attach(id: i64, run: &Run, raw: &mut String) -> Result<bool> {
     ensure!(frozen.len() == tasks.len(), "审批后的操作清单已变更");
     for (item, task) in frozen.iter().zip(tasks) {
         let tool_id = item["tool_id"].as_str().context("缺少后续操作标识")?;
+        let branch: Option<rules::Branch> = serde_json::from_value(item["branch"].clone())?;
+        ensure!(
+            task.when.is_some() == branch.is_some(),
+            "未找到审批时的条件判定结果"
+        );
+        let skipped = branch.as_ref().is_some_and(|b| !b.matched);
         steps.push(Entry {
+            branch,
+            start_at: None,
             name: item["name"].as_str().context("缺少后续操作名称")?.into(),
             task: task.clone(),
             url: item["url"].as_str().context("缺少后续操作地址")?.into(),
@@ -178,7 +200,11 @@ pub(crate) fn attach(id: i64, run: &Run, raw: &mut String) -> Result<bool> {
             ticket_until: None,
             key: format!("forgemind-{id}-{tool_id}"),
             attempt: 1,
-            status: Status::Pending,
+            status: if skipped {
+                Status::Skipped
+            } else {
+                Status::Pending
+            },
             http_status: None,
             reason: None,
             reference: None,
@@ -187,7 +213,8 @@ pub(crate) fn attach(id: i64, run: &Run, raw: &mut String) -> Result<bool> {
         });
     }
     let mut data: Value = serde_json::from_str(raw)?;
-    data["delivery"] = json!(Job {
+    let mut job = Job {
+        wake_at: None,
         run: id,
         sandbox: plan["sandbox"] == true,
         name: run.flow.name.clone(),
@@ -197,7 +224,9 @@ pub(crate) fn attach(id: i64, run: &Run, raw: &mut String) -> Result<bool> {
         updated_at: now(),
         due_at: None,
         status: Status::Pending,
-    });
+    };
+    job.advance();
+    data["delivery"] = json!(job);
     *raw = data.to_string();
     Ok(true)
 }
@@ -226,6 +255,7 @@ pub(crate) fn public_progress(data: &Value) -> Option<Value> {
                 "parallel": item["parallel"]==true,
                 "confirm": item["confirm"]==true,
                 "due_at": item["due_at"],
+                "start_at":item["start_at"],
                 "completed_at": item["completed_at"]
             })
         })
@@ -304,7 +334,9 @@ impl Snapshot {
                     .steps
                     .iter()
                     .zip(steps)
-                    .all(|(s, frozen)| s.target() == *frozen),
+                    .all(|(s, frozen)| s.target() == *frozen
+                        && (s.status == Status::Skipped)
+                            == s.branch.as_ref().is_some_and(|b| !b.matched)),
             "审批记录与执行清单不一致，请核对原申请"
         );
         Ok(())
@@ -345,7 +377,11 @@ impl Job {
     // The first unfinished group owns the barrier. A sibling that succeeded
     // early never unlocks a later group or makes another sibling unreachable.
     pub(super) fn group(&self) -> std::ops::Range<usize> {
-        let Some(i) = self.steps.iter().position(|s| s.status != Status::Done) else {
+        let Some(i) = self
+            .steps
+            .iter()
+            .position(|s| !matches!(s.status, Status::Done | Status::Skipped))
+        else {
             return 0..0;
         };
         let start = (0..=i)
@@ -359,11 +395,31 @@ impl Job {
     }
 
     pub(super) fn runnable(&self) -> bool {
-        self.group()
-            .any(|i| self.steps[i].status == Status::Pending)
+        let time = now();
+        self.group().any(|i| self.steps[i].ready(time))
     }
 
-    pub(super) fn persist(&mut self, db: &Connection) -> Result<()> {
+    // Record timers in the same transaction that opens a group. A later
+    // hand-off, sibling completion or restart never resets the clock.
+    fn advance(&mut self) {
+        let time = now();
+        self.wake_at = None;
+        for i in self.group() {
+            let step = &mut self.steps[i];
+            if step.status == Status::Pending
+                && step.attempt == 1
+                && step.start_at.is_none()
+                && let Some(minutes) = step.task.delay_minutes
+            {
+                step.start_at = Some(time + i64::from(minutes) * 60);
+                step.status = Status::Scheduled;
+            }
+            if step.status == Status::Scheduled
+                && let Some(at) = step.start_at
+            {
+                self.wake_at = Some(self.wake_at.map_or(at, |old| old.min(at)));
+            }
+        }
         self.status = [
             Status::Check,
             Status::Running,
@@ -372,14 +428,22 @@ impl Job {
         ]
         .into_iter()
         .find(|&state| self.group().any(|i| self.steps[i].status == state))
-        .unwrap_or(Status::Done);
+        .unwrap_or(if self.wake_at.is_some() {
+            Status::Pending
+        } else {
+            Status::Done
+        });
         self.due_at = self
             .steps
             .iter()
             .filter(|s| s.status == Status::Confirm)
             .filter_map(|s| s.due_at)
             .min();
-        self.updated_at = now();
+        self.updated_at = time;
+    }
+
+    pub(super) fn persist(&mut self, db: &Connection) -> Result<()> {
+        self.advance();
         let changed = db.execute(
             "UPDATE runs SET data=json_set(data,'$.delivery',json(?))
              WHERE id=? AND json_extract(data,'$.status')='succeeded'",
@@ -413,7 +477,7 @@ fn claim(db: &mut Connection, id: i64, keys: &Keyring) -> Result<Vec<Dispatch>> 
     }
     let verified = snapshot.verified(&tx, keys);
     for index in group {
-        if snapshot.job.steps[index].status != Status::Pending {
+        if !snapshot.job.steps[index].ready(now()) {
             continue;
         }
         if let Err(error) = &verified {
@@ -514,6 +578,8 @@ pub(crate) async fn execute(app: &App, id: i64) -> Result<()> {
 pub(crate) fn recover(db: &mut Connection) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     super::tickets::init(&tx)?;
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS delivery_wake_at ON runs(json_extract(data,'$.delivery.wake_at'))
+        WHERE json_extract(data,'$.delivery.wake_at') IS NOT NULL;")?;
     // Only this exclusive cold start can invalidate outstanding callbacks.
     // Clear the matching journal flags in the same transaction.
     tx.execute("DELETE FROM delivery_tickets", [])?;
@@ -554,4 +620,40 @@ pub(crate) fn recover(db: &mut Connection) -> Result<()> {
     }
     tx.commit()?;
     Ok(())
+}
+
+// Only pick up never-sent, explicitly scheduled work. The same transaction
+// and authorization path as an immediate dispatch claims the ready siblings.
+// A restart holding an uncertain write never makes it eligible for a timer.
+async fn wake(app: &App) -> Result<()> {
+    let ids = app
+        .db(|db| {
+            let mut s = db.prepare(
+                "SELECT id FROM runs
+           WHERE json_extract(data,'$.delivery.wake_at') IS NOT NULL
+           AND json_extract(data,'$.delivery.wake_at')<=unixepoch()
+           ORDER BY json_extract(data,'$.delivery.wake_at'), id LIMIT 16",
+            )?;
+            Ok(s.query_map([], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await?;
+    for id in ids {
+        let Ok(_permit) = app.slots.clone().try_acquire_owned() else {
+            break;
+        };
+        if execute(app, id).await.is_err() {
+            eprintln!("延时任务 #{id} 未能完成，请核对执行记录。");
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn worker(app: App) {
+    loop {
+        if wake(&app).await.is_err() {
+            eprintln!("延时任务调度异常，请检查工作区。");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
 }

@@ -12,10 +12,10 @@ const repo = "https://github.com/yuhangwu97/forgemind/blob/main/";
 const guide = repo + (en ? "docs/studio.en.md" : "docs/studio.md");
 if (en) {
   document.documentElement.lang = "en";
-  document.title = "ForgeMind · Self-hosted AI workflow studio";
+  document.title = "ForgeMind · Build and run team apps";
   for (const item of document.querySelectorAll("[data-en]")) item.textContent = item.dataset.en;
   for (const item of document.querySelectorAll("[data-doc]")) item.href = guide;
-  document.querySelector(".screen img").alt = "Set up account and laptop tasks in parallel before scheduling onboarding training";
+  document.querySelector(".screen img").alt = "An event supplies app with request totals, a seven-day trend and a breakdown by location";
   $("language").textContent = "中文";
   $("language").lang = $("language").hreflang = "zh-CN";
 }

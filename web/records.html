@@ -1,21 +1,61 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>业务台账 · ForgeMind</title>
-<link rel="stylesheet" href="/applications.css">
-<script defer src="/input-fields.js"></script>
-<script defer src="/records.js"></script></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>业务台账 · ForgeMind</title>
+  <link rel="stylesheet" href="/applications.css">
+  <link rel="stylesheet" href="/records.css">
+  <script defer src="/input-fields.js"></script>
+  <script defer src="/delivery-progress.js"></script>
+  <script defer src="/records.js"></script>
+</head>
 <body class="as-records">
-<header><a href="/" class="as-brand"><svg viewBox="0 0 34 34" aria-hidden="true"><path fill="#2042d3" d="M3 10 16 3v22L3 32z"/><path fill="#4564fa" d="M3 10 16 3h16l-8 8H3z"/><path fill="#7797ff" d="M3 19 16 12h12l-8 8H3z"/></svg>ForgeMind</a><span id="scope"></span></header>
-<main><div class="as-bar"><div><small id="version">业务台账</small><h1 id="title">正在加载…</h1></div><div class="as-bar">
-<button id="refresh">刷新</button><a class="as-primary" id="new" hidden>＋ 填写申请</a></div></div>
-<section><div class="as-bar as-filters">
-<input id="query" type="search" maxlength="100" aria-label="搜索记录" placeholder="搜索编号或可见字段">
-<select id="status" aria-label="办理状态"></select>
-<label id="only" hidden><input type="checkbox" id="mine"> 只看我的</label><span id="count" role="status"></span>
-</div>
-<div id="list"></div><div class="as-bar" id="pager" hidden><button id="prev">上一页</button><small></small><button id="next">下一页</button></div></section>
-<p id="notice"></p>
+<header>
+  <a href="/" class="as-brand">
+    <svg viewBox="0 0 34 34" aria-hidden="true"><path fill="#2042d3" d="M3 10 16 3v22L3 32z"/><path fill="#4564fa" d="M3 10 16 3h16l-8 8H3z"/><path fill="#7797ff" d="M3 19 16 12h12l-8 8H3z"/></svg>
+    ForgeMind
+  </a>
+  <span id="scope"></span>
+</header>
+<main>
+  <div class="as-bar">
+    <div class="app-name"><h1 id="title">正在加载…</h1><small id="version"></small></div>
+    <div class="as-bar">
+      <button id="refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3v6h-6M3 21v-6h6M4 8a9 9 0 0 1 17 1M3 15a9 9 0 0 0 17 1"/></svg>刷新</button>
+      <a class="as-primary" id="new" hidden>＋ 填写申请</a>
+    </div>
+  </div>
+  <nav id="pages" aria-label="应用页面"></nav>
+  <p id="description" hidden></p>
+  <div id="problem" role="alert" hidden>
+    <p id="message"></p>
+    <a id="home">返回应用首页</a>
+  </div>
+  <div id="workspace" hidden>
+    <div class="as-bar as-filters">
+      <label id="find">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg>
+        <input id="query" type="search" maxlength="100" autocomplete="off" aria-label="搜索记录" placeholder="搜索申请编号或可见字段">
+      </label>
+      <select id="status" aria-label="办理状态"></select>
+      <label id="only" hidden><input type="checkbox" id="mine">只看我的</label>
+      <button id="clear" hidden>清除筛选</button>
+      <span id="count" role="status"></span>
+    </div>
+    <div id="insights" hidden></div>
+    <div id="list"></div>
+    <div class="as-bar" id="pager" hidden>
+      <button id="prev">上一页</button>
+      <small></small>
+      <button id="next">下一页</button>
+    </div>
+    <p id="notice"></p>
+  </div>
 </main>
-<dialog id="detail"><div class="as-bar"><strong id="heading"></strong><button id="close" aria-label="关闭">×</button></div><div id="content"></div></dialog>
-</body></html>
+<dialog id="detail" aria-labelledby="heading">
+  <div class="as-bar"><strong id="heading"></strong><button id="close" aria-label="关闭详情">关闭</button></div>
+  <div id="content"></div>
+</dialog>
+</body>
+</html>

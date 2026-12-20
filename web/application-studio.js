@@ -9,7 +9,7 @@ const applicationStudio = (() => {
   const usable=w=>w.input_form?.input_format==="json" && w.input_form.input_fields?.length && group(w);
   const link=(id,label)=>`<a class="as-link" href="/app/${id}/records" target="_blank" rel="noopener">${label} ↗</a>`;
   const cols=w=>w.input_form.input_fields;
-  let request="", wizard, current;
+  let request="", wizard, current, rounds, required, pinnedPages, pinnedName;
   function shelf(flows) {
     const items=flows.filter(usable).reverse();
     if (!items.length) return "";
@@ -19,7 +19,7 @@ const applicationStudio = (() => {
         <span class="as-icon">${I(w.flow.workspace?.internal?"file-text":"layers")}</span>
         <div class="grow"><b>${esc(w.flow.name)}</b><small>${w.flow.workspace?.internal?ui("内部审批","Internal"):ui("业务流程","Workflow")} · ${cols(w).length} ${ui("个字段","fields")} · ${group(w).stages?.length||1} ${ui("级审批","review stages")}</small></div>
         <span>${tag(!w.published?ui("未发布","Draft"):w.published===w.version?ui("已发布","Live")+" v"+w.published:ui("有新草稿","New draft"),w.published===w.version)}</span>
-        ${w.has_live_records ? link(w.id,ui("台账","Records")):""}
+        ${w.has_live_records ? link(w.id,w.has_pages?ui("应用首页","Home"):ui("台账","Records")):""}
         ${control(ui("设计应用","Design app"),"","open:"+w.id,"blue")}</div>`).join("")}</div><small id="as-empty" hidden>${ui("没有符合条件的应用","No matching apps")}</small></section>`;
   }
   function bindShelf() {
@@ -43,6 +43,8 @@ const applicationStudio = (() => {
       control(ui("生成方案","Plan app"),"spark","plan","primary");
   }
   function revise() {
+    if (rounds.length) $("as-brief").value=[request,...rounds.map(r=>r.turn.answer)].join("\n");
+    resetRounds();
     wizard=null;
     $("as-proposal").replaceChildren();
     $("as-request").hidden=false;
@@ -51,6 +53,7 @@ const applicationStudio = (() => {
   }
   function blank() {
     if (dirty) throw Error(ui("请先保存当前编辑。","Save your changes first."));
+    resetRounds();
     request=$("sc-brief")?.value.trim()||"";
     wizard=null;
     showDialog(ui("新建内部应用","New internal app"),`<div id="as-start" translate="no"><div id="as-request">
@@ -71,23 +74,98 @@ const applicationStudio = (() => {
     $("as-brief").focus();
   }
   const types=()=>({text:ui("单行文字","Text"),textarea:ui("多行文字","Paragraph"),date:ui("日期","Date"),items:ui("数量明细","Line items"),priced:ui("计价明细","Priced items"),attachment:ui("档案引用","Reference")});
+  const pageTitle=k=>k?pageBuilder.suggested([k])[0].title:ui("未选择","None selected");
+  function compare(before,after) {
+    const lines=[];
+    const diff=(title,a,b)=>{
+      const added=b.filter(item=>!a.includes(item));
+      const gone=a.filter(item=>!b.includes(item));
+      if (added.length||gone.length)
+        lines.push(title+" · "+[...added.map(v=>"+ "+v),...gone.map(v=>"− "+v)].join("、"));
+    };
+    const fields=p=>p.fields.map(f=>f.label+" ("+types()[f.control]+(f.required?" *":"")+")");
+    diff(ui("字段","Fields"),fields(before),fields(after));
+    diff(ui("页面","Pages"),before.pages.map(pageTitle),after.pages.map(pageTitle));
+    if(before.stages.join(" → ")!==after.stages.join(" → "))
+      lines.push(ui("审批顺序","Approval")+" · "+after.stages.join(" → "));
+    if(before.name!==after.name) lines.push(ui("应用名称","App")+" · "+after.name);
+    if(before.pages[0]!==after.pages[0]) lines.push(ui("首页","Home")+" · "+pageTitle(after.pages[0]));
+    return lines.length?lines:[ui("当前方案没有明显变化。可直接改选页面或在草稿中调整。","No change detected. Adjust the pages below or edit the draft.")];
+  }
+  function conversation(plan) {
+    const last=rounds.at(-1);
+    const ai=$("as-mode").value==="ai";
+    return `<section class="as-chat">
+      ${last?`<div class="spread"><b>${ui("本轮变化","Changes")}</b>${control(ui("撤回这轮","Undo last change"),"","undo")}</div>
+        <div role="status">${last.diff.map(line=>`<p>${esc(line)}</p>`).join("")}</div>`:""}
+      <details><summary>${ui("查看需求和补充","Brief and replies")} · ${rounds.length}/4</summary>
+        <p>${esc(request)}</p>${rounds.map(({turn})=>`<p>${esc(turn.question)}<br><b>${esc(turn.answer)}</b></p>`).join("")}</details>
+      ${rounds.length<4?`<label class="field"><span>${esc(plan.question)}</span>
+        <input id="as-answer" maxlength="300" autocomplete="off" placeholder="${ui("例：加财务复核，增加我的申请页","Add a finance review and My requests")}"></label>
+        <div class="spread"><small>${ai?ui("原需求和问答将发送给当前模型，请勿输入敏感信息。","Your brief and replies go to the model. Omit sensitive data."):ui("本地按关键词追加建议，请写明字段、审批岗位或页面名。","Local mode uses Chinese keywords, including field and page names.")}</small>
+        ${control(ui("更新方案","Revise plan"),"","follow","blue")}</div>`:`<p>${ui("已完成四轮补充。可调整下方方案并创建草稿。","Review the plan below after four rounds.")}</p>`}
+    </section>`;
+  }
+  async function refine() {
+    const root=$("as-start"), reply=$("as-answer");
+    if(!reply || root.inert) return;
+    const answer=reply.value.trim();
+    if (!answer) {reply.focus();throw Error(ui("请先写下希望调整的内容。","Describe the change first."));}
+    const turn={question:wizard.question,answer};
+    const before=structuredClone(wizard);
+    before.name=$("as-name").value.trim()||before.name;
+    before.pages=selectedPages();
+    const ai=$("as-mode").value==="ai";
+    const footer=$("dialog").querySelector(".panelfoot");
+    root.inert=footer.inert=true;
+    try {
+      const {suggestion:next}=await api("/applications/plan","POST",{
+        requirement:request,clarifications:[...rounds.map(r=>r.turn),turn],expected_provider:ai?state.provider:undefined
+      });
+      if (!root.isConnected || !$("dialog").open) return;
+      if(before.name!==wizard.name || pinnedName) next.name=before.name;
+      for(const f of next.fields) if(required.has(f.label)) f.required=required.get(f.label);
+      next.pages=next.pages.filter(k=>pinnedPages.get(k)!==false);
+      for (const [k,on] of pinnedPages) if(on&&!next.pages.includes(k)) next.pages.push(k);
+      pinnedName=pinnedName||before.name!==wizard.name;
+      rounds.push({turn,before,diff:compare(before,next),required:new Map(required),pages:new Map(pinnedPages),pinnedName});
+      root.inert=false;
+      proposal(next,advisorLabel());
+    } finally {root.inert=footer.inert=false;}
+  }
+  const selectedPages=()=>[...$("as-proposal").querySelectorAll("[data-kind]:checked")].map(box=>box.dataset.kind);
+  const advisorLabel=()=>$("as-mode").value==="ai"?ui("AI 顾问","AI advisor"):ui("本地建议","Local suggestions");
+  function resetRounds() {
+    rounds=[];required=new Map();pinnedPages=new Map();pinnedName=false;
+  }
   function proposal(plan, source) {
     wizard=plan;
+    const kinds=["overview","board","list","attention","mine"];
+    const recommended=plan.pages||kinds.slice(0,3);
+    const pageChoices=[...recommended,...kinds.filter(k=>!recommended.includes(k))];
     $("as-request").hidden=true;
     $("dialog").querySelector(".panelfoot").innerHTML=control(ui("修改需求","Edit brief"),"","revise")+
       control(ui("创建草稿并设计","Create draft"),"plus","create","primary");
     $("as-proposal").innerHTML=`<div class="as-rule"><b>${source} · ${ui("确认后只保存草稿","Draft only")}</b>
       ${field(ui("应用名称","App name"),`<input id="as-name" maxlength="64" value="${esc(plan.name)}">`)}
-      <p>${esc(plan.question)}</p>
+      ${request && plan.pages ? conversation(plan) : `<p>${esc(plan.question)}</p>`}
       <div class="as-required"><b>${ui("申请字段","Form fields")}</b><b>${ui("必填","Required")}</b></div>
       ${plan.fields.map((f,i)=>`<label class="as-required"><span>${esc(f.label)} <small>· ${types()[f.control]}</small></span><input data-required="${i}" type="checkbox" ${f.required?"checked":""}></label>`).join("")}
       <p>${esc(plan.stages.join(" → "))}</p>
+      <b>${ui("建议页面 · 首个勾选项为首页","Suggested pages · first selected opens first")}</b>
+      <div class="as-page-options">${pageChoices.map(k=>`<label><input type="checkbox" data-kind="${k}" ${recommended.includes(k)?"checked":""}>${pageBuilder.suggested([k])[0].title}</label>`).join("")}</div>
       <p>${ui("草稿中可指定审批人。台账默认仅本人和管理员可查。需要外部写入时，请从跨系统场景或「对话创建」开始。","Assign reviewers in the draft. Records start private. Use a connected scenario or Design in chat for external writes.")}</p>
     </div>`;
     for (const box of $("as-proposal").querySelectorAll("[data-required]"))
-      box.onchange=()=>{ plan.fields[Number(box.dataset.required)].required=box.checked; };
-    $("as-name").focus();
-    $("as-name").select();
+      box.onchange=()=>{
+        const f=plan.fields[Number(box.dataset.required)];
+        f.required=box.checked;
+        required.set(f.label,box.checked);
+      };
+    for (const box of $("as-proposal").querySelectorAll("[data-kind]"))
+      box.onchange=()=>pinnedPages.set(box.dataset.kind,box.checked);
+    if (rounds.length) $("as-answer")?.focus();
+    else { $("as-name").focus(); $("as-name").select(); }
     $("as-start").parentElement.scrollTop=0;
   }
   async function create() {
@@ -100,7 +178,9 @@ const applicationStudio = (() => {
     const graph={start:"review",nodes:[
       {id:"review",kind:"approval",prompt:ui("请核对申请内容后作出决定。","Review this submission."),stages:wizard.stages.map(label=>({label})),next:"receipt"},
       {id:"receipt",kind:"template",text:ui("申请已通过内部审批，请与经办人确认实际办理结果。","Approved. Confirm fulfillment with the responsible team."),next:"output"}]};
-    const flow={name,graph,form:{fields},workspace:{internal:true,columns:fields.filter(f=>f.control!=="attachment").slice(0,4).map(f=>f.name)},
+    const kinds=selectedPages();
+    if(!kinds.length)throw Error(ui("请至少选择一个页面。","Choose at least one page."));
+    const flow={name,graph,form:{fields},workspace:{internal:true,pages:pageBuilder.suggested(kinds),columns:fields.filter(f=>f.control!=="attachment").slice(0,4).map(f=>f.name)},
       steps:[],top_k:3,prompt:"",temperature:0.1};
     const root=$("as-start");
     root.inert=true;
@@ -139,11 +219,12 @@ const applicationStudio = (() => {
         ${step(1,ui("设计表单","Design form"),cols(w).map(nameOf).join(" · "),"form")}
         ${step(2,ui("配置审批","Configure review"),stages.map(s=>s.label).join(" → ")||ui("任一审批员","Any reviewer"),"stages")}
         ${step(3,ui("设计台账与详情","Records and detail"),layout?(layout.shared?.length?ui("同部门共享 ","Department shares ")+layout.shared.length+ui(" 个字段"," fields"):ui("本人和管理员可查","Owner and admin")):ui("选择列表字段、详情顺序和可见范围","Set up list, detail and access"),"layout")}
-        ${!layout?.internal && scenarioStudio.origin(id)?step(4,ui("审批后执行","After approval"),actions.length?actions.length+ui(" 项操作"," actions"):ui("连接目标系统，设置并行和等待条件","Choose targets, parallel steps and hand-offs"),"delivery"):""}
+        ${step(4,ui("设计应用页面","Design pages"),layout?.pages?.map(p=>p.title).join(" · ")||ui("设置首页、办理看板、列表和统计","Home, board, lists and charts"),"pages")}
+        ${!layout?.internal && scenarioStudio.origin(id)?step(5,ui("审批后执行","After approval"),actions.length?actions.length+ui(" 项操作"," actions"):ui("连接目标系统，设置并行和等待条件","Choose targets, parallel steps and hand-offs"),"delivery"):""}
       </div>
       <div class="as-tools">${control(ui("版本对比与恢复","Versions"),"rotate-ccw","versions","blue")}
-      ${w.has_live_records?link(w.id,ui("查看已发布台账","View published records")):""}
-      ${w.published?`<a class="as-link" href="/app/${id}" target="_blank" rel="noopener">${ui("打开应用","Open app")} ↗</a>`:""}</div>
+      ${w.has_live_records?link(w.id,w.has_pages?ui("应用首页","Home"):ui("查看已发布台账","View published records")):""}
+      ${w.published?`<a class="as-link" href="/app/${id}" target="_blank" rel="noopener">${w.has_pages?ui("申请表","Request form"):ui("打开应用","Open app")} ↗</a>`:""}</div>
       ${timeline(w)}</div>`,control(ui("试运行","Run trial"),"play","try")+
       control(state.me.role==="admin"?ui("发布设置","Publish settings"):ui("申请发布","Request release"),"upload","publish","primary"));
   }
@@ -229,6 +310,7 @@ const applicationStudio = (() => {
     const names=new Map(cols(w).map(f=>[f.name,nameOf(f)]));
     const list=keys=>keys.map(k=>esc(names.get(k)||k)).join(" / ");
     return `<section class="as-check"><b>${ui("业务台账","Records")}</b>
+              ${view.pages?.length?`<p><b>${ui("应用导航","Pages")}</b> · ${ui("按顺序显示，首个可用页为首页","First available page opens by default")}</p><div style="white-space:pre-line">${esc(pageBuilder.summary(view.pages))}</div>`:""}
       <p>${ui("列表","Columns")} · ${list(view.columns)||ui("默认前四项","First four")}</p>
       ${view.shared.length?`<p class="release-warning">${ui("同部门成员可见申请状态及以下字段","Department peers see status and these fields")} · ${list(view.shared)}</p>
         ${state.me.role==="admin"?`<label><input type="checkbox" id="as-share-ok"> ${ui("确认只共享以上字段","Approve this sharing scope")}</label>`:""}`:
@@ -243,6 +325,14 @@ const applicationStudio = (() => {
     const [,key,value]=command.split(":");
     if (key==="new") return blank();
     if (key==="revise") return revise();
+    if (key==="follow") return refine();
+    if (key==="undo" && rounds.length) {
+      const last=rounds.pop();
+      required=last.required;pinnedPages=last.pages;pinnedName=last.pinnedName;
+      proposal(last.before,advisorLabel());
+      $("as-answer").value=last.turn.answer;
+      return;
+    }
     if (key==="example") { $("as-brief").value=example();$("as-brief").dispatchEvent(new Event("input"));$("as-brief").focus();return; }
     if (key==="blank") return proposal({name:"",fields:[{label:ui("申请事项","Subject"),control:"text",required:true}],stages:[ui("主管审批","Manager approval")],question:ui("保存草稿后可增加或修改字段。","Edit your fields after saving.")},ui("空白应用","Blank app"));
     if (key==="plan") {
@@ -250,14 +340,16 @@ const applicationStudio = (() => {
       const ai=$("as-mode").value==="ai";
       request=$("as-brief").value.trim();
       if (!request) {$("as-brief").focus();throw Error(ui("请填写办理需求，或从空白开始。","Enter a brief or start blank."));}
-      root.inert=true;
+      if (root.inert) return;
+      const footer=$("dialog").querySelector(".panelfoot");
+      root.inert=footer.inert=true;
       try {
         const result=await api("/applications/plan","POST",{requirement:request,expected_provider:ai?state.provider:undefined});
         if (root.isConnected && $("dialog").open) {
           root.inert=false;
-          proposal(result.suggestion,ai?ui("AI 顾问","AI advisor"):ui("本地建议","Local suggestions"));
+          proposal(result.suggestion,advisorLabel());
         }
-      } finally {root.inert=false;}
+      } finally {root.inert=footer.inert=false;}
       return;
     }
     if (key==="create") return create();
@@ -265,6 +357,7 @@ const applicationStudio = (() => {
     const w=current;
     if (!w) return;
     if (key==="layout") return editLayout(w);
+    if (key==="pages") return pageBuilder.open(w,layout=>save(w,{...w.flow,workspace:layout}),()=>open(w.id));
     if (key==="form") return formBuilder.open(w.id,scenarioStudio.origin(w.id),open);
     if (key==="delivery") return deliveryDesk.action("delivery:plan:"+w.id,()=>open(w.id));
     if (key==="stages") {

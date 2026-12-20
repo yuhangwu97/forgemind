@@ -16,6 +16,8 @@ const deliveryDesk = (() => {
   const label = status => ({
     done:ui("已完成","Completed"), check:ui("待核对","Check required"),
     confirm:ui("待确认办结","Awaiting confirmation"), overdue:ui("已超期","Overdue"),
+    soon:ui("24 小时内到期","Due within 24 h"),
+    skipped:ui("条件不符，已跳过","Skipped by rule"), scheduled:ui("等待定时启动","Scheduled"),
     pending:ui("未开始","Pending"), running:ui("执行中","Running"),
   })[status] || "—";
   const keyOf = option => option?.url.split("/").pop();
@@ -27,11 +29,63 @@ const deliveryDesk = (() => {
     return steps.slice(0,i+1).filter(s=>!s.parallel).length;
   }
   const groupName = (steps,i) => ui("第 "+groupOf(steps,i)+" 组","Group "+groupOf(steps,i));
-  const duration = m => !m ? ui("不限时","No deadline") :
-    m%1440===0 ? ui(m/1440+" 天",m/1440+" d") :
-    m%60===0 ? ui(m/60+" 小时",m/60+" h") : ui(m+" 分钟",m+" min");
+  const { duration,operators,caption,ruleLabel }=deliveryRules;
   const gate = p => !p.confirm ? ui("收到回执即可","Receipt only") :
     ui("需确认办结","Confirmation required")+" · "+duration(p.timeout_minutes);
+  const needsValue=op=>!["present","absent"].includes(op);
+  const choices=f=>f?.type==="boolean"?["true","false"]:f?.display?.options||f?.schema?.enum;
+  const ops=f=>{
+    const codes=f.display?.control==="attachment"?[]:
+      f.display?.control==="items"||["number","integer"].includes(f.type)?["gte","lte"]:
+      choices(f)||f.display?.control==="date"?["eq","ne"]:["eq","ne","contains"];
+    return [...codes,"present","absent"];
+  };
+  function rulesPanel(p,i,fields) {
+    const rule=p.when, f=fields.find(v=>v.name===rule?.field);
+    const valueId="dl-value-"+i;
+    const values=choices(f);
+    const value=!f||!needsValue(rule.op)?"":field(ui("比较值","Value"),
+      values?select(valueId,values.map(v=>[v,String(v)]),rule.value):
+      `<input id="${valueId}" type="${f.display?.control==="date"?"date":"text"}" maxlength="128" required value="${esc(rule.value??"")}">`);
+    return `<details class="dl-conditions" id="dl-rule-${i}" ${p.expanded?"open":""}>
+      <summary>${esc(ruleLabel(p,fields)||ui("设置执行条件或延时","Add a condition or delay"))}</summary>
+      <div class="dl-condition-fields">
+      ${field(ui("按申请字段判断","Form field"),select("dl-when-"+i,[
+        ["",ui("每次都执行","Always run")],...fields.map(v=>[v.name,caption(v)])],rule?.field||""))}
+      ${f?field(ui("执行条件","Condition"),select("dl-op-"+i,ops(f).map(k=>[k,operators[k]]),rule.op)):""}
+      ${value}
+      ${field(ui("本组开始后延时（分钟）","Delay in minutes"),`<input id="dl-delay-${i}" value="${esc(p.delay_minutes??"")}" type="number" min="1" max="43200" placeholder="${ui("不延时","Immediate")}">`)}
+      </div>
+      <small>${ui("不满足条件会跳过该项，后续组照常办理。延时可填 1 到 43,200 分钟。","A skipped step does not block later groups. Optional delay of 1–43,200 minutes.")}</small>
+      </details>`;
+  }
+  function bindRules(p,i,fields) {
+    const box=$("dl-rule-"+i);
+    box.ontoggle=()=>{if(box.isConnected)p.expanded=box.open;};
+    const sync=()=>{box.querySelector("summary").textContent=ruleLabel(p,fields)||ui("设置执行条件或延时","Add a condition or delay");};
+    const set=(f,op,focus)=>{
+      p.expanded=true;
+      if (!f) delete p.when;
+      else {
+        p.when={field:f.name,op};
+        if (needsValue(op)) p.when.value=String(choices(f)?.[0]??"");
+      }
+      renderPlan(focus);
+    };
+    $("dl-when-"+i).onchange=e=>{
+      const f=fields.find(v=>v.name===e.target.value);
+      set(f,f&&ops(f)[0],e.target.id);
+    };
+    const op=$("dl-op-"+i);
+    if(op)op.onchange=e=>set(fields.find(v=>v.name===p.when.field),e.target.value,op.id);
+    const value=$("dl-value-"+i);
+    if(value)value.oninput=e=>{p.when.value=e.target.value;sync();};
+    $("dl-delay-"+i).oninput=e=>{
+      if(e.target.value===""&&!e.target.validity.badInput) delete p.delay_minutes;
+      else p.delay_minutes=e.target.valueAsNumber||0;
+      sync();
+    };
+  }
   const suggestions = {
     service: ()=>ui("派工办结后再回访","Wait for service before follow-up"),
     expense: ()=>ui("入账确认后再归档","Wait for posting before filing"),
@@ -57,7 +111,7 @@ const deliveryDesk = (() => {
       return `<section class="dl-stage">
         <div class="dl-stage-head"><strong>${ui("第 "+(i+1)+" 组","Group "+(i+1))}</strong>
           ${parallel?`<b>${ui(items.length+" 项并行",items.length+" in parallel")}</b>`:""}
-          <span>${start}${parallel?ui("同时开始"," · Start together"):ui("开始","")}</span>
+          <span>${start}${parallel?ui("并行办理"," · In parallel"):ui("开始","")}</span>
         </div>
         <ol class="dl-cards dl-cards-${items.length}">${items.join("")}</ol>
       </section>`;
@@ -77,7 +131,7 @@ const deliveryDesk = (() => {
     if (steps.length) html += `<section class="dl-summary"><b>${ui("终审建单后的自动操作","After approved creation")}</b>
       <ol>${steps.map((s,i)=>{
         const t = registeredTool(s.tool_id);
-        return `<li>${groupName(steps,i)} · ${esc(t?.name || ui("缺少连接","Missing action"))} · ${gate(s)}<br>${esc(s.instruction)}<small>${esc(t?.url || "")}</small></li>`;
+        return `<li>${groupName(steps,i)} · ${esc(t?.name || ui("缺少连接","Missing action"))} · ${gate(s)}<small>${esc(ruleLabel(s,w.input_form?.input_fields))}</small>${esc(s.instruction)}<small>${esc(t?.url || "")}</small></li>`;
       }).join("")}</ol></section>`;
     const unchecked = w.flow.graph?.nodes.map(n => registeredTool(n.tool_id)).filter(t =>
       t?.gateway && (!t.has_token || t.method==="GET" && !t.last_probe?.ok));
@@ -114,7 +168,7 @@ const deliveryDesk = (() => {
         <div class="dl-policy">
           ${i===0?`<div class="dl-first"><span>${ui("开始时机","Start")}</span><b>${ui("主单创建成功后","After record creation")}</b></div>`:
              field(ui("开始时机","Start"),
-               select("dl-start-"+i,[["next",ui("上一组全部完成后","After previous group")],["together",ui("和上一项同时开始","With previous action")]],p.parallel?"together":"next"))}
+               select("dl-start-"+i,[["next",ui("上一组全部完成后","After previous group")],["together",ui("和上一项并行","With previous action")]],p.parallel?"together":"next"))}
           ${field(ui("完成条件","Completion rule"),select("dl-gate-"+i,limitOptions(),modeOf(p)))}
           ${modeOf(p)==="custom" ? field(ui("回执后办结时限（分钟）","Minutes after receipt"),
             `<input id="dl-limit-${i}" type="number" min="1" max="43200" value="${esc(p.timeout_minutes??"")}" required>`,
@@ -123,6 +177,7 @@ const deliveryDesk = (() => {
         <label class="dl-instruction" for="${id}"><span>${ui("给经办人的说明","Instructions")}</span>
           <textarea id="${id}" rows="2" maxlength="300" required placeholder="${ui("填写固定说明，不要填写密钥或个人资料","Instructions only, no credentials or private data")}">${esc(p.instruction)}</textarea>
         </label>
+        ${rulesPanel(p,i,s.condition_fields)}
       </li>`;
     });
     const empty=ui("先选择一项操作。未设置时，流程在主单创建后结束。","Choose an action below. Without a plan the workflow ends after creating the main record.");
@@ -148,6 +203,7 @@ const deliveryDesk = (() => {
     </div>`,command(s.onBack?ui("返回设计应用","Back to app design"):ui("返回管理","Manage app"),"","back")+
       command(ui("保存为新草稿","Save new draft"),"check","save","primary"));
     steps.forEach((p,i) => {
+      bindRules(p,i,s.condition_fields);
       $("dl-task-"+i).oninput = e => { p.instruction=e.target.value; };
       if (i) $("dl-start-"+i).onchange=e=>{
         if (e.target.value==="together") {
@@ -211,8 +267,20 @@ const deliveryDesk = (() => {
         if (p.parallel) task.parallel=true;
         if (p.confirm) task.confirm=true;
         if (p.timeout_minutes!=null) task.timeout_minutes=p.timeout_minutes;
+        if (p.when) task.when=p.when;
+        if (p.delay_minutes!=null) task.delay_minutes=p.delay_minutes;
         return task;
       });
+      const invalid=plan.findIndex(p=>p.when&&needsValue(p.when.op)&&!p.when.value?.trim() ||
+        p.delay_minutes!=null&&(!Number.isInteger(p.delay_minutes)||p.delay_minutes<1||p.delay_minutes>43200));
+      if(invalid>=0) {
+        $("dl-rule-"+invalid).open=true;
+        const missing=plan[invalid].when && needsValue(plan[invalid].when.op) && !plan[invalid].when.value?.trim();
+        $((missing?"dl-value-":"dl-delay-")+invalid)?.focus();
+        $("dl-error").textContent=missing?ui("请填写执行条件的比较值。","Enter a comparison value."):
+          ui("延时请填写 1 至 43,200 的整数分钟，或留空。","Leave blank or enter 1–43,200 whole minutes.");
+        return;
+      }
       const limit=plan.findIndex(p=>p.timeout_minutes!=null &&
         (!Number.isInteger(p.timeout_minutes)||p.timeout_minutes<1||p.timeout_minutes>43200));
       if (limit!==-1) {
@@ -267,7 +335,7 @@ const deliveryDesk = (() => {
       <p>${ui("按全部日期检索，待核对优先，含试运行。请先核对目标系统，勿重复提交主单。","Search all dates including trial runs, unresolved first. Verify the target before taking action.")}</p>
       <div class="dl-split"><div>
         <div class="dl-filters"><input id="dl-query" maxlength="128" value="${esc(term)}" placeholder="${ui("应用、单号或回执","App or reference")}" aria-label="${ui("搜索","Search")}">
-        ${select("dl-filter",[["all",ui("全部","All")],["check",label("check")],["overdue",label("overdue")],["confirm",label("confirm")],["done",label("done")],["active",label("running")]],filter)}</div>
+        ${select("dl-filter",[["all",ui("全部","All")],["check",label("check")],["overdue",label("overdue")],["soon",label("soon")],["confirm",label("confirm")],["scheduled",label("scheduled")],["done",label("done")],["active",label("running")]],filter)}</div>
         <div id="dl-rows"></div>
         <div id="dl-pager" class="spread" hidden><button id="dl-prev">${ui("上一页","Previous")}</button><span></span><button id="dl-next">${ui("下一页","Next")}</button></div>
       </div><div id="dl-detail"></div></div>
@@ -277,8 +345,10 @@ const deliveryDesk = (() => {
     const repaint = () => {
       if (!s.items.some(r=>r.run===s.run)) s.run=s.items[0]?.run;
       $("dl-rows").innerHTML = s.items.map(r=>`<button class="dl-row" data-run="${r.run}" aria-pressed="${r.run===s.run}">
-          <b>${esc(r.name)} · ${esc(r.source_id)}</b><small>${esc(r.record_id)} · ${r.steps.filter(t=>t.status==="done").length}/${r.steps.length}</small>
-          <span class="${attention(r)?"error":""}">${label(r.status)}</span>
+          <b>${esc(r.name)} · ${esc(r.source_id)}</b><small>${esc(r.record_id)} · ${r.steps.filter(t=>["done","skipped"].includes(t.status)).length}/${r.steps.length}</small>
+          <span class="${attention(r)?"error":""}">${label(r.status==="pending"&&r.wake_at?"scheduled":r.status)}</span>
+          ${r.due_soon?`<b class="dl-soon">${label("soon")}</b>`:""}
+          ${r.wake_at?`<small>${ui("计划启动","Next start")} · ${date(r.wake_at)}</small>`:""}
           ${r.due_at?`<small>${ui("最早截止","Next deadline")} · ${date(r.due_at)}</small>`:""}</button>`).join("") ||
         "<p>"+ui("没有匹配的记录。","No matching requests.")+"</p>";
       detail(s.items.find(r=>r.run===s.run));
@@ -301,7 +371,7 @@ const deliveryDesk = (() => {
           if (!current()) return;
           if (page && !result.items.length) return fetchPage(0);
           Object.assign(s,result);
-          $("dl-count").textContent=" · "+s.total+ui(" 笔 · "," requests · ")+s.checks+ui(" 待核对"," need review");
+          $("dl-count").textContent=" · "+s.total+ui(" 笔 · "," requests · ")+s.checks+ui(" 待核对"," need review")+(s.due_soon?" · "+s.due_soon+" "+label("soon"):"");
           $("dl-pager").hidden=s.total<=100;
           $("dl-prev").disabled=page===0;
           $("dl-next").disabled=page+100>=s.total;
@@ -360,13 +430,19 @@ const deliveryDesk = (() => {
       const isGroupStart=!p.parallel;
       const simultaneous=r.steps[i+1]?.parallel;
       const deadline=p.due_at&&p.status!=="done" ? `<small class="${p.status==="overdue"?"error":""}">${ui("办结截止","Due")} · ${date(p.due_at)}</small>`:"";
-      const evidence=[[ui("提交","Submitted"),p.sent_at],[ui("取得回执","Receipt"),p.received_at],
+      const evidence=[[ui("计划启动","Scheduled"),p.start_at],[ui("提交","Submitted"),p.sent_at],[ui("取得回执","Receipt"),p.received_at],
         [ui("办结截止","Deadline"),p.due_at],[ui("确认办结","Confirmed"),p.confirm&&p.completed_at]].filter(pair=>pair[1]);
-      return `<li class="${i===index?"dl-selected":""}">
-      ${isGroupStart?`<div class="dl-group">${groupName(r.steps,i)}${simultaneous?ui(" · 同时开始"," · Together"):""}</div>`:""}
+      const title=`<li class="${i===index?"dl-selected":""}">
+      ${isGroupStart?`<div class="dl-group">${groupName(r.steps,i)}${simultaneous?ui(" · 并行"," · Parallel"):""}</div>`:""}
       <div class="spread"><b>${i+1} · ${esc(p.name)}</b><span class="${attention(p)?"error":""}">${stepLabel(p)}</span></div>
+      ${p.when||p.delay_minutes?`<p class="dl-route">${esc(ruleLabel(p))}${p.branch?.matched?ui(" · 符合条件"," · Matched"):""}</p>`:""}
+      `;
+      if(p.status==="skipped") return title+"<small>"+ui("未发送请求，不影响后续组。","No request sent. Later groups may proceed.")+"</small></li>";
+      return title+`
       <p>${esc(p.instruction)}</p>
+      ${p.status==="scheduled"?`<b>${ui("计划启动","Scheduled")} · ${date(p.start_at)}</b>`:""}
       ${p.reference?`<b>${ui("回执","Receipt")}　${esc(p.reference)}</b>`:`<small>${gate(p)}</small>`}
+      ${p.due_soon?`<b class="dl-soon">${label("soon")}</b>`:""}
       ${deadline}
       ${p.reason?`<p class="error">${esc(p.reason)}</p>`:""}
       <details ${p.status==="check"?"open":""}><summary>${ui("办理证据与目标","Evidence and target")} · ${p.http_status?"HTTP "+p.http_status:ui("暂无响应码","No HTTP status")}</summary>

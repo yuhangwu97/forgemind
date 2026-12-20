@@ -427,7 +427,7 @@ const scenarioStudio = (() => {
           ${btn(ui("编辑流程","Edit flow"),"workflow","pick:"+id)}
           ${button(ui("试运行","Run trial"),"play","try:"+id)}
           ${button(launchLabel(),"upload","publish:"+id)}
-          ${app.published && canOpen ? `<a class="blue" href="/app/${id}" target="_blank" rel="noopener">${ui("打开应用","Open app")} v${app.published} ↗</a>` : ""}
+          ${app.published && canOpen ? `<a class="blue" href="/app/${id}${publishedApps.some(row=>row.id===id&&row.has_pages)?'/records':''}" target="_blank" rel="noopener">${ui("打开应用","Open app")} v${app.published} ↗</a>` : ""}
         </div>
       </section>`;
     }).join("");

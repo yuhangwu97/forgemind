@@ -1,7 +1,7 @@
 //! Reviewed connector contracts. The browser selects action IDs, never an
 //! arbitrary URL, HTTP verb, token transport or response mapping.
 use super::{
-    Registration, Request, Tool,
+    Registration, Request, Tool, bitable,
     connection::{Application, Grant},
     decode, endpoint, register, validate_token, wecom,
 };
@@ -27,6 +27,22 @@ struct Action {
 }
 
 const ACTIONS: &[Action] = &[
+    Action {
+        id: bitable::GET,
+        system: "feishu",
+        method: "GET",
+        path: "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/batch_get",
+        name: "查询飞书多维表格记录",
+        description: "用记录编号查指定数据表，按勾选的列返回内容。需要读取记录权限和目标表的访问权。",
+    },
+    Action {
+        id: bitable::CREATE,
+        system: "feishu",
+        method: "POST",
+        path: "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records",
+        name: "新增飞书多维表格记录",
+        description: "审批后向指定数据表新增一行，只写入勾选的列，返回新记录编号。需要新增记录权限和目标表的编辑权。",
+    },
     Action {
         id: "feishu_department",
         system: "feishu",
@@ -146,6 +162,8 @@ pub struct Install {
     token: String,
     #[serde(default)]
     application: Option<Application>,
+    #[serde(default)]
+    bitable: Option<bitable::Table>,
 }
 
 fn origin(system: &str, input: &str) -> Result<String> {
@@ -169,6 +187,9 @@ fn origin(system: &str, input: &str) -> Result<String> {
 }
 
 fn definition(action: &Action, host: &str, install: &Install) -> Result<Registration> {
+    if let Some(table) = install.bitable.as_ref().and_then(|t| t.scope(action.id)) {
+        return table.registration(action.id);
+    }
     let reg = match action.system {
         "register" => openapi::bundled_action(
             include_str!("../../examples/request-register.yaml"),
@@ -253,6 +274,19 @@ fn definition(action: &Action, host: &str, install: &Install) -> Result<Registra
 fn select(input: &Install) -> Result<Vec<(&'static Action, Registration)>> {
     validate_token(&input.token)?;
     let host = origin(&input.system, input.origin.trim())?;
+    let read = input.actions.iter().any(|a| a == bitable::GET);
+    let write = input.actions.iter().any(|a| a == bitable::CREATE);
+    ensure!(
+        input.bitable.is_some() == (read || write),
+        "请选择多维表格操作，并核对数据表和字段"
+    );
+    if let Some(table) = &input.bitable {
+        table.validate(read, write)?;
+        ensure!(
+            input.token.is_empty() || !super::echoes(&json!(table), &input.token),
+            "表格配置不能包含访问令牌"
+        );
+    }
     if input.system == "wecom" {
         wecom::validate_grant(&input.department_ids, &input.token)?;
     } else if input.system == "feishu" && input.actions.iter().any(|a| a == "feishu_department") {
@@ -321,6 +355,9 @@ pub async fn install_preset(State(app): State<App>, Json(mut input): Json<Instal
         let host = origin(&input.system, input.origin.trim())?;
         application.check_public(&host)?;
         application.check_public(&input.assignee)?;
+        if let Some(table) = &input.bitable {
+            application.check_public(&json!(table).to_string())?;
+        }
         for id in &input.department_ids {
             application.check_public(id)?;
         }
@@ -329,6 +366,10 @@ pub async fn install_preset(State(app): State<App>, Json(mut input): Json<Instal
         None
     };
     let mut keys = app.tool_keys.write().await;
+    let bitable = input.bitable.take();
+    if let Some(table) = &bitable {
+        ensure_public_table(&keys, table)?;
+    }
     let mut installed = app
         .db(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -345,9 +386,10 @@ pub async fn install_preset(State(app): State<App>, Json(mut input): Json<Instal
                     action.name
                 );
                 let mut tool = register(&tx, reg)?;
+                tool.bitable=bitable.as_ref().and_then(|t| t.scope(action.id));
                 tx.execute(
-                    "UPDATE http_tools SET preset=? WHERE id=?",
-                    params![action.id, tool.id],
+                    "UPDATE http_tools SET preset=?,bitable=? WHERE id=?",
+                    params![action.id, json!(tool.bitable).to_string(),tool.id],
                 )?;
                 tool.preset = action.id.into();
                 installed.push(tool);
@@ -370,11 +412,33 @@ pub async fn install_preset(State(app): State<App>, Json(mut input): Json<Instal
     Ok(Json(json!({"tools":installed})))
 }
 
+fn ensure_public_table(keys: &super::connection::Keyring, table: &bitable::Table) -> Result<()> {
+    ensure!(
+        !keys.contains_secret(&json!(table).to_string()),
+        "表格配置不能包含已保存的授权资料"
+    );
+    Ok(())
+}
+
+pub(super) fn check_public_scope(tool: &Tool, token: &str) -> Result<()> {
+    if let Some(table) = &tool.bitable {
+        ensure!(
+            token.is_empty() || !super::echoes(&json!(table), token),
+            "表格配置不能包含访问令牌"
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn check_grant(tool: &Tool, system: &str) -> Result<()> {
     let action = ACTIONS
         .iter()
         .find(|a| a.id == tool.preset && a.system == system)
         .context("请选择同一个企业系统的预置操作")?;
+    if matches!(action.id, bitable::GET | bitable::CREATE) {
+        bitable::checked(tool)?;
+        return Ok(());
+    }
     let host = origin(system, "")?;
     ensure!(
         tool.method == action.method && tool.url == format!("{host}{}", action.path),
@@ -389,6 +453,14 @@ pub(super) fn check_target(tool: &Tool, request: &Request) -> Result<()> {
         .find(|a| a.id == tool.preset)
         .context("预置操作不可用")?;
     let target = request.url.origin().ascii_serialization();
+    if matches!(action.id, bitable::GET | bitable::CREATE) {
+        bitable::checked(tool)?;
+        ensure!(
+            target == FEISHU && action.method == request.method.as_str(),
+            "多维表格请求目标异常"
+        );
+        return Ok(());
+    }
     ensure!(
         origin(action.system, &target)? == target
             && tool.url == format!("{target}{}", action.path)
@@ -425,7 +497,12 @@ pub(super) fn project(
         "业务系统报告操作失败"
     );
     let result = match tool.preset.as_str() {
-        "task" | "create_task" | "approval" | "feishu_department" => {
+        "task"
+        | "create_task"
+        | "approval"
+        | "feishu_department"
+        | bitable::GET
+        | bitable::CREATE => {
             if body["code"] == 99991663 {
                 return Err(anyhow::anyhow!(super::AccessRejected(
                     "飞书访问令牌失效，请核对应用授权".into()
@@ -436,6 +513,9 @@ pub(super) fn project(
                 "飞书未确认成功，请核对令牌、应用权限与数据范围"
             );
             let data = &body["data"];
+            if matches!(tool.preset.as_str(), bitable::GET | bitable::CREATE) {
+                return bitable::project(tool, data, url);
+            }
             if tool.preset == "feishu_department" {
                 let dept = &data["department"];
                 let id = url

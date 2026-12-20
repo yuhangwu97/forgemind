@@ -357,6 +357,7 @@ impl Run {
         notify: Option<&str>,
         frame: Frame,
         grants: Option<Grants>,
+        submitted: Option<&str>,
     ) -> Result<()> {
         ensure!(self.approval.is_none(), "每个工作流只能发起一次审批");
         let (tool, preview) = match graph
@@ -375,8 +376,14 @@ impl Run {
         self.approval = Some(Approval {
             node_id: node.id.clone(),
             next: node.next.clone(),
-            delivery: crate::delivery::preflight(app, &self.flow, &frame.text, grants.as_ref())
-                .await?,
+            delivery: crate::delivery::preflight(
+                app,
+                &self.flow,
+                &frame.text,
+                submitted.unwrap_or(&self.question),
+                grants.as_ref(),
+            )
+            .await?,
             grants,
             text: frame.text,
             searched: frame.searched,
@@ -637,6 +644,7 @@ impl Run {
         graph: &Graph,
         active: &mut Active,
         run_id: Option<i64>,
+        submitted: Option<&str>,
     ) -> Result<Option<String>> {
         self.flow.validate()?;
         // Freeze the whole connection set before the first read, including
@@ -755,8 +763,17 @@ impl Run {
                     detail
                 }
                 Action::Approval { prompt, notify } => {
-                    self.pause(app, graph, node, prompt, notify.as_deref(), frame, grants)
-                        .await?;
+                    self.pause(
+                        app,
+                        graph,
+                        node,
+                        prompt,
+                        notify.as_deref(),
+                        frame,
+                        grants,
+                        submitted,
+                    )
+                    .await?;
                     self.note(active, "等待人工审批".into());
                     return Ok(None);
                 }
@@ -936,14 +953,18 @@ async fn execute(app: &App, mut run: Run, key: &str, run_id: Option<i64>) -> Run
             {
                 Ok(projected) => {
                     let original = std::mem::replace(&mut run.question, projected);
-                    let result = run.graph(app, key, &graph, &mut active, run_id).await;
+                    // Only the server-side follow-up rule evaluator can inspect
+                    // these answers. Templates still see the projected inputs.
+                    let result = run
+                        .graph(app, key, &graph, &mut active, run_id, Some(&original))
+                        .await;
                     run.question = original;
                     result
                 }
                 Err(e) => Err(e),
             }
         } else {
-            run.graph(app, key, &graph, &mut active, run_id).await
+            run.graph(app, key, &graph, &mut active, run_id, None).await
         }
     } else if run_id.is_some() {
         Err(anyhow::anyhow!("非图工作流无法从审批处继续"))

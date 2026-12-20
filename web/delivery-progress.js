@@ -9,7 +9,7 @@ const deliveryProgress = (() => {
     const t = (zh,english) => en ? english : zh;
     const section = document.createElement("section");
     const caption = document.createElement("strong");
-    const count=progress.steps.filter(p=>p.status==="done").length;
+    const count=progress.steps.filter(p=>["done","skipped"].includes(p.status)).length;
     caption.textContent = t("后续办理进度","Follow-up progress")+" · "+count+"/"+progress.steps.length;
     section.append(caption);
     const list = document.createElement("ol");
@@ -19,12 +19,15 @@ const deliveryProgress = (() => {
       if (!step.parallel) group++;
       const row=document.createElement("li");
       const state=({done:step.confirm?t("已确认办结","Confirmed"):t("已取得回执","Receipt received"),
+        skipped:t("不符合条件，已跳过","Skipped by rule"),scheduled:t("等待定时启动","Scheduled"),
         check:t("待管理员核对","Needs verification"),
         confirm:t("待确认办结","Awaiting completion"),
         overdue:t("超期，待管理员核实","Overdue, awaiting verification"),
         pending:t("未开始","Pending"),running:t("执行中","Running")})[step.status];
-      row.className = step.status==="done" ? "done" : step.status==="pending" ? "" : "active";
-      const time=step.due_at && step.status!=="done" ?
+      row.className = ["done","skipped"].includes(step.status) ? "done" : step.status==="pending" ? "" : "active";
+      const time=step.status==="scheduled"&&step.start_at ?
+        t("计划启动 ","Scheduled ")+new Date(step.start_at*1000).toLocaleString(en?"en-GB":"zh-CN",{hour12:false}) :
+        step.due_at && step.status!=="done" ?
         t("截止 ","Due ")+new Date(step.due_at*1000).toLocaleString(en?"en-GB":"zh-CN",{hour12:false}) : "";
       row.textContent=[t("第 "+group+" 组","Group "+group),step.name,state,step.reference,time].filter(Boolean).join(" · ");
       list.append(row);

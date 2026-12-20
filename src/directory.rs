@@ -202,7 +202,8 @@ pub(crate) fn list(db: &Connection, viewer: &Identity, detailed: bool) -> Result
       json_extract(w.published,'$.handoff_only') IS 1, json_type(r.data,'$.approval') IS 'object',
       json_type(w.published,'$.flow.workspace') IS 'object',
       CASE WHEN json_extract(r.data,'$.delivery.status')='confirm' AND json_extract(r.data,'$.delivery.due_at')<=unixepoch()
-        THEN 'overdue' ELSE json_extract(r.data,'$.delivery.status') END
+        THEN 'overdue' ELSE json_extract(r.data,'$.delivery.status') END,
+      coalesce(json_array_length(w.published,'$.flow.workspace.pages'),0)>0
       FROM workflows w LEFT JOIN favorites f ON f.workflow=w.id AND f.owner=?1
       LEFT JOIN runs r ON r.id=(SELECT id FROM runs WHERE owner=?1 AND source='api' AND workflow=w.id
         AND (json_extract(data,'$.release')=json_extract(w.published,'$.release')) ORDER BY id DESC LIMIT 1)
@@ -224,6 +225,7 @@ pub(crate) fn list(db: &Connection, viewer: &Identity, detailed: bool) -> Result
                 item["run"] = json!(r.get::<_, Option<i64>>(5)?);
             }
             item["has_workspace"] = json!(r.get::<_, bool>(13)?);
+            item["has_pages"] = json!(r.get::<_, bool>(15)?);
             let status = if let Some(phase) = r.get::<_, Option<String>>(14)? {
                 Some(phase)
             } else if r.get::<_, Option<String>>(9)?.is_some() {

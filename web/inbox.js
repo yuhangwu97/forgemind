@@ -2,6 +2,32 @@
 
 // The Studio and the reviewer portal share one list and filters. Detail dialogs
 // re-read the authoritative record and enforce the permissions of that page.
+const deliveryRules = (() => {
+  const ui = (zh,en) => window.fmLang === "en" ? en : zh;
+  const duration = m => !m ? ui("不限时","No deadline") :
+    m%1440===0 ? ui(m/1440+" 天",m/1440+" d") :
+    m%60===0 ? ui(m/60+" 小时",m/60+" h") : ui(m+" 分钟",m+" min");
+  const operators={
+    eq:ui("等于","equals"),ne:ui("不等于","is not"),contains:ui("包含","contains"),
+    gte:ui("大于等于","at least"),lte:ui("小于等于","at most"),
+    present:ui("已填写","is set"),absent:ui("未填写","is empty"),
+  };
+  const caption=f=>inputFields.label(f)+(f.display?.control==="items"?
+    f.display.priced?ui(" · 合计金额（元）"," · Total (CNY)"):ui(" · 总数量"," · Total quantity"):"");
+  function ruleLabel(p,fields=[]) {
+    const labels=[];
+    if (p.when) {
+      const {field,op,value}=p.when;
+      const f=fields.find(v=>v.name===field);
+      const name=f?caption(f):p.branch?.label&&p.branch.label!==field?p.branch.label:inputFields.label({name:field});
+      labels.push([name,operators[op],value].filter(Boolean).join(" "));
+    }
+    if (p.delay_minutes) labels.push(ui("延后 ","Delay ")+duration(p.delay_minutes));
+    return labels.join(" · ");
+  }
+  return {duration,operators,caption,ruleLabel};
+})();
+
 const businessInbox = (() => {
   const t = (zh, en) => window.fmLang === "en" ? en : zh;
   const pageSize = 12;
@@ -98,6 +124,8 @@ const businessInbox = (() => {
     indexOf(before) !== indexOf(after) || attemptOf(before) !== attemptOf(after) ||
     before.handoff_count !== after.handoff_count || before.decision_count !== after.decision_count ||
     before.external_reference !== after.external_reference);
+  const staleReason = () => t("流程或申请权限已变更。请拒绝旧申请，由有权限的同事按当前流程重新提交。此次不会发送业务请求。",
+    "The workflow or access has changed. Reject this request and ask an authorized colleague to resubmit. Nothing will be sent.");
   const approveLabel = (run) => awaitingOthers(run)
     ? t("同意会签", "Sign off") : forwards(run)
     ? t("通过并转交下一级", "Approve and forward") : t("通过并执行", "Approve and execute");
@@ -115,7 +143,7 @@ const businessInbox = (() => {
     if (delivery === "confirm") return t("待经办人办结","Awaiting completion");
     if (delivery === "check") return t("后续执行待核对", "Check follow-up");
     if (delivery === "running" || delivery === "pending") return t("后续执行中", "Following up");
-    if (delivery === "done") return t("已取得全部回执", "All receipts in");
+    if (delivery === "done") return t("后续办理已完成", "Follow-up complete");
     return accepted(run) ? t("已受理", "Accepted") : status(run.status);
   }
 
@@ -244,6 +272,7 @@ const businessInbox = (() => {
   function bindDecision(run, root, note, accept, decline) {
     root.querySelector(".fm-plan-confirm")?.remove();
     if (!run.can_decide) return;
+    if (run.approval_stale) return;
     let consent;
     if (run.approval?.delivery?.steps?.length) {
       consent = document.createElement("label");
@@ -251,7 +280,7 @@ const businessInbox = (() => {
       const check = element(consent,"input","");
       check.type = "checkbox";
       check.name = "confirm_delivery";
-      element(consent,"span","",t("我已核对主单和 "+run.approval.delivery.steps.length+" 项自动操作的目标与内容，同意按下方并行分组与办结条件执行。",
+      element(consent,"span","",t("我已核对主单和 "+run.approval.delivery.steps.length+" 项后续操作的执行条件、目标与内容，同意按下方分组、延时和办结规则执行。",
         "I verified the main request and all "+run.approval.delivery.steps.length+" actions. Follow the listed grouping and completion rules."));
       (note.closest(".field") || root.querySelector('label[for="note"]')).before(consent);
     }
@@ -505,15 +534,24 @@ const businessInbox = (() => {
         const progress = run.delivery?.steps?.[i];
         const line = element(plan,"div","");
         element(line,"b","", (i+1)+" · "+step.name);
-        const rules = [step.parallel && t("与上一项同时启动","Starts with previous"),
+        if (step.branch) element(line,"b","",step.branch.matched?t("符合条件","Matches"):t("条件不符，跳过此项","Rule not met, skip this step"));
+        const route=deliveryRules.ruleLabel(step);
+        if(route) element(line,"div","",route);
+        if(step.branch?.matched===false) {
+          element(line,"small","",t("本次不发送该请求，其他任务照常办理。","No request will be sent for this step. Other tasks may proceed."));
+          continue;
+        }
+        const rules = [step.parallel && t("与上一项并行","Runs in parallel"),
           step.confirm && t("须确认办结","Completion required"),
           step.timeout_minutes && t(step.timeout_minutes+" 分钟时限",step.timeout_minutes+" min deadline")].filter(Boolean);
         if (rules.length) element(line,"div","",rules.join(" · "));
         element(line,"div","",step.instruction);
+        if(progress?.status==="scheduled")
+          element(line,"div","",t("计划启动 ","Scheduled ")+new Date(progress.start_at*1000).toLocaleString());
         if (progress && ["confirm","overdue"].includes(progress.status))
           element(line,"div",progress.status==="overdue"?"error":"",progress.status==="overdue"?t("已超期","Overdue"):t("待办结","Awaiting completion"));
         element(line,"small","",step.url);
-        if (progress) element(line,"div",progress.status === "check" ? "error" : "",
+        if (progress && progress.status!=="scheduled") element(line,"div",progress.status === "check" ? "error" : "",
           progress.reference || ({running:t("执行中","Running"),check:t("请核对原单","Check destination"),pending:t("未开始","Pending")})[progress.status]);
       }
     }
@@ -841,7 +879,7 @@ const businessInbox = (() => {
   }
 
   return {
-    decisionKey, decisionBody, bindDecision, changed, approveLabel, progressPanel, recoveryPanel, bindRecovery, recoveryBody,
+    decisionKey, decisionBody, bindDecision, changed, staleReason, approveLabel, progressPanel, recoveryPanel, bindRecovery, recoveryBody,
     load, poll, count, setBusiness, portal, status, accepted, workflowStatus, writePanel,
     officeName, officeSource, officeStatus, officeSummary, basisText, planningText, overdue, stage, formatTime,
     render: () => '<div class="page"><section id="business-inbox"></section></div>',

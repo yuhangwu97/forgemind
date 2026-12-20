@@ -27,6 +27,16 @@ fn item(
     let manage = can_manage(viewer, owner);
     row["status"] = super::journal::displayed(&row, time);
     row["current"] = json!(current);
+    for (i, step) in job.steps.iter().enumerate() {
+        if step.status == Status::Confirm
+            && step
+                .due_at
+                .is_some_and(|due| due > time && due <= time + 86400)
+        {
+            row["steps"][i]["due_soon"] = json!(true);
+            row["due_soon"] = json!(true);
+        }
+    }
     let mut resolve = false;
     let mut lookup = false;
     for index in job.group() {
@@ -69,18 +79,27 @@ pub(super) async fn list(
     let viewer = auth::current();
     let scope = crate::history::run_owner(viewer.clone())?;
     let keys = app.tool_keys.clone().read_owned().await;
-    let (items, total, checks) = app
+    let (items, total, checks, due_soon) = app
         .db(move |db| {
             ensure!(filter.q.chars().count() <= 128, "查询内容最多 128 字");
-            ensure!(matches!(filter.status.as_str(), ""|"all"|"active"|"check"|"done"|"confirm"|"overdue"), "请选择正确的执行状态");
+            ensure!(matches!(filter.status.as_str(), ""|"all"|"active"|"soon"|"scheduled"|"check"|"done"|"confirm"|"overdue"), "请选择正确的执行状态");
             let tx = db.transaction()?;
+            // A parallel sibling may already be overdue or awaiting review.
+            // Check each remaining deadline, not just the group's earliest.
+            let soon = "json_extract(data,'$.delivery.due_at')<=unixepoch()+86400 AND EXISTS(
+                    SELECT 1 FROM json_each(data,'$.delivery.steps') t
+                    WHERE json_extract(t.value,'$.status')='confirm'
+                      AND json_extract(t.value,'$.due_at') BETWEEN unixepoch()+1 AND unixepoch()+86400)";
             let mut stmt = tx.prepare(&format!(
                 "SELECT json_extract(data,'$.delivery'),workflow,version,owner,{},
-              count(*) OVER (), count(*) FILTER (WHERE ({STATUS_SQL})='check') OVER ()
+              count(*) OVER (), count(*) FILTER (WHERE ({STATUS_SQL})='check') OVER (),
+              count(*) FILTER (WHERE {soon}) OVER ()
              FROM runs WHERE json_type(data,'$.delivery')='object' AND (?1 IS NULL OR owner=?1)
                AND (?2 IS NULL OR workflow=?2)
                AND (?3 IN ('','all') OR ({STATUS_SQL})=?3 OR
-                    (?3='active' AND ({STATUS_SQL}) IN ('pending','running')))
+                    (?3='active' AND ({STATUS_SQL}) IN ('pending','running')) OR
+                    (?3='soon' AND {soon}) OR
+                    (?3='scheduled' AND json_extract(data,'$.delivery.wake_at') IS NOT NULL))
                AND (?4='' OR instr(lower('#'||id||' '||json_extract(data,'$.delivery.name')||' '||
                     json_extract(data,'$.delivery.source_id')||' '||json_extract(data,'$.delivery.record_id')),?4)>0 OR
                     EXISTS(SELECT 1 FROM json_each(data,'$.delivery.steps') s WHERE
@@ -88,16 +107,19 @@ pub(super) async fn list(
                          coalesce(json_extract(s.value,'$.reference'),'')),?4)>0))
              ORDER BY CASE ({STATUS_SQL})
                 WHEN 'check' THEN 0 WHEN 'overdue' THEN 1 WHEN 'confirm' THEN 2 WHEN 'done' THEN 4 ELSE 3 END,
+                CASE WHEN ?3='scheduled' THEN json_extract(data,'$.delivery.wake_at')
+                     ELSE json_extract(data,'$.delivery.due_at') END ASC NULLS LAST,
                 json_extract(data,'$.delivery.updated_at') DESC, id DESC LIMIT 100 OFFSET ?5",
                 approvals::CURRENT
             ))?;
             let mut rows = stmt.query(rusqlite::params![scope, filter.workflow, filter.status,
                 filter.q.trim().to_ascii_lowercase(), filter.offset])?;
-            let (mut total, mut checks) = (0i64, 0i64);
+            let (mut total, mut checks, mut due_soon) = (0i64, 0i64,0i64);
             let mut items = vec![];
             while let Some(r) = rows.next()? {
                 total = r.get(5)?;
                 checks = r.get(6)?;
+                due_soon=r.get(7)?;
                 let job: Job = serde_json::from_str(&r.get::<_, String>(0)?)?;
                 let mut current = r.get::<_, bool>(4)?;
                 if current
@@ -115,11 +137,11 @@ pub(super) async fn list(
                     current,
                 ));
             }
-            Ok((items, total, checks))
+            Ok((items, total, checks,due_soon))
         })
         .await?;
     Ok(Json(
-        json!({"items":items,"total":total,"checks":checks,"approver_protected":approvals::protected()}),
+        json!({"items":items,"total":total,"checks":checks,"due_soon":due_soon,"approver_protected":approvals::protected()}),
     ))
 }
 

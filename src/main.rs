@@ -380,6 +380,7 @@ async fn main() -> Result<()> {
     let _workspace = approvals::recover(&app, team)?;
     let access = auth::Access::new(&app, origin.is_some(), team)?;
     tokio::spawn(automation::worker(app.clone()));
+    tokio::spawn(delivery::worker(app.clone()));
     eprintln!(
         "ForgeMind Studio  http://127.0.0.1:{port}  ·  {}",
         app.path.display()

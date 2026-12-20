@@ -327,6 +327,7 @@ async function openReview(id) {
   <p class="sm" translate="no">${reviewSource(r)}${receipt || write ? "" : " · " + edge}</p>
   ${progress?.outerHTML || ""}
   ${waiting && !canDecide ? `<p class="review-readonly">${ui("请等待当前审批人处理。你可以随时回到这里查看进度。", "Waiting for the current reviewer. Check back here for updates.")}</p>` : ""}
+  ${r.can_decide && r.approval_stale ? `<p class="error">${esc(businessInbox.staleReason())}</p>` : ""}
   ${r.can_cancel ? `<p class="error">${ui("申请权限、流程或审批人已变更。请填写原因终止申请，不会发送业务请求。", "A reviewer is unavailable. Explain why you are closing this request. No write will be sent.")}</p>` : ""}
   ${request}
   ${notice ? `<h3>${esc(notice.title)}</h3><p class="${notice.warning ? "error" : "story"}">${esc(notice.label)}</p>${notice.text ? `<pre id="approvalMessage" translate="no">${esc(notice.text)}</pre>` : ""}` : ""}
@@ -360,7 +361,7 @@ async function openReview(id) {
     canDecide
       ? r.can_cancel ? btn(ui("终止申请", "Close request"), "x", "reject:" + id, "border error")
         : btn("拒绝", "x", "reject:" + id, "border error") +
-          btn(businessInbox.approveLabel(r), "check", "approve:" + id, "primary")
+          (r.approval_stale ? "" : btn(businessInbox.approveLabel(r), "check", "approve:" + id, "primary"))
       : btn("关闭", "", "close", "border") +
         (recovery ? btn(ui("确认核对结果", "Confirm outcome"), "check", "resolveRun:" + id, "primary") : ""),
   );

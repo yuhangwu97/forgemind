@@ -53,7 +53,8 @@ const appLibrary = (() => {
         : mode==="saved"?t("点击应用右侧的星标，即可收藏。","Use the star on an app to save it."):t("提交申请后，常用应用会出现在这里。","Apps appear here after submission.")));
       for (const app of data) {
         const card=create("div","","library-card"),link=create("a",app.name,"library-open");
-        link.href="/app/"+app.id;link.translate=false;
+        const application="/app/"+app.id;
+        link.href=application+(app.has_pages?"/records":"");link.translate=false;
         const star=create("button",app.favorite?"★":"☆","library-star");
         star.type="button";
         star.setAttribute("aria-pressed",String(app.favorite));
@@ -69,13 +70,14 @@ const appLibrary = (() => {
         const row=create("div","","library-info");
         row.append(create("small","v"+app.version));
         if(app.has_workspace) {
-          const records=create("a",t("业务台账","Records"));
-          records.href=link.href+"/records";
+          const records=create("a",app.has_pages?t("填写申请","Apply"):t("业务台账","Records"));
+          records.href=application+(app.has_pages?"":"/records");
+          if(app.handoff_only&&app.has_pages) records.hidden=true;
           row.append(records);
         }
         if(app.run) {
           const progress=create("a","#"+app.run+" · "+(states[app.status]||t("查看进度","View progress")));
-          progress.href=link.href+"?request="+app.run;
+          progress.href=application+"?request="+app.run;
           if(app.status==="returned") progress.className="needs-update";
           row.append(progress);
         } else row.append(create("small",app.handoff_only?t("从上一步进入","From previous step"):t("打开办理","Open app")));

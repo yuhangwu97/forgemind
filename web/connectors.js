@@ -433,7 +433,7 @@ const connectorHub = (() => {
     : dshTool(t)?.scenario ? "dsh-demo"
     : ["department","wecom_member"].includes(t.preset) ? origin(t) + " · WeCom"
     : t.preset === "instance" ? origin(t) + " · DingTalk"
-    : ["feishu_department", "approval", "task", "create_task"].includes(t.preset) ? origin(t) + " · Feishu" : origin(t);
+    : ["feishu_department", "approval", "task", "create_task","bitable_get","bitable_create"].includes(t.preset) ? origin(t) + " · Feishu" : origin(t);
   const canProbe = (t) => !reserved(t) && read(t) && !t.mcp_tool;
   const checks = new Map();
   let selection = new Set(), previousScope, term = "", filter = "";
@@ -443,10 +443,10 @@ const connectorHub = (() => {
     return {
       feishu: {
         name: ui("飞书", "Feishu"), icon: "send",
-        caption: ui("部门 · 审批 · 任务查询与创建", "Departments · Approvals · Tasks"),
+        caption: ui("多维表格 · 部门 · 审批 · 任务", "Base · Departments · Approvals · Tasks"),
         grant: ui("飞书租户令牌", "Feishu tenant access token"),
-        help: ui("使用本企业应用的 tenant_access_token，任务和审批分别授权。", "Use a tenant_access_token with the appropriate task or approval scopes."),
-        actions: ["feishu_department", "approval", "task", "create_task"],
+        help: ui("使用本企业应用的 tenant_access_token，按所选操作分别授权。", "Use a tenant_access_token with the required scopes."),
+        actions: ["feishu_department", "approval", "task", "create_task","bitable_get","bitable_create"],
       },
       dingtalk: {
         name: ui("钉钉", "DingTalk"), icon: "circle-check",
@@ -574,6 +574,7 @@ const connectorHub = (() => {
             <small>${esc(op.description)}</small><code>${esc(op.method + " " + op.path)}</code>
             <small class="preset-exists" hidden>${ui("该地址已有操作，请到列表中核对。", "Already registered at this address. Review the existing entry.")}</small>
           </span></label>${nativeMarketplace.existing(op,available)}`).join("")}</div>
+        ${id==="feishu" ? nativeMarketplace.tableSetup() : ""}
         <div id="presetAssignee" hidden>${field(ui("指派给", "Assign all tasks to"),
           '<input id="presetOwner" autocomplete="off" maxlength="80" spellcheck="false" placeholder="ou_…">',
           ui("填写当前飞书应用中的负责人 Open ID，审批后将向此人创建任务。", "The assignee's Open ID in this Feishu app. Approved tasks will go to this person."))}</div>
@@ -616,6 +617,7 @@ const connectorHub = (() => {
       available[0].checked = true;
       available[0].dataset.defaulted = "1";
     }
+    nativeMarketplace.refreshTable(boxes);
     $("presetAssignee").hidden = !boxes.some((b) => b.value === "create_task" && b.checked);
     if ($("presetAssignee").hidden) $("presetOwner").value = "";
     if ($("feishuScope")) {
@@ -624,7 +626,7 @@ const connectorHub = (() => {
     }
     $("presetAccess").hidden = !available.length;
     q('#dialog [data-do="presetSave"]').hidden = !available.length;
-    q('#dialog [data-do="presetExisting"]').hidden = available.length === boxes.length;
+    q('#dialog [data-do="presetExisting"]').hidden = available.length === boxes.length && !tools.some(t=>t.bitable && operations.some(op=>op.id===t.preset));
   }
   document.addEventListener("close", (event)=>{
     if(event.target.id==="dialog" && !event.target.open)
@@ -665,6 +667,7 @@ const connectorHub = (() => {
     if (system.id === "wecom" && (!department_ids.length || department_ids.length > 64 ||
       new Set(department_ids).size !== department_ids.length || department_ids.some((v) => !/^[1-9][0-9]{0,14}$/.test(v))))
       throw Error(ui("请填写 1 至 64 个不同的正整数部门编号，每个最多 15 位，不能以 0 开头。", "Enter 1–64 distinct department IDs, each 1–15 digits with no leading zero."));
+    const bitable = nativeMarketplace.readTable(actions);
     const application = $("grantMode")?.value === "app" ? grantInput() : undefined;
     const token = application ? "" : $("presetToken").value.trim();
     $("presetToken").value = "";
@@ -672,7 +675,7 @@ const connectorHub = (() => {
     controls.forEach((el) => { el.disabled = true; });
     let result;
     try {
-      result = await api("/tools/presets", "POST", { system: system.id, actions, origin: url, assignee, token, department_ids, application });
+      result = await api("/tools/presets", "POST", { system: system.id, actions, origin: url, assignee, token, department_ids, application, bitable });
     } finally {
       controls.forEach((el) => { el.disabled = false; });
     }
@@ -856,6 +859,7 @@ const connectorHub = (() => {
       </div>
       <div class="hub-more">
         ${t.description ? `<p class="muted" translate="no">${esc(t.description)}</p>` : ""}
+        ${nativeMarketplace.mappingSummary(t)}
         ${t.preset === "create_task" ? `<small>${ui("指派给", "Assign to")} <code>${esc(t.request_schema.body.properties.assignee.const)}</code></small>` : ""}
         ${t.connection ? grantInfo(t) : ""}
         ${check && !check.ok ? `<small class="error">${esc(diagnosis(check))}</small>` : ""}
@@ -1064,7 +1068,7 @@ const connectorHub = (() => {
     showDialog(
       ui("验证查询", "Check lookup"),
       `<div id="hubProbe">
-        <b translate="no">${esc(t.name)}</b><code class="hub-origin">GET ${esc(t.url)}</code>
+        <b translate="no">${esc(t.name)}</b><code class="hub-origin">${t.preset==="bitable_get"?ui("POST（只读）","POST (read-only)"):"GET"} ${esc(t.url)}</code>
         <p>${ui("将向以上地址发送一次真实查询。请使用获准的测试数据，确认接口只读后再发送。验证仅展示状态，不保留查询内容。",
           "Sends a real request. Use authorized test data and verify that the operation is read-only. Only status is shown. ForgeMind saves no query data.")}</p>
         ${nativeMarketplace.hint(t) ? "<p class='native-guide'>"+nativeMarketplace.hint(t)+"</p>" : ""}

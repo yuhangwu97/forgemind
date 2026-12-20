@@ -468,6 +468,8 @@ impl Review {
             .into_iter()
             .filter(|name| !self.voted(name))
             .collect();
+        let stale = status == "waiting" && !valid;
+        out["approval_stale"] = json!(stale);
         out["can_cancel"] = json!(can_cancel);
         out["can_decide"] = json!(can_decide);
         out["can_return"] = json!(can_return);

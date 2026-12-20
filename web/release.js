@@ -54,7 +54,7 @@ const releaseDesk=(()=>{
       (detail?'<div class="release-ops">'+detail+"</div>":"")+deliveryDesk.releaseSummary(w)+applicationStudio.preflight(w)+impacts+history(w)+"</div>";
   }
   function success(w){
-    const link="/app/"+w.id;
+    const link="/app/"+w.id+(w.flow.workspace?.pages?.length?"/records":"");
     showDialog(ui("应用已发布","Published"),'<h2>'+esc(w.flow.name)+" · v"+w.version+'</h2><p class="desc">'+
       (entry.handoff_only?ui("员工从上一步回执继续办理。","Start from the preceding receipt."):
         ui("授权同事已可从「我的应用」办理，链接仅在能访问本工作区的网络内有效。","Available in My apps. This link requires access to your workspace network."))+

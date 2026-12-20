@@ -2,15 +2,19 @@
 
 <div align="center">
 
-# Build workflows with AI. Keep the final say.
+# Turn a team process into an app
 
 **[Try the interactive demo](https://yuhangwu97.github.io/forgemind/?lang=en#demo)** · [Explore the editor](https://yuhangwu97.github.io/forgemind/workflows.html#edit-demo) · [Run locally](#run-locally) · [Read the guide](docs/studio.en.md) · [中文](README.md)
 
 </div>
 
-> “Pine Labs wants a trial for 20 people. Extract the company and seat count, ask me to confirm, then open a ticket and return its ID.”
+**Seven requests, four venues and one missing quote.** Open the event dashboard and select **Needs attention** to find the request. The applicant can submit a correction while the manager follows the next approval on the board.
 
-**ForgeMind is a self-hosted AI workflow studio.** Describe the task, connect your documents and APIs, and inspect the steps on a canvas. Before a write, a reviewer can see the destination and the exact request. Approval lets the workflow continue. Rejection stops it.
+**ForgeMind is a self-hosted workspace for business apps.** Describe a process and refine the suggested fields, review stages and pages. Preview what each role can see before publishing. An administrator can connect your systems and limit access to specific operations, including selected columns in a Feishu Base table.
+
+![An event supplies app with seven requests and a breakdown by venue](docs/app-overview.png)
+
+For [employee onboarding](docs/delivery.md), ship a laptop only to remote hires. Schedule training after the required handoffs are complete. Open the original request to check deadlines, skipped tasks and receipts.
 
 [Try the contract check →](https://yuhangwu97.github.io/forgemind/?lang=en#demo) The demo runs entirely in your browser with sample data. No account, install or model key required.
 

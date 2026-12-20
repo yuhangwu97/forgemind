@@ -150,7 +150,7 @@ function controls() {
   $("records").hidden = !app?.has_workspace;
   if (app?.has_workspace) {
     $("records").href = "/app/"+id+"/records";
-    $("records").textContent = textFor("业务台账","Records");
+    $("records").textContent = app.has_pages?textFor("应用首页","Home"):textFor("业务台账","Records");
   }
   $("myRequests").disabled = busy;
   $("fill").hidden = !app?.input_form || !!app?.handoff_only;

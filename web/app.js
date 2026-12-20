@@ -591,7 +591,7 @@ function services() {
         ? list
             .map(
               (w) =>
-                `<details ${w.id === entry.id || list.length === 1 ? "open" : ""}><summary>${I("chevron-right", "chev")} ${esc(w.published_name)}　${tag("已发布 v" + w.published, true)}　<code>flow_${w.id}</code></summary><div class="app-links"><a href="/app/${w.id}" target="_blank" rel="noopener">${I("arrow-up-right")} 打开应用</a>${btn("复制本机链接", "copy", "appUrl:" + w.id, "border")}</div><pre>${esc(endpoint(w.id))}</pre>${btn("复制请求", "copy", "curl:" + w.id, "border")} ${state.me.role==="admin"?btn("撤回发布", "", "off:" + w.id):""}</details>`,
+                `<details ${w.id === entry.id || list.length === 1 ? "open" : ""}><summary>${I("chevron-right", "chev")} ${esc(w.published_name)}　${tag("已发布 v" + w.published, true)}　<code>flow_${w.id}</code></summary><div class="app-links"><a href="/app/${w.id}${w.has_pages?'/records':''}" target="_blank" rel="noopener">${I("arrow-up-right")} 打开应用</a>${btn("复制本机链接", "copy", "appUrl:" + w.id, "border")}</div><pre>${esc(endpoint(w.id))}</pre>${btn("复制请求", "copy", "curl:" + w.id, "border")} ${state.me.role==="admin"?btn("撤回发布", "", "off:" + w.id):""}</details>`,
             )
             .join("")
         : `<p class="empty">还没有已发布的工作流。</p>`) +
@@ -896,6 +896,7 @@ async function action(a) {
       break;
     }
     case "close":
+      if ($("pb") && !$("pb").canClose()) return;
       $("dialog").close();
       break;
     case "dismiss":
@@ -1057,7 +1058,7 @@ async function action(a) {
       break;
     }
     case "appUrl":
-      await copy(location.origin + "/app/" + n);
+      await copy(location.origin + "/app/" + n+(state.flows.find(w=>w.id===n)?.has_pages?"/records":""));
       break;
     case "curl":
       await copy(endpoint(n));
@@ -1111,6 +1112,9 @@ async function action(a) {
       break;
   }
 }
+$("dialog").addEventListener("cancel",e=>{
+  if ($("pb") && !$("pb").canClose())e.preventDefault();
+});
 let pending = false;
 async function dispatch(a) {
   if (pending) {

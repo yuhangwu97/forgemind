@@ -25,6 +25,7 @@
   width:100%; margin-top:8px; border-radius:10px; white-space:normal; justify-content:start;
   border:1px solid var(--line); gap:3px; font-size:13px;
 }
+.dl-soon {display:inline-block;width:fit-content;padding:3px 7px;border-radius:6px;background:#fff2d7;color:#87410c;font-weight:500;font-size:12px}
 .dl-row[aria-pressed="true"] { background:var(--wash); color:var(--blue); border-color:var(--blue)!important }
 #dl-detail li { border-block-start:1px solid var(--line); padding:12px 0 }
 #dl-detail summary { cursor:pointer; color:var(--blue); font-size:13px }
@@ -120,3 +121,12 @@
  .dl-task-title strong { flex-basis:120px }
  .dl-stage-head { gap:6px }
 }
+
+/* A collapsed summary keeps all parallel steps in view on a laptop. */
+.dl-conditions {grid-column:1/-1;border-top:1px solid var(--line);padding-top:6px}
+.dl-conditions summary {color:var(--blue);cursor:pointer;font-size:13px}
+.dl-condition-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:8px;margin-block:10px}
+.dl-condition-fields .field {min-width:0;margin:0}
+.dl-condition-fields .field>span {font-weight:500;font-size:12px}
+.dl-condition-fields :is(select,input) {min-width:0;width:100%;font-size:13px;min-height:34px;padding:6px}
+#dl-detail .dl-route {font-size:13px;background:var(--wash);padding:6px 10px;border-radius:8px;color:var(--blue)}

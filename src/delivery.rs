@@ -2,6 +2,7 @@
 //! No field in the original application is implicitly forwarded to another system.
 mod journal;
 mod recovery;
+mod rules;
 mod tickets;
 
 use crate::{
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
-pub(crate) use journal::{attach, execute, public_progress, recover};
+pub(crate) use journal::{attach, execute, public_progress, recover, worker};
 
 // The earliest outstanding deadline lives in the journal. A read needs no
 // timer, process-local clock state, or database write to expose expiry.
@@ -58,13 +59,20 @@ pub(crate) struct Step {
     confirm: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     timeout_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<rules::Condition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delay_minutes: Option<u32>,
 }
 
 impl Step {
-    fn target(&self, name: &str, url: &str) -> Value {
+    fn target(&self, name: &str, url: &str, branch: Option<&rules::Branch>) -> Value {
         let mut target = json!(self);
         target["name"] = json!(name);
         target["url"] = json!(url);
+        if let Some(branch) = branch {
+            target["branch"] = json!(branch);
+        }
         target
     }
 }
@@ -100,6 +108,10 @@ pub(crate) fn validate(flow: &Flow) -> Result<()> {
     let mut used: HashSet<&str> = graph.bindings().map(|(id, _)| id).collect();
     let mut width = 0;
     for item in plan {
+        ensure!(
+            item.delay_minutes.is_none_or(|n| (1..=43200).contains(&n)),
+            "延时需为 1 分钟至 30 天"
+        );
         if item.parallel {
             ensure!(
                 (1..3).contains(&width),
@@ -337,6 +349,18 @@ fn destinations(db: &Connection, flow: &Flow, profile: &Profile) -> Result<Vec<T
 pub(crate) fn check_bindings(db: &Connection, flow: &Flow) -> Result<()> {
     if flow.delivery.is_some() {
         validate(flow)?;
+        let conditions: Vec<_> = flow
+            .delivery
+            .iter()
+            .flatten()
+            .filter_map(|s| s.when.as_ref())
+            .collect();
+        if !conditions.is_empty() {
+            let fields = rules::fields(db, flow)?;
+            for c in conditions {
+                c.spec(&fields)?;
+            }
+        }
         destinations(db, flow, &Profile::load(db, flow)?)?;
     }
     Ok(())
@@ -345,8 +369,13 @@ pub(crate) fn check_bindings(db: &Connection, flow: &Flow) -> Result<()> {
 pub(crate) fn authorized(db: &Connection, flow: &Flow, keys: &Keyring) -> Result<()> {
     for step in flow.delivery.iter().flatten() {
         ensure!(
-            !keys.contains_secret(&step.instruction),
-            "办理说明中不能包含连接凭据"
+            !keys.contains_secret(&step.instruction)
+                && !step
+                    .when
+                    .as_ref()
+                    .and_then(|rule| rule.value.as_deref())
+                    .is_some_and(|s| keys.contains_secret(s)),
+            "办理说明或执行条件中不能包含连接凭据"
         );
         ensure!(
             keys.contains_key(&step.tool_id),
@@ -388,7 +417,7 @@ async fn options(State(app): State<App>, Path(id): Path<i64>) -> Reply {
                 "workflow": id, "version": version,
                 "name": flow.name, "delivery": flow.delivery,
                 "source_field": profile.source_field, "sandbox": profile.sandbox,
-                "scenario": profile.scenario, "options": choices
+                "scenario": profile.scenario, "options": choices, "condition_fields":rules::fields(&tx,&flow)?
             })))
         })
         .await?
@@ -445,7 +474,7 @@ impl Grants {
             .collect();
         let mut stmt = db.prepare(
             "SELECT t.id,t.requires_token,(g.tool IS NOT NULL OR t.preset IN (
-                'feishu_department','wecom_member','department','approval','instance','task','create_task'))
+                'bitable_get','bitable_create','feishu_department','wecom_member','department','approval','instance','task','create_task'))
              FROM http_tools t LEFT JOIN tool_gateway_bindings g ON t.id=g.tool
              WHERE t.id IN (SELECT value FROM json_each(?))",
         )?;
@@ -500,16 +529,29 @@ impl Grants {
     }
 }
 
-fn preview(db: &Connection, flow: &Flow, input: &str) -> Result<Value> {
+fn preview(db: &Connection, flow: &Flow, input: &str, question: &str) -> Result<Value> {
     let profile = Profile::load(db, flow)?;
     let body: Value = serde_json::from_str(input)?;
     let source =
         id_text(&body[profile.source_field]).context("请核对主单来源编号，需为 1 至 128 字文本")?;
     let targets = destinations(db, flow, &profile)?;
+    let (fields, answers) = if flow.delivery.iter().flatten().any(|s| s.when.is_some()) {
+        (
+            rules::fields(db, flow)?,
+            serde_json::from_str(question).context("执行条件需要完整的申请表")?,
+        )
+    } else {
+        (vec![], Value::Null)
+    };
     let mut steps = vec![];
     for (tool, step) in targets.iter().zip(flow.delivery.iter().flatten()) {
         validate_argument(tool, "source_id", source, "原单编号")?;
-        steps.push(step.target(&tool.name, &tool.url));
+        let branch = step
+            .when
+            .as_ref()
+            .map(|rule| rule.evaluate(&fields, &answers))
+            .transpose()?;
+        steps.push(step.target(&tool.name, &tool.url, branch.as_ref()));
     }
     Ok(
         json!({"source_field":profile.source_field,"source_id":source,
@@ -521,11 +563,13 @@ pub(crate) async fn preflight(
     app: &App,
     flow: &Flow,
     input: &str,
+    question: &str,
     grants: Option<&Grants>,
 ) -> Result<Option<Value>> {
     let keys = app.tool_keys.clone().read_owned().await;
     let flow = flow.clone();
     let input = input.to_owned();
+    let question = question.to_owned();
     let grants = grants.cloned();
     app.db(move |db| {
         let tx = db.transaction_with_behavior(if flow.delivery.is_some() {
@@ -538,7 +582,7 @@ pub(crate) async fn preflight(
             return Ok(None);
         }
         authorized(&tx, &flow, &keys)?;
-        let mut plan = preview(&tx, &flow, &input)?;
+        let mut plan = preview(&tx, &flow, &input, &question)?;
         if plan["sandbox"] == true {
             plan["sandbox_binding"] = json!(tickets::sandbox_grant(&tx, &flow, &keys, true)?);
         }
@@ -552,6 +596,7 @@ pub(crate) fn verify_decision(
     db: &Connection,
     flow: &Flow,
     input: &str,
+    question: &str,
     plan: Option<&Value>,
     grants: Option<&Grants>,
     keys: &Keyring,
@@ -559,7 +604,7 @@ pub(crate) fn verify_decision(
     Grants::check(db, flow, keys, grants)?;
     if flow.delivery.is_some() {
         authorized(db, flow, keys)?;
-        let mut current = preview(db, flow, input)?;
+        let mut current = preview(db, flow, input, question)?;
         // Earlier serial approvals predate the durable sandbox identity.
         if current["sandbox"] == true && plan.is_some_and(|p| p.get("sandbox_binding").is_some()) {
             current["sandbox_binding"] = json!(tickets::sandbox_grant(db, flow, keys, false)?);
@@ -580,6 +625,7 @@ fn verify(db: &Connection, run: &Run, keys: &Keyring) -> Result<()> {
         db,
         &run.flow,
         &a.text,
+        &run.question,
         a.delivery.as_ref(),
         a.grants.as_ref(),
         keys,

@@ -304,7 +304,11 @@ fn claim_notice(run: &mut Run, binding: Option<&str>) -> Result<Option<String>> 
 pub(crate) const CURRENT: &str = "EXISTS(SELECT 1 FROM workflows w WHERE w.id=runs.workflow
     AND CASE WHEN runs.source='api'
         THEN json_extract(w.published,'$.release')=json_extract(runs.data,'$.release')
-        ELSE w.version=runs.version END)";
+        ELSE w.version=runs.version AND (
+          NOT EXISTS(SELECT 1 FROM workspace_policy)
+          OR runs.owner='admin'
+          OR EXISTS(SELECT 1 FROM members m WHERE m.name=runs.owner AND m.role='editor' AND m.digest IS NOT NULL)
+        ) END)";
 
 struct Snapshot {
     run: Run,
@@ -413,7 +417,7 @@ pub async fn decision(
             if approve {
                 ensure!(run.flow.delivery.is_none() || input.confirm_delivery,
                     "请先核对并明确同意审批后的自动执行清单");
-                crate::delivery::verify_decision(&tx,&run.flow,&a.text,a.delivery.as_ref(),a.grants.as_ref(),&keys)?;
+                crate::delivery::verify_decision(&tx,&run.flow,&a.text,&run.question,a.delivery.as_ref(),a.grants.as_ref(),&keys)?;
             }
             review.vote(user.name.clone(), approve, note.clone(), stages::now()?);
             if approve && (!review.stage_complete() || !review.last()) {

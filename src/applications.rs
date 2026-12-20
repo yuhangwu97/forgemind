@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+mod pages;
 mod planner;
 
 pub(crate) fn init(db: &Connection) -> Result<()> {
@@ -40,6 +41,8 @@ pub(crate) struct Layout {
     details: Vec<String>,
     shared: Vec<String>,
     oldest_first: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pages: Vec<pages::Page>,
 }
 impl Layout {
     pub(crate) fn department_shared(&self, name: &str) -> bool {
@@ -97,6 +100,7 @@ pub(crate) fn check(db: &Connection, flow: &Flow) -> Result<()> {
             );
         }
     }
+    view.check_pages(fields)?;
     for key in &view.shared {
         let field = fields
             .iter()
@@ -148,6 +152,7 @@ struct Filter {
     status: String,
     mine: bool,
     run: Option<i64>,
+    page: String,
 }
 
 fn project(form: &[Value], fields: &[String], values: &Value, detail: bool) -> Value {
@@ -183,17 +188,28 @@ async fn records(
         let form=designer::published_form(&flow,&tools::catalog(&tx)?).context("应用字段已变更，请联系管理员")?;
         let fields=form["input_fields"].as_array().context("无业务字段")?;
         let all:Vec<String>=fields.iter().filter_map(|f|f["name"].as_str().map(String::from)).collect();
-        let columns=if view.columns.is_empty(){all.iter().take(4).cloned().collect()}else{view.columns.clone()};
+        let admin=viewer.role=="admin";
+        let pages=view.navigation(admin);
+        let Some(page)=pages.iter().find(|p|filter.page.is_empty()||filter.page==p.id) else {return Ok(None)};
+        let mine=filter.mine||page.scope=="mine";
+        let columns=if !page.columns.is_empty() {
+            page.columns.clone()
+        }else if view.columns.is_empty(){
+            all.iter().take(4).cloned().collect()
+        }else{view.columns.clone()};
+        let group_label=fields.iter().find(|f|f["name"]==page.group_by)
+           .map(|f|f["display"]["label"].as_str().unwrap_or(&page.group_by)).unwrap_or("");
         let details=if view.details.is_empty(){all}else{view.details.clone()};
-        let visible:HashSet<_>=columns.iter().chain(&details).collect();
+        let mut visible:HashSet<_>=columns.iter().chain(&details).collect();
+        if !page.group_by.is_empty() {visible.insert(&page.group_by);}
         let meta=fields.iter().filter(|f|f["name"].as_str().is_some_and(|name|visible.iter().any(|k|k.as_str()==name)))
           .map(|f|json!({"name":f["name"],"label":f["display"]["label"],"section":f["display"]["section"],"control":f["display"]["control"],"priced":f["display"]["priced"],"attachment_host":f["display"]["attachment_host"]})).collect::<Vec<_>>();
         let mut shared=view.shared.clone();
         shared.retain(|key|visible.contains(key));
         ensure!(filter.q.chars().count()<=100,"请输入 100 字以内的关键词");
-        let admin=viewer.role=="admin";
         let profile=tx.query_row("SELECT department FROM member_profiles WHERE name=?",[&viewer.name],|r|r.get::<_,String>(0)).optional()?.unwrap_or_default();
-        let allow_department=!shared.is_empty() && !profile.is_empty() && !filter.mine;
+        let allow_department=!shared.is_empty() && !profile.is_empty() && !mine;
+        let bucket=pages::condition(&page.filter);
         // Filter before paging. Never match a term against another employee's
         // hidden field, raw approval, system response or unshared identifier.
         let order=if view.oldest_first{"ASC"}else{"DESC"};
@@ -211,16 +227,24 @@ async fn records(
               AND (owner=?3 OR (?6=0 AND (?4 OR (?7 AND EXISTS(
                SELECT 1 FROM application_scope sc JOIN member_profiles p ON p.name=runs.owner JOIN members m ON m.name=p.name
                WHERE sc.run=runs.id AND sc.department=?8 AND p.department=?8 AND m.digest IS NOT NULL)))))),
-          filtered AS (SELECT * FROM eligible WHERE (?9='' OR status=?9)
+          filtered AS (SELECT * FROM eligible WHERE {bucket} AND (?9='' OR status=?9)
           AND (?10='' OR instr('#'||id,?10)>0 OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(question) THEN question ELSE '{{}}' END) v
             WHERE v.key IN (SELECT value FROM json_each(CASE WHEN full_access THEN ?11 ELSE ?12 END))
-            AND instr(lower(CAST(v.value AS TEXT)),?10)>0)))
-          SELECT id,created,owner,full_access,question,stage,status,count(*) OVER () FROM filtered
-          ORDER BY id {order} LIMIT 25 OFFSET ?13",delivery=crate::delivery::STATUS_SQL);
-        let mut stmt=tx.prepare(&sql)?;
-        let mut rows=stmt.query(params![id,published["release"].as_str(),viewer.name,admin,filter.run,filter.mine,allow_department,profile,filter.status,filter.q.trim().to_ascii_lowercase(),json!(visible).to_string(),json!(shared).to_string(),filter.offset])?;
+            AND instr(lower(CAST(v.value AS TEXT)),?10)>0)))",delivery=crate::delivery::STATUS_SQL);
+        let q=filter.q.trim().to_ascii_lowercase();
+        let permitted=json!(visible).to_string();
+        let public=json!(shared).to_string();
+        let release=published["release"].as_str();
+        let metrics=tx.query_row(&format!("{sql}{}",pages::METRICS),params![id,release,viewer.name,admin,filter.run,mine,
+            allow_department,profile,filter.status,q,permitted,public,page.group_by], |r|Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?)))?;
+        let counts:std::collections::BTreeMap<String,i64>=serde_json::from_str(&metrics.0)?;
+        let total:i64=counts.values().sum();
+        let trend:Value=serde_json::from_str(&metrics.1)?;
+        let buckets:Value=serde_json::from_str(&metrics.2)?;
+        let mut stmt=tx.prepare(&format!("{sql} SELECT id,created,owner,full_access,question,stage,status
+            FROM filtered ORDER BY id {order} LIMIT 25 OFFSET ?13"))?;
+        let mut rows=stmt.query(params![id,release,viewer.name,admin,filter.run,mine,allow_department,profile,filter.status,q,permitted,public,filter.offset])?;
         let mut result=vec![];
-        let mut total=0;
         while let Some(r)=rows.next()? {
             let full=r.get::<_,bool>(3)?;
             let values:Value=serde_json::from_str(&r.get::<_,String>(4)?).unwrap_or(Value::Null);
@@ -241,12 +265,13 @@ async fn records(
                 }
             }
             result.push(row);
-            total=r.get::<_,i64>(7)?;
+
         }
         let stages=flow.graph.as_ref().and_then(|g|g.nodes.iter().find_map(|n|match &n.action {
             Action::Approval{prompt,..}=>Some(prompt.stages.iter().map(|s|s.label.clone()).collect::<Vec<_>>()),_=>None
         })).unwrap_or_default();
         Ok(Some(json!({"name":flow.name,"version":published["version"],"items":result,"total":total,"columns":columns,
+         "pages":pages,"page":page.id,"counts":counts,"trend":trend,"group_counts":buckets,"group_label":group_label,
          "details":details,"fields":meta,"stages":stages,"sharing":!shared.is_empty() && !profile.is_empty(),"admin":admin,
          "handoff_only":published["handoff_only"]==true || published["handoff_only"]==1})))
     }).await?.ok_or_else(missing)?;

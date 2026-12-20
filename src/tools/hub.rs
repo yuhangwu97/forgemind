@@ -151,6 +151,7 @@ pub async fn set_tokens(State(app): State<App>, Json(input): Json<Tokens>) -> Re
                             .is_some_and(|schema| super::echoes(schema, &input.token)),
                     "操作配置不能包含令牌"
                 );
+                super::presets::check_public_scope(&tool, &input.token)?;
                 let ding = tool.preset == "instance";
                 ensure!(
                     *via_dingtalk.get_or_insert(ding) == ding,
@@ -233,11 +234,12 @@ async fn probe_lookup(app: &App, id: &str, input: Probe) -> Reply {
     }
     let mut status = None;
     let mut matched = 0;
+    let logical_url = (tool.preset == super::bitable::GET).then(|| req.url.clone());
     let kind = match http_response(&tool, req, token.as_deref(), None).await {
         Err(_) => "transport",
         Ok(response) => {
             let code = response.status();
-            let url = response.url().clone();
+            let url = logical_url.unwrap_or_else(|| response.url().clone());
             status = Some(code.as_u16());
             let content_type = response
                 .headers()

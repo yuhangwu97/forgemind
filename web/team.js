@@ -157,7 +157,7 @@
     el("credential").hidden = el("credential").disabled = !run.approver_protected;
     document.querySelector('label[for="credential"]').hidden = !run.approver_protected;
     el("decline").hidden = !canDecide;
-    el("accept").hidden = !current;
+    el("accept").hidden = !current || run.approval_stale;
     el("accept").textContent = run.can_recover ? t("确认核对结果", "Confirm outcome") : businessInbox.approveLabel(run);
     el("cancel").textContent = t("关闭", "Close");
     const body = el("payload");
@@ -166,6 +166,7 @@
     text(body, "small", t("提交人", "Submitted by") + " · " + run.owner).translate = false;
     const progress = businessInbox.progressPanel(run);
     if (progress) body.append(progress);
+    if (canDecide && run.approval_stale) text(body, "p", businessInbox.staleReason());
     if (waiting && !canDecide) text(body, "p", t("请等待当前审批人处理。", "Waiting for the assigned reviewer."));
     const write = writePanel(run, true);
     if (write) body.append(write);

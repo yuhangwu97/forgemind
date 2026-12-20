@@ -376,6 +376,7 @@ async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
             // Use the published snapshot, even while someone edits a draft.
             let flow: Flow = serde_json::from_str(&raw)?;
             info["has_workspace"]=json!(flow.workspace.is_some());
+            info["has_pages"]=json!(flow.workspace.as_ref().is_some_and(|v|v.multipage()));
             if let Some(mut guide) = desk.as_deref().and_then(|d| d.guide(&flow)) {
                 guide["can_pick_sample"] = json!(personal);
                 info["sandbox_guide"] = guide;

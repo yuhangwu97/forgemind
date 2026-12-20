@@ -1,5 +1,6 @@
 //! Pre-registered HTTP and MCP tools. Workflow text can supply one value
 //! or a typed JSON input. Registrations have immutable IDs.
+mod bitable;
 mod connection;
 mod gateway;
 pub use gateway::{gateway, restore_gateways};
@@ -57,6 +58,8 @@ pub struct Tool {
     /// Assigned only by the server. Registrations and imports cannot set it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bitable: Option<bitable::Table>,
 }
 
 impl Tool {
@@ -125,6 +128,7 @@ pub fn init(db: &Connection) -> Result<()> {
         ("request_schema", "TEXT NOT NULL DEFAULT ''"),
         ("output_fields", "TEXT NOT NULL DEFAULT '[]'"),
         ("preset", "TEXT NOT NULL DEFAULT ''"),
+        ("bitable", "TEXT NOT NULL DEFAULT 'null'"),
     ] {
         if !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('http_tools') WHERE name=?)",
@@ -141,7 +145,7 @@ pub fn init(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-const SELECT: &str = "SELECT id,name,description,url,method,input_field,result_pointer,requires_token,body_template,path_param,mcp_tool,request_schema,output_fields,preset FROM http_tools";
+const SELECT: &str = "SELECT id,name,description,url,method,input_field,result_pointer,requires_token,body_template,path_param,mcp_tool,request_schema,output_fields,preset,bitable FROM http_tools";
 
 fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tool> {
     let encoded: String = row.get(11)?;
@@ -173,6 +177,9 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tool> {
         output_fields,
         has_token: false,
         preset: row.get(13)?,
+        bitable: serde_json::from_str(&row.get::<_, String>(14)?).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(14, rusqlite::types::Type::Text, Box::new(e))
+        })?,
     })
 }
 
@@ -630,6 +637,7 @@ pub async fn set_token(
     {
         return Err(anyhow!("部门配置不能包含令牌").into());
     }
+    presets::check_public_scope(&tool, &input.token)?;
     if input.token.is_empty() {
         keys.remove(&tool.id);
     } else {
@@ -710,7 +718,14 @@ impl WriteReceipt {
             return None;
         }
         Some(Self {
-            idempotency_key: format!("forgemind-{id}-{}", tool.id),
+            idempotency_key: {
+                let key = format!("forgemind-{id}-{}", tool.id);
+                if tool.preset == bitable::CREATE {
+                    bitable::client_token(&key)
+                } else {
+                    key
+                }
+            },
             http_status: None,
             output: None,
             truncated: false,
@@ -752,6 +767,8 @@ fn prepare(tool: &Tool, input: &str) -> Result<Request> {
         let (url, mut body) = parameters::build(schema, &tool.url, &tool.method, input)?;
         if tool.preset == "create_task" {
             body = Some(presets::task_body(body.as_deref())?);
+        } else if matches!(tool.preset.as_str(), bitable::GET | bitable::CREATE) {
+            bitable::map_request(tool, &url, &mut body)?;
         }
         return Ok(Request { method, url, body });
     }
@@ -794,7 +811,11 @@ fn prepare(tool: &Tool, input: &str) -> Result<Request> {
 /// Approval shows exactly the same URL and body as execution. Credentials
 /// and the idempotency key are added as headers only when sending.
 pub fn preview(tool: &Tool, input: &str) -> Result<String> {
-    let req = prepare(tool, input)?;
+    let mut req = prepare(tool, input)?;
+    if tool.preset == bitable::GET {
+        let body = bitable::lookup_body(tool, &mut req.url)?;
+        return Ok(format!("POST {}（只读查询）\n\n{body}", req.url));
+    }
     if tool.preset == "wecom_member" {
         let (account, department) = wecom::member_input(tool, &req.url)?;
         let mut url = req.url;
@@ -883,8 +904,9 @@ async fn response_body(
     tool: &Tool,
     token: Option<&str>,
     write: bool,
+    logical_url: Option<Url>,
 ) -> Result<String> {
-    let url = response.url().clone();
+    let url = logical_url.unwrap_or_else(|| response.url().clone());
     let data = read_bytes(response).await?;
     if !tool.preset.is_empty() {
         return presets::project(tool, &data, token, &url).map(|result| result.to_string());
@@ -1012,6 +1034,11 @@ async fn http_response(
             let mut body: Value = serde_json::from_str(req.body.as_deref().unwrap_or_default())?;
             body["client_token"] = json!(key);
             req.body = Some(body.to_string());
+        } else if tool.preset == bitable::CREATE {
+            let key = &receipt
+                .ok_or_else(|| anyhow!("新增记录须先完成人工审批"))?
+                .idempotency_key;
+            req.url.query_pairs_mut().append_pair("client_token", key);
         }
     }
     let client = Client::builder()
@@ -1023,7 +1050,15 @@ async fn http_response(
         .build()
         .map_err(|_| anyhow!("无法初始化 HTTP 工具"))?;
     let write = req.method != Method::GET;
-    let mut request = client.request(req.method, req.url);
+    if tool.preset == bitable::GET {
+        req.body = Some(bitable::lookup_body(tool, &mut req.url)?);
+        req.method = Method::POST;
+    }
+    // Identify the connector without sending the operator's identity or
+    // deployment details. Some public business APIs require a User-Agent.
+    let mut request = client
+        .request(req.method, req.url)
+        .header("User-Agent", "ForgeMind");
     if write {
         let key = &receipt
             .as_ref()
@@ -1042,7 +1077,7 @@ async fn http_response(
         } else {
             request.bearer_auth(token)
         };
-        if !write && !tool.preset.is_empty() {
+        if !write && !tool.preset.is_empty() && tool.preset != bitable::GET {
             request = request.header("Content-Type", "application/json; charset=utf-8");
         }
     }
@@ -1070,6 +1105,7 @@ async fn send_http(
     gateway_input: Option<&str>,
 ) -> Result<String> {
     let write = req.method != Method::GET;
+    let logical_url = (tool.preset == bitable::GET).then(|| req.url.clone());
     let response = http_response(tool, req, token, receipt.as_deref()).await?;
     let status = response.status();
     let code = status.as_u16();
@@ -1098,13 +1134,12 @@ async fn send_http(
         tool.preset.is_empty() || status != reqwest::StatusCode::ACCEPTED,
         "业务系统已受理，最终结果尚未确认{caution}"
     );
-    let body =
-        response_body(response, tool, token, write)
-            .await
-            .and_then(|body| match gateway_input {
-                Some(input) => gateway::project(tool, input, code, &body),
-                None => Ok(body),
-            });
+    let body = response_body(response, tool, token, write, logical_url)
+        .await
+        .and_then(|body| match gateway_input {
+            Some(input) => gateway::project(tool, input, code, &body),
+            None => Ok(body),
+        });
     let Some(receipt) = receipt else {
         return body;
     };
@@ -1190,10 +1225,10 @@ pub(crate) async fn invoke_approved(
     } else {
         send(&tool, input, run_id, token.as_deref()).await
     };
-    if result.is_ok() && tool.preset == "feishu_department" {
+    if result.is_ok() && matches!(tool.preset.as_str(), "feishu_department" | bitable::GET) {
         let used = token
             .as_deref()
-            .ok_or_else(|| anyhow!("缺少飞书部门授权"))?;
+            .ok_or_else(|| anyhow!("缺少飞书查询授权"))?;
         ensure!(
             connection::active(app, id, used).await,
             "飞书授权已变更，已丢弃返回结果"

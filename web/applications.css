@@ -104,3 +104,10 @@ label.as-required:hover {background:var(--wash)}
   #dialog:has(#as-layout) .scroll {padding:12px}
   .as-preview {padding:8px 12px}
 }
+
+.as-chat {background:var(--wash);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:12px 0}
+.as-chat summary,.as-chat p {font-size:13px;line-height:1.6;margin:4px 0;overflow-wrap:anywhere}
+.as-chat summary {cursor:pointer;color:var(--muted)}
+.as-chat .spread {gap:8px;flex-wrap:wrap}
+.as-chat .spread small {flex:1;min-width:160px}
+.as-chat .spread button {flex:none}

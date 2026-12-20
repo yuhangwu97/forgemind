@@ -9,6 +9,7 @@
 | 打开工作台、切换工作流 | [app.js](../web/app.js) 的 `refresh`、[navigation.js](../web/navigation.js) 的 `navigate` | `GET /api/state` → [workspace.rs](../src/workspace.rs)，`GET /api/tools` → [tools.rs](../src/tools.rs) |
 | 业务工作台、安装应用 | [market.js](../web/market.js) 的 `launchpad`、`card` | `GET /api/market` 和 `POST /api/market/{id}` → [market.rs](../src/market.rs)，可选服务状态见 [dsh.rs](../src/dsh.rs) |
 | [新建内部应用](applications.md)、调整台账 | [application-studio.js](../web/application-studio.js) | `POST /api/applications/plan` → [planner.rs](../src/applications/planner.rs) 生成建议。保存草稿时由 [applications.rs](../src/applications.rs) 校验 `flow.workspace` 的字段、共享范围与内部审批流程 |
+| [设计页面与统计](applications.md#设计同事每天打开的页面) | [page-builder.js](../web/page-builder.js) | [pages.rs](../src/applications/pages.rs) 校验页面、选择可见导航、汇总筛选后的数据 |
 | [查看业务台账](team.md#台账权限与历史进度) | [records.js](../web/records.js) | `GET /api/published/{id}/records` → [applications.rs](../src/applications.rs) 按发布批次、身份和部门过滤，按列表和详情分别返回字段 |
 | 主管搭建三类跨系统应用 | [scenarios.js](../web/scenarios.js) | [scenarios.rs](../src/designer/scenarios.rs) 处理 `/api/scenarios` 的选择、试算和保存。[brief.rs](../src/designer/scenarios/brief.rs) 解析需求，[catalog.rs](../src/designer/scenarios/catalog.rs) 定义操作、规则与示例 |
 | [设计表单](forms.md)、试填与保存 | [form-builder.js](../web/form-builder.js)、[input-fields.js](../web/input-fields.js) | `PUT /api/flows/{id}` 保存 `flow.form`。[forms.rs](../src/forms.rs) 校验字段并在执行前剔除仅供审批的答案。[details.rs](../src/forms/details.rs) 校验明细和附件引用 |
@@ -25,7 +26,7 @@
 | 跨系统核对、并发与重试 | [graph.js](../web/graph.js)、[trial.js](../web/trial.js) | [graph.rs](../src/graph.rs) 校验字段来源和路径，[queries.rs](../src/runtime/queries.rs) 调度独立查询 |
 | 发布审核与退回 | [release.js](../web/release.js) | [release.rs](../src/release.rs) 记录版本和意见，[workflows.rs](../src/workflows.rs) 在发布事务内复核 |
 | 调岗、停用影响与工时估算 | [workspace.js](../web/workspace.js)、[dashboard.js](../web/dashboard.js) | [organization.rs](../src/directory/organization.rs)、[value.rs](../src/dashboard/value.rs) |
-| [企业连接器市场](connectors.md#免写接口的六个预置连接器) | [marketplace.js](../web/marketplace.js)、[connectors.js](../web/connectors.js) | `/api/tools/presets` → [presets.rs](../src/tools/presets.rs) 和 [wecom.rs](../src/tools/wecom.rs) |
+| [企业连接器市场](connectors.md#免写接口的六个预置连接器) | [marketplace.js](../web/marketplace.js)、[connectors.js](../web/connectors.js) | `/api/tools/presets` → [presets.rs](../src/tools/presets.rs)、[bitable.rs](../src/tools/bitable.rs) 和 [wecom.rs](../src/tools/wecom.rs) |
 | 快速开始、预览订单 | [start.js](../web/start.js)、[practice.js](../web/practice.js)、[designer.js](../web/designer.js) | `POST /api/designer/practice` → [practice.rs](../src/practice.rs)，`POST /api/designer/preview` → [designer.rs](../src/designer.rs) |
 | 从接口生成运行表单 | [input-fields.js](../web/input-fields.js)、[run-form.js](../web/run-form.js)、[published.js](../web/published.js) | [编译器](../src/designer/compiler.rs)生成字段映射，[form.rs](../src/designer/form.rs)从草稿和发布快照还原输入契约 |
 | 模板、画布、YAML | [workflow.js](../web/workflow.js)、[graph.js](../web/graph.js)、`app.js` 的 `saveFlow` | `/api/templates`、`/api/flows`、`/api/flows/{id}` → [workflows.rs](../src/workflows.rs) 和 [drafts.rs](../src/drafts.rs) |
