@@ -14,7 +14,17 @@
 
 [Try the contract check →](https://yuhangwu97.github.io/forgemind/?lang=en#demo) The demo runs entirely in your browser with sample data. No account, install or model key required.
 
-**Run three business apps locally.** On a Mac with Node.js 24.9 or newer, open `启动三场景演练.command` from the Apple Silicon preview or a source checkout with the Rust toolchain. Choose customer service, expenses or onboarding. Rehearse a failed check, assign approval stages, publish a form and follow the resulting work. The sandbox keeps a separate local ledger. It never contacts customers, pays invoices or provisions accounts. [Walkthrough and OpenAPI contract](docs/department-services.md) (Chinese).
+## Take an expense claim from form to finance
+
+On a Mac with Node.js 24.9 or newer, open `启动三场景演练.command` from the Apple Silicon preview or a source checkout with the Rust toolchain. The [local walkthrough](docs/department-services.md) covers expenses, customer service and onboarding. The sandbox writes to a local ledger and a separate task service. It never contacts customers, pays invoices or provisions accounts. The linked setup guides are in Chinese.
+
+1. **[Design the form](docs/forms.md).** Group the invoice and cost center fields. Ask for a route only when someone drove. Preview the form on desktop and mobile. Review-only answers stay in the application record and are excluded from connector requests.
+2. **[Set up actions after approval](docs/delivery.md).** Choose one to three tasks and their order, then publish the version for your team. Once all reviewers approve and the expense system returns a claim ID, ForgeMind can create a posting task followed by an archive task. Each receipt confirms task creation. Finance still completes the work.
+3. **[Resolve an interruption](docs/delivery.md#回执不明确时怎样处理).** Open **Action history** and check the stopped step in the destination system. Record an existing receipt or, when eligible, retry just that step with the original request ID after confirming that nothing was written or is in flight.
+
+**Connecting your own systems?** An administrator can [connect a compatible gateway](docs/connectors.md#按场景接入业务网关) and verify the two lookups for the selected app. Use the [business gateway contract](examples/department-gateway.yaml) for lookups and the main record, then authorize the [task endpoints](examples/operations-gateway.yaml) separately. The examples point to local services. Use approved HTTPS endpoints and validate writes in an isolated environment before release. Studio trial runs can write to the connected systems after approval.
+
+## Explore other workflows
 
 **Catch a mismatched contract before it reaches a reviewer.** Describe the process to the workflow advisor, choose the available operations and try two different project IDs with a positive service balance. The preview explains why the request stops, without calling either system. During a run, independent lookups can run in parallel. Editors can request release to a team and administrators can review the impact before publishing. [Walk through the contract example](docs/execution.md) (Chinese).
 

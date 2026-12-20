@@ -25,7 +25,7 @@ pub(crate) fn field_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn scalar(spec: &Value, value: &Value) -> Result<()> {
+pub(crate) fn scalar(spec: &Value, value: &Value) -> Result<()> {
     let valid = match spec["type"].as_str() {
         Some("string") => value.is_string(),
         Some("boolean") => value.is_boolean(),

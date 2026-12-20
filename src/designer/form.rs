@@ -202,6 +202,14 @@ fn target<'a>(graph: &Graph, id: &str, tools: &'a [Tool]) -> Option<&'a Tool> {
 // projections. A canvas edit may change the source or the destination. Never
 // guess a form for an unfamiliar graph or rely on a saved sample.
 pub(crate) fn input_form(flow: &Flow, tools: &[Tool]) -> Option<Value> {
+    let mut form = contract(flow, tools)?;
+    if let Some(design) = &flow.form {
+        design.apply(&mut form).ok()?;
+    }
+    Some(form)
+}
+
+fn contract(flow: &Flow, tools: &[Tool]) -> Option<Value> {
     let g = flow.graph.as_ref()?;
     let start = node(g, &g.start)?;
     // The form associates each field with a tool ID. Repeated calls to

@@ -682,6 +682,13 @@ pub(crate) fn bundled_action(
     serde_json::from_value(operation["registration"].clone()).context("预置操作参数不完整")
 }
 
+pub(crate) fn bundled_operations(document: &str, base_url: &str) -> Result<Value> {
+    inspect(Spec {
+        spec: document.into(),
+        base_url: Some(base_url.into()),
+    })
+}
+
 fn inspect(input: Spec) -> Result<Value> {
     let doc = parse(&input.spec)?;
     let swagger = doc["swagger"] == "2.0" || doc["swagger"].as_f64() == Some(2.0);

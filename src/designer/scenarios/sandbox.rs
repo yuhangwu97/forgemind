@@ -39,18 +39,7 @@ impl Operation {
     }
 }
 
-pub(crate) fn init(db: &mut Connection, keys: &mut tools::Keyring) -> Result<Option<Sandbox>> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS department_operations(tool TEXT PRIMARY KEY, origin TEXT NOT NULL, route TEXT NOT NULL, UNIQUE(origin,route));
-        CREATE TRIGGER IF NOT EXISTS remove_department_tool AFTER DELETE ON http_tools BEGIN DELETE FROM department_operations WHERE tool=OLD.id; END;
-        CREATE TABLE IF NOT EXISTS scenario_apps(workflow INTEGER PRIMARY KEY,scenario TEXT NOT NULL,sandbox INTEGER NOT NULL);
-        CREATE TRIGGER IF NOT EXISTS remove_scenario AFTER DELETE ON workflows BEGIN DELETE FROM scenario_apps WHERE workflow=OLD.id; END;")?;
-    let Some(file) = env::var_os("FORGEMIND_DEPARTMENT_KEY_FILE") else {
-        return Ok(None);
-    };
-    ensure!(
-        env::var("FORGEMIND_BIND").unwrap_or_else(|_| "127.0.0.1".into()) == "127.0.0.1",
-        "三场景演练仅允许本机访问"
-    );
+fn private_key(file: std::ffi::OsString) -> Result<String> {
     let meta = fs::symlink_metadata(&file)?;
     ensure!(meta.is_file() && meta.len() <= 66, "请检查演练密钥文件");
     #[cfg(unix)]
@@ -66,6 +55,106 @@ pub(crate) fn init(db: &mut Connection, keys: &mut tools::Keyring) -> Result<Opt
         key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
         "演练密钥格式不正确"
     );
+    Ok(key)
+}
+
+// The second process and database own work assignments. They never receive
+// a copy of the department credential or any unselected application fields.
+fn destinations(
+    tx: &rusqlite::Transaction<'_>,
+    keys: &mut tools::Keyring,
+    department: &str,
+) -> Result<()> {
+    let Some(file) = env::var_os("FORGEMIND_OPERATIONS_KEY_FILE") else {
+        return Ok(());
+    };
+    let key = private_key(file)?;
+    let port: u16 = env::var("OPERATIONS_PORT")
+        .unwrap_or_else(|_| "18908".into())
+        .parse()?;
+    let origin = format!("http://127.0.0.1:{port}");
+    ensure!(
+        port >= 1024 && origin != department,
+        "任务系统需使用独立端口"
+    );
+    for (scenario, route, label) in [
+        ("service", "dispatch", "创建服务派工任务"),
+        ("service", "callback", "安排客户回访"),
+        ("expense", "posting", "创建财务入账任务"),
+        ("expense", "archive", "创建票据归档任务"),
+        ("onboarding", "account", "创建账号准备任务"),
+        ("onboarding", "equipment", "创建设备交付任务"),
+        ("onboarding", "training", "添加培训安排"),
+    ] {
+        let url = format!("{origin}/assignments/{route}");
+        let schema = json!({"body":{
+            "type":"object",
+            "properties":{
+                "record_id":{"type":"string","minLength":1,"maxLength":96},
+                "source_id":{"type":"string","minLength":1,"maxLength":96},
+                "instruction":{"type":"string","minLength":1,"maxLength":300}
+            },
+            "required":["record_id","source_id","instruction"]
+        }});
+        let name = format!("演练 · {label}");
+        let id: Option<String> = tx.query_row(
+            "SELECT tool FROM department_destinations WHERE origin=? AND route=? AND scenario=?",
+            params![origin,route,scenario], |r| r.get(0)
+        ).optional()?;
+        let id = if let Some(id) = id {
+            let t = tools::lookup(tx, &id)?;
+            ensure!(
+                t.url == url
+                    && t.name == name
+                    && t.method == "POST"
+                    && t.requires_token
+                    && t.mcp_tool.is_empty()
+                    && t.preset.is_empty()
+                    && t.body_template.is_empty()
+                    && t.result_pointer.is_empty()
+                    && t.output_fields == ["/id"]
+                    && t.request_schema == Some(schema),
+                "演练任务接口定义已变化，请核对连接"
+            );
+            id
+        } else {
+            let tool = tools::register(
+                tx,
+                serde_json::from_value(json!({
+                    "name":name, "url":url, "method":"POST", "output_fields":["/id"],
+                    "description":"独立演练任务中心，仅创建本机任务。", "request_schema":schema, "requires_token":true
+                }))?,
+            )?;
+            tx.execute(
+                "INSERT INTO department_destinations(tool,scenario,origin,route) VALUES(?,?,?,?)",
+                params![tool.id, scenario, origin, route],
+            )?;
+            tool.id
+        };
+        keys.insert(id, key.clone());
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO tool_systems(origin,name) VALUES(?,'演练任务中心')",
+        [&origin],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn init(db: &mut Connection, keys: &mut tools::Keyring) -> Result<Option<Sandbox>> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS department_operations(tool TEXT PRIMARY KEY, origin TEXT NOT NULL, route TEXT NOT NULL, UNIQUE(origin,route));
+        CREATE TRIGGER IF NOT EXISTS remove_department_tool AFTER DELETE ON http_tools BEGIN DELETE FROM department_operations WHERE tool=OLD.id; END;
+        CREATE TABLE IF NOT EXISTS department_destinations(tool TEXT PRIMARY KEY, scenario TEXT NOT NULL, origin TEXT NOT NULL, route TEXT NOT NULL, UNIQUE(origin,route));
+        CREATE TRIGGER IF NOT EXISTS remove_destination AFTER DELETE ON http_tools BEGIN DELETE FROM department_destinations WHERE tool=OLD.id; END;
+        CREATE TABLE IF NOT EXISTS scenario_apps(workflow INTEGER PRIMARY KEY,scenario TEXT NOT NULL,sandbox INTEGER NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS remove_scenario AFTER DELETE ON workflows BEGIN DELETE FROM scenario_apps WHERE workflow=OLD.id; END;")?;
+    let Some(file) = env::var_os("FORGEMIND_DEPARTMENT_KEY_FILE") else {
+        return Ok(None);
+    };
+    ensure!(
+        env::var("FORGEMIND_BIND").unwrap_or_else(|_| "127.0.0.1".into()) == "127.0.0.1",
+        "三场景演练仅允许本机访问"
+    );
+    let key = private_key(file)?;
     let port: u16 = env::var("DEPARTMENT_PORT")
         .unwrap_or_else(|_| "18904".into())
         .parse()?;
@@ -117,6 +206,7 @@ pub(crate) fn init(db: &mut Connection, keys: &mut tools::Keyring) -> Result<Opt
         "INSERT OR IGNORE INTO tool_systems(origin,name) VALUES(?,'三场景演练')",
         [&origin],
     )?;
+    destinations(&tx, keys, &origin)?;
     tx.commit()?;
     let client = reqwest::Client::builder()
         .no_proxy()

@@ -201,6 +201,7 @@
       businessInbox.bindRecovery(body);
     }
     el("decision").reset();
+    el("decision").querySelector(".fm-plan-confirm")?.remove();
     el("workflowChoices").querySelector(".fm-review-options")?.remove();
     document.querySelector('label[for="note"]').textContent = t("审批备注（可选）", "Review note (optional)");
     if (canDecide) businessInbox.bindDecision(run, el("decision"), el("note"), el("accept"), el("decline"));

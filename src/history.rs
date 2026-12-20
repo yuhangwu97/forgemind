@@ -58,6 +58,10 @@ pub fn init(db: &Connection) -> Result<()> {
     db.execute_batch(&format!(
         "CREATE INDEX IF NOT EXISTS pending_runs ON runs(json_extract(data,'$.status'))
            WHERE json_extract(data,'$.status')='waiting';
+         CREATE INDEX IF NOT EXISTS runs_by_delivery ON runs(workflow, owner)
+           WHERE json_type(data,'$.delivery')='object';
+         CREATE INDEX IF NOT EXISTS runs_by_primary ON runs(json_extract(data,'$.approval.tool.id'))
+           WHERE source='api';
          CREATE INDEX IF NOT EXISTS runs_by_owner ON runs(owner,id DESC);
          CREATE INDEX IF NOT EXISTS runs_approval_queue ON runs({PRIORITY},id DESC,owner)
            WHERE {APPROVAL};"
@@ -98,7 +102,8 @@ fn summary_query(conditions: &str) -> String {
           ) END,
           json_type(data,'$.approval.write_receipt') IS 'object',
           CASE WHEN {STATUS_SQL}='failed' THEN {CURRENT} ELSE 1 END,
-          EXISTS(SELECT 1 FROM request_links l WHERE l.previous=runs.id OR l.child=runs.id)
+          EXISTS(SELECT 1 FROM request_links l WHERE l.previous=runs.id OR l.child=runs.id),
+          json_extract(data,'$.delivery.status'), json_extract(data,'$.flow.form.fields')
          FROM runs WHERE {conditions}"
     )
 }
@@ -145,7 +150,33 @@ fn summary(
         "owner": row.get::<_, String>(10)?,
         "reviewer": row.get::<_, Option<String>>(11)?,
         "write_http_status": row.get::<_, Option<u16>>(12)?,
+        "delivery_status": row.get::<_, Option<String>>(17)?,
     });
+    // Resolve labels against the immutable form at submission time, before
+    // shortening the question (a truncated JSON object cannot be parsed).
+    if let Some(raw) = row.get::<_, Option<String>>(18)?
+        && let Ok(Value::Array(fields)) = serde_json::from_str::<Value>(&raw)
+        && let Ok(Value::Object(input)) = serde_json::from_str::<Value>(row.get_ref(6)?.as_str()?)
+    {
+        let summary = fields
+            .iter()
+            .filter_map(|f| {
+                let value = input.get(f["name"].as_str()?)?;
+                if value.is_null() || value.as_str() == Some("") {
+                    return None;
+                }
+                let text = value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string());
+                Some(format!("{} {}", f["label"].as_str()?, text))
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if !summary.is_empty() {
+            result["question_summary"] = json!(excerpt(&summary, term));
+        }
+    }
     if let Some(raw) = row.get::<_, Option<String>>(13)? {
         let review = serde_json::from_str::<Review>(&raw).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(13, rusqlite::types::Type::Text, Box::new(e))
@@ -356,6 +387,7 @@ pub async fn remove_run(State(app): State<App>, Path(id): Path<i64>) -> Reply {
         .db(move |db| {
             Ok(db.execute(
                 "DELETE FROM runs WHERE id=?
+                 AND coalesce(json_extract(data,'$.delivery.status'),'done')='done'
                  AND coalesce(json_extract(data,'$.status'),'') NOT IN ('waiting','processing')
                  AND json_extract(data,'$.approval.return_note') IS NULL
                  AND json_extract(data,'$.approval.revision_of') IS NULL

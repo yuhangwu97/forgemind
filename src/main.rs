@@ -3,6 +3,7 @@ mod auth;
 mod automation;
 mod conversation;
 mod dashboard;
+mod delivery;
 mod designer;
 mod diagnostics;
 mod directory;
@@ -12,6 +13,7 @@ mod dsh;
 mod editing;
 mod embedding;
 mod execution;
+mod forms;
 mod graph;
 mod history;
 mod market;
@@ -151,6 +153,7 @@ fn init() -> Result<App> {
     };
     let mut keys = tools::Keyring::default();
     let departments = designer::scenarios::init(&mut db, &mut keys)?.map(Arc::new);
+    tools::restore_gateways(&db, &mut keys)?;
     Ok(App {
         path: Arc::new(path),
         provider: Arc::new(RwLock::new((provider, key))),
@@ -274,6 +277,7 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
         .merge(editing::routes())
         .merge(versions::routes())
         .merge(diagnostics::routes())
+        .merge(delivery::routes())
         .merge(dashboard::routes())
         .merge(automation::routes())
         .merge(conversation::router())
@@ -294,6 +298,7 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
             "/api/tools/presets",
             get(tools::presets).post(tools::install_preset),
         )
+        .route("/api/tools/gateway", post(tools::gateway))
         .route("/api/tools/import", post(tools::import))
         .route("/api/mcp/discover", post(mcp_client::discover))
         .route("/api/tools", get(tools::list).post(tools::create))

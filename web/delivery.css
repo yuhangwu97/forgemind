@@ -1,0 +1,45 @@
+/* Scoped to Studio. The applicant view inherits the receipt's typography. */
+#dialog:has(#dl-plan) { width:min(710px,96vw) }
+#dialog:has(#dl-board) { width:min(1020px,96vw) }
+#dl-board, #dl-plan, .dl-summary { line-height:1.6; overflow-wrap:anywhere }
+#dl-board p, #dl-plan p { margin:6px 0 12px; color:var(--text) }
+#dl-board small, #dl-plan small, .dl-launch small, .dl-summary small { display:block; color:var(--muted) }
+#dl-board .error { color:var(--red,#b63b32) }
+.dl-launch, .dl-path, .dl-task, .dl-empty, #dl-recover {
+  border:1px solid var(--line); border-radius:12px; padding:14px 16px; background:var(--rail)
+}
+.dl-launch, .dl-choices, .sc-next { display:flex; flex-wrap:wrap; gap:8px; align-items:center }
+.dl-launch { justify-content:space-between; margin:14px 0 }
+.dl-summary ol { margin:6px 0; padding-inline-start:20px }
+.dl-path { color:var(--blue); background:var(--wash); font-weight:600 }
+.dl-choices, .sc-next { margin:10px 0 16px }
+.dl-choices button { white-space:normal; height:auto; padding:8px 10px; text-align:left }
+#dl-plan ol, #dl-detail ol { list-style:none; padding:0; margin:12px 0 }
+.dl-task { margin-bottom:10px }
+.dl-task label { display:block; margin-top:10px }
+.dl-task textarea, #dl-recover textarea { width:100%; resize:vertical; background:var(--bg) }
+.dl-split { display:grid; grid-template-columns:minmax(265px,36%) minmax(0,1fr); gap:20px; align-items:start }
+.dl-filters { display:grid; grid-template-columns:minmax(70px,1fr) minmax(98px,40%); gap:6px }
+.dl-filters :is(input,select) { width:100%; min-width:0 }
+#dl-rows, #dl-detail { overflow:auto; overscroll-behavior:contain; padding:3px; max-height:54vh }
+#dl-detail { max-height:60vh; padding-inline:14px; border-inline-start:1px solid var(--line) }
+#dl-rows .dl-row {
+  display:grid; text-align:left; height:auto; line-height:1.6; padding:10px 12px;
+  width:100%; margin-top:8px; border-radius:10px; white-space:normal; justify-content:start;
+  border:1px solid var(--line); gap:3px; font-size:13px;
+}
+.dl-row[aria-pressed="true"] { background:var(--wash); color:var(--blue); border-color:var(--blue)!important }
+#dl-detail li { border-block-start:1px solid var(--line); padding:12px 0 }
+#dl-detail summary { cursor:pointer; color:var(--blue); font-size:13px }
+#dl-recover label[hidden] { display:none }
+#dl-recover input[type="checkbox"] { width:16px; height:16px; vertical-align:middle }
+#dl-recover .field { margin-block:10px }
+@media(max-width:760px){
+ .dl-split { grid-template-columns:minmax(0,1fr); gap:12px }
+ #dl-rows { max-height:23vh }
+ #dl-detail { max-height:none; padding:0; border:0 }
+ .sc-intro>.spread,.dl-task>.spread { flex-wrap:wrap; gap:8px }
+ .sc-main-actions { flex-wrap:wrap; justify-content:flex-start }
+ .sc-main-actions button { font-size:12px; padding:6px }
+}
+#dl-pager[hidden] { display:none }

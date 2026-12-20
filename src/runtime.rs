@@ -1,6 +1,7 @@
 use crate::{
     App,
     approvals::{Reconciliation, Review},
+    delivery::Grants,
     graph::{self, Action, ApprovalPrompt, Graph, Node, Variables},
     model, rag,
     retrieval::{self, Mode},
@@ -13,6 +14,14 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 mod queries;
 pub use queries::ReadPolicy;
+
+async fn invoke_read(app: &App, id: &str, input: &str, revision: Option<u64>) -> Result<String> {
+    if revision.is_some() {
+        tools::invoke_approved(app, id, "GET", input, None, None, revision).await
+    } else {
+        tools::invoke(app, id, "GET", input, None, None).await
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +39,10 @@ pub struct Flow {
     pub graph: Option<Graph>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_policy: Option<ReadPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<crate::forms::Design>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::delivery::Plan>,
     pub top_k: usize,
     #[serde(default)]
     pub retrieval: Mode,
@@ -49,6 +62,8 @@ impl Flow {
             },
             graph: None,
             read_policy: None,
+            form: None,
+            delivery: None,
             top_k: 3,
             retrieval: Mode::Keyword,
             document_ids: vec![],
@@ -63,6 +78,10 @@ impl Flow {
     }
     pub fn validate(&self) -> Result<()> {
         use Step::*;
+        crate::delivery::validate(self)?;
+        if let Some(design) = &self.form {
+            design.validate(self)?;
+        }
         ensure!(
             !self.name.trim().is_empty() && self.name.chars().count() <= 64,
             "名称应为 1 到 64 字"
@@ -142,6 +161,10 @@ pub struct Approval {
     pub preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_receipt: Option<tools::WriteReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants: Option<Grants>,
     pub note: String,
     pub decision: Option<bool>,
     pub decided_at: Option<i64>,
@@ -330,6 +353,7 @@ impl Run {
         prompt: &ApprovalPrompt,
         notify: Option<&str>,
         frame: Frame,
+        grants: Option<Grants>,
     ) -> Result<()> {
         ensure!(self.approval.is_none(), "每个工作流只能发起一次审批");
         let (tool, preview) = match graph
@@ -348,6 +372,9 @@ impl Run {
         self.approval = Some(Approval {
             node_id: node.id.clone(),
             next: node.next.clone(),
+            delivery: crate::delivery::preflight(app, &self.flow, &frame.text, grants.as_ref())
+                .await?,
+            grants,
             text: frame.text,
             searched: frame.searched,
             vars: frame.vars,
@@ -556,6 +583,7 @@ impl Run {
         tool_ids: &[String],
         max_calls: usize,
         active: &mut Active,
+        grants: Option<&Grants>,
     ) -> Result<String> {
         let p = self.provider.clone().context("请先配置模型")?;
         let mut bound = Vec::with_capacity(tool_ids.len());
@@ -577,9 +605,14 @@ impl Run {
                 call.index + 1,
                 tool_label(tool)
             );
-            let result = tools::invoke(app, &tool.id, "GET", &call.query, None, None)
-                .await
-                .map_err(|error| anyhow::anyhow!("{label} · {error}"))?;
+            let result = invoke_read(
+                app,
+                &tool.id,
+                &call.query,
+                grants.and_then(|g| g.revision(&tool.id)),
+            )
+            .await
+            .map_err(|error| anyhow::anyhow!("{label} · {error}"))?;
             frame.replace(result);
             let mut detail = format!("{label} · 返回 {} 字", frame.text.chars().count());
             if round == max_calls {
@@ -603,6 +636,15 @@ impl Run {
         run_id: Option<i64>,
     ) -> Result<Option<String>> {
         self.flow.validate()?;
+        // Freeze the whole connection set before the first read, including
+        // parallel lookups. Never resume a pending vote under new grants.
+        let grants = Grants::capture(app, &self.flow).await?;
+        if run_id.is_some() {
+            ensure!(
+                self.approval.as_ref().and_then(|a| a.grants.as_ref()) == grants.as_ref(),
+                "企业连接授权已变化，已停止执行，请核对原单"
+            );
+        }
         let (mut current, mut frame) = if let Some(id) = run_id {
             self.checkpoint(app, graph, id).await?
         } else {
@@ -639,6 +681,7 @@ impl Run {
                         policy,
                         &mut frame,
                         active,
+                        grants.as_ref(),
                     )
                     .await?
             {
@@ -709,7 +752,7 @@ impl Run {
                     detail
                 }
                 Action::Approval { prompt, notify } => {
-                    self.pause(app, graph, node, prompt, notify.as_deref(), frame)
+                    self.pause(app, graph, node, prompt, notify.as_deref(), frame, grants)
                         .await?;
                     self.note(active, "等待人工审批".into());
                     return Ok(None);
@@ -718,8 +761,16 @@ impl Run {
                     tool_ids,
                     max_calls,
                 } => {
-                    self.agent(app, key, &mut frame, tool_ids, *max_calls, active)
-                        .await?
+                    self.agent(
+                        app,
+                        key,
+                        &mut frame,
+                        tool_ids,
+                        *max_calls,
+                        active,
+                        grants.as_ref(),
+                    )
+                    .await?
                 }
                 Action::Tool { tool_id, method } => {
                     if method != "GET" {
@@ -740,13 +791,23 @@ impl Run {
                     } else {
                         tool_label(&tool)
                     };
+                    let revision = grants.as_ref().and_then(|g| g.revision(tool_id));
                     let receipt = self
                         .approval
                         .as_mut()
                         .filter(|a| a.next == node.id)
                         .and_then(|a| a.write_receipt.as_mut());
                     frame.replace(
-                        tools::invoke(app, tool_id, method, &frame.text, run_id, receipt).await?,
+                        tools::invoke_approved(
+                            app,
+                            tool_id,
+                            method,
+                            &frame.text,
+                            run_id,
+                            receipt,
+                            revision,
+                        )
+                        .await?,
                     );
                     format!("{label} · 返回 {} 字", frame.text.chars().count())
                 }
@@ -769,7 +830,13 @@ impl Run {
                         .and_then(|(a, b)| a.checked_add(b));
                     if let Some(query) = plan.query {
                         frame.replace(
-                            tools::invoke(app, tool_id, method, &query, None, None).await?,
+                            invoke_read(
+                                app,
+                                tool_id,
+                                &query,
+                                grants.as_ref().and_then(|g| g.revision(tool_id)),
+                            )
+                            .await?,
                         );
                         format!(
                             "模型选择调用 {} · 返回 {} 字",
@@ -855,7 +922,26 @@ async fn execute(app: &App, mut run: Run, key: &str, run_id: Option<i64>) -> Run
         input
     };
     let result = if let Some(graph) = run.flow.graph.clone() {
-        run.graph(app, key, &graph, &mut active, run_id).await
+        if run.flow.form.is_some() {
+            // Keep review-only answers in the receipt but never expose them to
+            // graph templates, tool arguments or approval continuations.
+            let flow = run.flow.clone();
+            let input = run.question.clone();
+            match app
+                .db(move |db| crate::forms::project(db, &flow, &input))
+                .await
+            {
+                Ok(projected) => {
+                    let original = std::mem::replace(&mut run.question, projected);
+                    let result = run.graph(app, key, &graph, &mut active, run_id).await;
+                    run.question = original;
+                    result
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            run.graph(app, key, &graph, &mut active, run_id).await
+        }
     } else if run_id.is_some() {
         Err(anyhow::anyhow!("非图工作流无法从审批处继续"))
     } else {

@@ -170,6 +170,48 @@ struct Publish {
     enabled: bool,
 }
 
+// A successful preview never substitutes for a read from the intended system.
+// Legacy imports remain usable. The gateway wizard requires evidence for each
+// read on the current grant, even when approval uses the raw publish API.
+fn check_gateway_release(
+    db: &rusqlite::Connection,
+    flow: &Flow,
+    keys: &crate::tools::Keyring,
+) -> Result<()> {
+    let Some(graph) = &flow.graph else {
+        return Ok(());
+    };
+    let mut gateway =
+        db.prepare("SELECT EXISTS(SELECT 1 FROM tool_gateway_bindings WHERE tool=?)")?;
+    for node in &graph.nodes {
+        let crate::graph::Action::Tool { tool_id, method } = &node.action else {
+            continue;
+        };
+        if !gateway.query_row([tool_id], |r| r.get::<_, bool>(0))? {
+            continue;
+        }
+        let tool = crate::tools::lookup(db, tool_id)?;
+        ensure!(
+            keys.contains_key(tool_id),
+            "请先为「{}」恢复企业授权",
+            tool.name
+        );
+        if method == "GET" {
+            ensure!(
+                keys.last_probe(tool_id).is_some_and(|probe| {
+                    probe["ok"] == true
+                        && probe["kind"] == "passed"
+                        && probe["declared_fields"].as_u64().is_some_and(|n| n > 0)
+                        && probe["matched_fields"] == probe["declared_fields"]
+                }),
+                "请先到连接器中心验证「{}」的查询结果，再发布应用。",
+                tool.name
+            );
+        }
+    }
+    Ok(())
+}
+
 async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<Publish>) -> Reply {
     let reviewer = crate::auth::principal();
     let default = app.provider.read().await.clone();
@@ -189,6 +231,8 @@ async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<
                 let flow: Flow = serde_json::from_str(&raw)?;
                 flow.validate()?;
                 drafts::check_bindings(&tx, &flow)?;
+                crate::delivery::authorized(&tx, &flow, &keys)?;
+                check_gateway_release(&tx, &flow, &keys)?;
                 let prior_gate:bool=tx.query_row("SELECT json_extract(published,'$.handoff_only') IS 1 FROM workflows WHERE id=?",[id],|r|r.get(0))?;
                 if input.handoff_only.unwrap_or(prior_gate) {
                     ensure!(flow.graph.as_ref().is_some_and(|g|g.nodes.iter().any(|n|matches!(n.action,crate::graph::Action::Approval{..})))
@@ -268,7 +312,7 @@ async fn my_requests(State(app): State<App>, Path(id): Path<i64>) -> Reply {
                 "id": row.get::<_,i64>(0)?, "created": row.get::<_,i64>(1)?,
                 "question": run["question"], "status": public["status"],
                 "stage_label": public["stage_label"], "external_reference": public["external_reference"],
-                "accepted": public["accepted"], "return_note":public["return_note"],"revision_id":public["revision_id"],
+                "delivery": public["delivery"], "accepted": public["accepted"], "return_note":public["return_note"],"revision_id":public["revision_id"],
                 "required_count":public["required_count"],"signed_count":public["signed_count"],
             }));
         }

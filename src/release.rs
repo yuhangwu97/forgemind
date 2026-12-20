@@ -92,7 +92,8 @@ async fn send_back(
 pub fn pending_work(db: &Connection, id: i64) -> Result<(i64, i64)> {
     Ok(db.query_row("SELECT count(*),coalesce(max(r.id),0) FROM runs r JOIN workflows w ON w.id=r.workflow
       WHERE r.workflow=? AND r.source='api' AND json_extract(r.data,'$.release')=json_extract(w.published,'$.release')
-      AND json_extract(r.data,'$.status') IN ('waiting','processing')",[id],|r|Ok((r.get(0)?,r.get(1)?)))?)
+      AND (json_extract(r.data,'$.status') IN ('waiting','processing')
+         OR json_extract(r.data,'$.delivery.status') IN ('pending','running','check'))",[id],|r|Ok((r.get(0)?,r.get(1)?)))?)
 }
 
 pub fn approve(db: &Connection, id: i64, review: Option<i64>, reviewer: &str) -> Result<()> {
@@ -131,7 +132,9 @@ pub fn describe(db: &Connection, id: i64, version: i64, admin: bool, who: &str) 
     let trial = db
         .query_row(
             &format!(
-                "SELECT {} FROM runs WHERE workflow=? AND version=? AND source='studio'
+                "SELECT CASE json_extract(data,'$.delivery.status')
+           WHEN 'check' THEN 'check' WHEN 'pending' THEN 'processing' WHEN 'running' THEN 'processing'
+           ELSE {} END FROM runs WHERE workflow=? AND version=? AND source='studio'
         AND (? OR owner=?) ORDER BY id DESC LIMIT 1",
                 crate::history::STATUS_SQL
             ),

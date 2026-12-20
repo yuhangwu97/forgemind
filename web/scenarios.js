@@ -41,7 +41,9 @@ const scenarioStudio = (() => {
       "Expense claim limit 2000, manager then finance approval");
     return `<div class="sc-intro">
       <div class="spread"><h2>${ui("搭建业务应用","Build a business app")}</h2>
-      ${hasBoard() ? btn(ui("跟进业务办理","Track fulfillment"), "list-tree","case-board","border") : ""}</div>
+      <div class="flex sc-main-actions">
+      ${btn(ui("自动执行记录","Action history"), "activity", "delivery:board", "border")}
+      ${hasBoard() ? btn(ui("跟进业务办理","Track fulfillment"), "list-tree","case-board","border") : ""}</div></div>
       <label for="sc-brief">${ui("描述客户服务、费用报销或员工入职的办理要求，也可以直接选用下方场景。","Describe a service, expense or onboarding process, or choose a starting point below.")}</label>
       <div class="sc-request">
         <input id="sc-brief" value="${esc(brief)}" maxlength="1000" autocomplete="off" placeholder="${esc(example)}">
@@ -81,10 +83,15 @@ const scenarioStudio = (() => {
     const input = again ? $("sc-revise") : $("sc-brief");
     const result = again ? $("sc-reply") : $("sc-feedback");
     const mode = again ? session.proposal.source : $("sc-mode").value;
-    const requirement = input.value.trim();
-    if (!requirement) {
+    const detail = input.value.trim();
+    if (!detail) {
       input.focus();
       result.textContent = ui("先说说要办的事，或直接点一个场景的「开始搭建」。","Describe your process or select a scenario below.");
+      return;
+    }
+    const requirement = again ? brief + "\n补充：" + detail : detail;
+    if (Array.from(requirement).length > 1000) {
+      result.textContent = ui("需求和补充合计最多 1000 字，请回工作台精简原文。","Keep the combined brief within 1,000 characters.");
       return;
     }
     result.textContent = ui("正在梳理条件和审批顺序…","Reviewing rules and sign-offs…");
@@ -102,6 +109,19 @@ const scenarioStudio = (() => {
     } catch (e) {
       result.textContent = e.message;
     } finally { controls.inert = false; }
+  }
+  async function useGateway(id, ids) {
+    await load();
+    if (!catalog) throw Error(ui("请刷新工作台后再连接","Refresh the workspace."));
+    const item = find(id);
+    if (!item || ids.length !== 3 || ids.some((tool,i) => !item.choices[i].some(c => c.id === tool)))
+      throw Error(ui("授权或接口已变化，请重新核对连接。","Connection changed. Review access again."));
+    const prior = session?.item.id === id && !session.saved && session.bindings ? session : null;
+    if (!prior) begin(id);
+    session.item = item;
+    session.bindings = [...ids];
+    session.live = true;
+    render(0);
   }
   function begin(id, proposal) {
     const item = find(id);
@@ -157,7 +177,8 @@ const scenarioStudio = (() => {
       ${p.questions?.length ? list(p.questions) : ""}
       <details>
         <summary>${I("chevron-right","chev")} ${ui("补充要求","Refine your brief")}</summary>
-        <textarea id="sc-revise" rows="2" maxlength="1000" aria-label="${ui("补充要求","Refine your brief")}">${esc(brief)}</textarea>
+        <p style="white-space:pre-line">${esc(brief)}</p>
+        <textarea id="sc-revise" rows="2" maxlength="1000" placeholder="${ui("只需补充变化，例如改成两级审批","Add just the change, such as two approvals")}" aria-label="${ui("补充要求","Refine your brief")}"></textarea>
         <small>${p.source === "ai"
           ? ui("更新需求会发送给模型并重新选择系统与规则，请勿输入敏感信息。","Updates go to the model and reset your choices. Omit private data.")
           : ui("使用本地规则重新梳理后，需要重新确认系统和审批人。","Replanning locally resets your connection and reviewer choices.")}</small>
@@ -186,6 +207,7 @@ const scenarioStudio = (() => {
         ${button(ui("连接企业系统","Use business systems"),"plug","live",live ? "sc-selected" : "")}
       </div>
       <p class="sc-help">${guidance}</p>
+      ${live && owner() ? button(ui("接入业务网关","Connect a gateway"),"plug","gateway:"+item.id,"blue") : ""}
       <div class="sc-bindings">${selectors}</div>
       ${missing ? `<p class="sc-help">${ui("缺少匹配操作，请管理员接入并授权。","Ask an admin to connect and authorize missing actions.")} ${btn(ui("去连接器中心","Connectors"), "plug", "nav:6", "blue")}</p>` : ""}
       <div class="sc-after"><b>${ui("审批后还需跟进","Follow up after approval")}</b><p>${esc(item.tasks.join(" → "))}</p></div>`;
@@ -392,13 +414,14 @@ const scenarioStudio = (() => {
   function manage(item) {
     const rows = item.installed.map(app => {
       const id = Number(app.id);
-      const scope = app.version > 1 ? ui("已修改","Edited") :
-        app.sandbox ? ui("演练","Sandbox") : ui("企业","Business");
+      const scope = app.sandbox ? ui("演练创建","Sandbox origin") : ui("企业创建","Business origin");
       const canOpen = publishedApps.some(row => row.id === id && !row.handoff_only);
       return `<section>
         <div class="spread"><b>${esc(app.name)} · v${app.version}</b>${tag(scope+" · "+stageStatus(app), !!app.published)}</div>
         <div class="sc-controls-row">
-          ${btn(ui("编辑","Edit"),"workflow","pick:"+id)}
+          ${button(ui("设计表单","Design form"),"file-text","form:"+id,"blue")}
+          ${btn(ui("审批后执行","After approval"),"list-tree","delivery:plan:"+id,"blue")}
+          ${btn(ui("编辑流程","Edit flow"),"workflow","pick:"+id)}
           ${button(ui("试运行","Run trial"),"play","try:"+id)}
           ${button(launchLabel(),"upload","publish:"+id)}
           ${app.published && canOpen ? `<a class="blue" href="/app/${id}" target="_blank" rel="noopener">${ui("打开应用","Open app")} v${app.published} ↗</a>` : ""}
@@ -433,7 +456,9 @@ const scenarioStudio = (() => {
       : ui("可以先填入一笔演练申请。审批通过会更新演练台账，已使用的编号请换新。","Try a sample request. Final approval updates sandbox records. Use a new ID if already processed.");
     showDialog(ui("草稿已保存","Draft saved"), `<div id="sc-saved" translate="no">
       <h3>${esc(s.name)}　${tag(ui("尚未发布","Unpublished"))}</h3>
-      <p>${message}</p><small>${ui("返回业务工作台，点场景上的「管理」可继续试跑和发布。","Use Manage on this scenario in the workspace to run or publish later.")}</small>
+      <p>${message}</p><div class="sc-next">
+      ${button(ui("设计申请表","Design form"),"file-text","form:"+id,"border")}
+      ${btn(ui("设置审批后执行","Set up follow-up"),"list-tree","delivery:plan:"+id,"border")}</div><small>${ui("返回业务工作台，点场景上的「管理」可继续试跑和发布。","Use Manage on this scenario in the workspace to run or publish later.")}</small>
       </div>`, btn(ui("查看流程","Edit flow"),"workflow","pick:"+id,"border") +
       button(launchLabel(),"upload","publish:"+id) +
       button(ui("先试运行","Run trial"),"play","try:"+id,"primary"));
@@ -496,10 +521,16 @@ const scenarioStudio = (() => {
   }
   async function action(a) {
     const [,key,value] = a.split(":");
+    if (key === "form") return formBuilder.open(Number(value), session?.item?.id);
+    if (key === "gateway" && owner()) return enterpriseGateway.open(value);
     if (key === "interpret") return interpret();
     if (key === "refine") return interpret(true);
     if (key === "new") return begin(value);
-    if (key === "manage") return manage(find(value));
+    if (key === "manage") {
+      await load();
+      if (!catalog || !find(value)) throw Error(ui("暂时无法加载应用。","Could not load apps."));
+      return manage(find(value));
+    }
     if (key === "try" || key === "publish") return openDraft(Number(value), key === "try");
     const s = session;
     if (!s || !$("sc-setup")) return;
@@ -527,5 +558,5 @@ const scenarioStudio = (() => {
       case "save": return save(s);
     }
   }
-  return { load, home, bind, action };
+  return { load, home, bind, action, useGateway };
 })();

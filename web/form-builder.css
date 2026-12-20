@@ -1,0 +1,195 @@
+/* Layout shared by the designer, an editable draft and the published form. */
+.fm-business-form {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  margin: 12px 0 18px;
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+.fm-description {
+  color: var(--text);
+  border-radius: 8px;
+  background: var(--sub);
+  font-size: 13px;
+  padding: 10px 12px;
+}
+.fm-business-form .fm-section {
+  min-width: 0;
+  display: grid;
+  align-items: start;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 14px;
+}
+.fm-heading {
+  grid-column: 1/-1;
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 7px;
+  font-size: 15px;
+}
+#parameters .fm-field,
+#run-fields .fm-field,
+#form-builder .fm-field {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+  margin: 0;
+}
+.fm-business-form .fm-full { grid-column: 1/-1 }
+.fm-business-form .fm-field > span {
+  font-weight: 550;
+  font-size: 14px;
+  margin: 0;
+}
+.fm-business-form .fm-field em { color: var(--error,#ca3d49); font-style: normal }
+.fm-business-form .fm-field small {
+  display: block;
+  color: var(--muted);
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.fm-business-form :is(input,textarea,select) { max-width: 100%; min-width: 0 }
+.fm-business-form [hidden] { display: none !important }
+@container (max-width: 435px) {
+  .fm-business-form .fm-half { grid-column: 1/-1 }
+}
+#dialog:has(#run-fields .fm-business-form) { width: min(630px,94vw) }
+#formDialog:has(.fm-business-form) { width: min(640px,94vw) }
+#formDialog:has(.fm-business-form) .row {
+  position: sticky;
+  bottom: -20px;
+  padding: 10px 0;
+  background: var(--bg);
+  z-index: 1;
+}
+
+/* The editor is a separate modal. Cancelling leaves the manager's place intact. */
+#form-builder {
+  width: min(1080px,96vw);
+  height: min(806px,95dvh);
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+}
+#form-builder[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0,1fr) auto;
+}
+#form-builder :is(.fb-top,.fb-tools,.fb-bottom,.fb-pick,.fb-add,.fb-tabs) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#form-builder .fb-top,
+#form-builder .fb-bottom {
+  padding: 12px 20px;
+  justify-content: space-between;
+  gap: 12px;
+}
+#form-builder .fb-top { border-bottom: 1px solid var(--line) }
+#form-builder .fb-top > div:first-child { min-width: 0; overflow-wrap: anywhere }
+#form-builder .fb-top small { color: var(--muted) }
+#form-builder .fb-top h2 { font-size: 17px; white-space: nowrap; width: max-content }
+#form-builder .fb-tabs {
+  padding: 3px;
+  gap: 2px;
+  border-radius: 9px;
+  background: var(--sub);
+}
+#form-builder .fb-tabs button { font-size: 13px; height: 30px; color: var(--muted) }
+#form-builder .fb-tabs [aria-pressed=true] { background: var(--bg); color: var(--blue); box-shadow: var(--shadow) }
+#form-builder .fb-main {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(296px,34%);
+  overflow: hidden;
+}
+#form-builder .fb-sheet {
+  min-width: 0;
+  background: var(--canvas);
+  overflow: auto;
+  padding: 0 24px;
+  scroll-padding-block: 72px;
+}
+#form-builder .fb-tools {
+  background: var(--canvas);
+  z-index: 1;
+  position: sticky;
+  top: 0;
+  justify-content: space-between;
+  padding-block: 12px;
+}
+#form-builder .fb-tools .fb-tabs { background: var(--line) }
+#form-builder #fb-hint { color: var(--muted); font-size: 13px }
+#form-builder .fb-page {
+  padding: 18px 22px 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  background: var(--bg);
+  max-width: 640px;
+  margin: 0 auto;
+}
+#form-builder .fb-page h3 { font-size: 17px; overflow-wrap: anywhere; margin: 0 }
+#form-builder.fb-compact .fb-page { max-width: 375px }
+#form-builder:not(.fb-trial) .fm-field {
+  cursor: grab;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 8px;
+}
+#form-builder:not(.fb-trial) .fm-section { gap: 5px }
+#form-builder:not(.fb-trial) .fm-field > * { pointer-events: none; user-select: none }
+#form-builder:not(.fb-trial) .fm-field:hover { border-color: var(--stroke) }
+#form-builder:not(.fb-trial) .fm-field.fb-selected { border-color: var(--blue); background: var(--wash) }
+#form-builder .fb-add { justify-content: center; padding: 12px 0; flex-wrap: wrap }
+#form-builder.fb-trial .fb-add { display: none }
+#fb-settings {
+  min-width: 0;
+  padding: 18px;
+  border-left: 1px solid var(--line);
+  overflow: auto;
+}
+#fb-settings .fb-pick { gap: 4px }
+#fb-settings .fb-pick select { min-width: 0; flex: 1; font-weight: 600 }
+#fb-settings .fb-pick button { padding-inline: 7px; font-size: 13px; color: var(--blue) }
+#fb-settings .fb-source, #form-builder.fb-trial p {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.6;
+  margin: 9px 0 18px;
+}
+#fb-settings .fb-columns {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  align-items: center;
+  gap: 12px;
+}
+#fb-settings .fb-required { display: flex; align-items: center; gap: 8px; padding-bottom: 12px }
+#fb-settings .fb-required input { width: 16px; height: 16px; margin: 0; accent-color: var(--blue) }
+#fb-settings .field { margin: 0 0 13px; min-width: 0 }
+#fb-settings .field > span { margin-bottom: 5px; font-size: 13px }
+#fb-settings .field :is(input,textarea,select), #fb-settings select {
+  font-size: 14px;
+  padding: 7px 10px;
+  min-width: 0;
+}
+#fb-settings .fb-instructions { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 14px }
+#form-builder .fb-bottom { border-top: 1px solid var(--line) }
+#fb-message { margin-right: auto; overflow-wrap: anywhere; font-size: 13px }
+#fb-message:not(.error) { color: var(--muted) }
+@media (max-width: 780px) {
+  #form-builder .fb-main { grid-template-columns: minmax(0,1fr); overflow-y: auto }
+  #form-builder .fb-sheet { padding: 0 12px; overflow: visible }
+  #fb-settings { border-top: 1px solid var(--line); border-left: 0; overflow: visible }
+  #form-builder .fb-top, #form-builder .fb-bottom { padding: 10px; flex-wrap: wrap; gap: 6px }
+  #form-builder .fb-top h2 { font-size: 15px }
+  #form-builder .fb-top > div:first-child { max-width: 38% }
+  #form-builder .fb-top button { padding: 0 6px }
+  #form-builder .fb-page { padding: 14px 11px 0 }
+  #form-builder .fb-tools { z-index: auto; position: static }
+  #form-builder .fb-bottom { justify-content: end }
+  #fb-message { width: 100% }
+}

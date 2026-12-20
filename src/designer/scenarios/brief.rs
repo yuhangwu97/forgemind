@@ -51,6 +51,10 @@ fn threshold(text: &str, s: &Scenario) -> Option<i64> {
             .match_indices(word)
             .map(|(i, w)| &compact[i + w.len()..])
         {
+            let rest = ["改成", "改为", "调整为", "调整到", "设置为"]
+                .into_iter()
+                .find_map(|prefix| rest.strip_prefix(prefix))
+                .unwrap_or(rest);
             let value =
                 rest.trim_start_matches(['为', '设', '是', '到', '有', '：', ':', '¥', '￥', '=']);
             let n = value.bytes().take_while(u8::is_ascii_digit).count();
@@ -118,22 +122,80 @@ pub(super) async fn interpret(State(app): State<App>, Json(b): Json<Brief>) -> R
         )
         .into());
     };
-    let limit = threshold(&text, s);
+    // A new explicit limit replaces an earlier number. A follow-up about
+    // fields, sign-off or fulfillment keeps the existing limit.
+    let limit = text.rsplit("\n补充：").find_map(|line| threshold(line, s));
     if limit.is_none() {
         questions.push(format!(
             "{}暂按 {}，是否需要调整？",
             s.limit_label, s.default
         ));
     }
-    let single = ["一级审批", "只需主管审批", "只由主管", "single approval"]
-        .iter()
-        .any(|v| text.contains(v));
+    let single = text
+        .rsplit("\n补充：")
+        .find_map(|line| {
+            if [
+                "两级审批",
+                "二级审批",
+                "再由财务",
+                "财务复核",
+                "two approvals",
+            ]
+            .iter()
+            .any(|v| line.contains(v))
+            {
+                Some(false)
+            } else {
+                ["一级审批", "只需主管审批", "只由主管", "single approval"]
+                    .iter()
+                    .any(|v| line.contains(v))
+                    .then_some(true)
+            }
+        })
+        .unwrap_or(false);
     let mut stages = s.stages();
     if single {
         stages = json!([{"label":"业务主管审批"}]);
     }
     if text.contains("主管") && !single {
         stages[0]["label"] = json!("主管审批");
+    }
+    let (hints, field, condition, dependent, actions): (&[&str], _, _, _, &[&str]) = match s.id {
+        "service" => (
+            &["上门", "预约"],
+            "服务方式",
+            "上门服务",
+            "预约时段",
+            &["派工", "回访"],
+        ),
+        "expense" => (
+            &["自驾", "出行", "行驶路线"],
+            "出行方式",
+            "自驾",
+            "行驶路线",
+            &["入账", "归档"],
+        ),
+        _ => (
+            &["远程", "设备寄送"],
+            "办公方式",
+            "远程办公",
+            "设备寄送安排",
+            &["账号", "设备", "培训"],
+        ),
+    };
+    if hints.iter().any(|v| text.contains(v)) {
+        questions.push(format!("只有选择「{condition}」时才必填「{dependent}」吗？保存草稿后，可在「设计表单」使用「{field}联动」。"));
+    }
+    let requested = actions
+        .iter()
+        .filter(|v| text.contains(**v))
+        .copied()
+        .collect::<Vec<_>>();
+    if !requested.is_empty() {
+        questions.push(format!(
+            "是否在终审建单后安排{}？保存后可在「审批后执行」逐项选择系统。尚未添加任何操作。",
+            requested.join("、")
+        ));
     }
     questions.push("请在下一步确认审批顺序和人选，审批名称不会自动分配给同名人员。".into());
     if ["自动通过", "免审", "无需审批", "不审批", "无需审核"]

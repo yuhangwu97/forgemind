@@ -116,7 +116,7 @@ const runHistory = (() => {
     return `<li class="run-row" data-status="${esc(r.status)}">
       <button class="run-open" data-do="record:${r.id}">
         <span class="run-info" translate="no">
-          <strong class="trunc">${matched(r.question) || "#" + r.id}</strong>
+          <strong class="trunc">${matched(r.question_summary || r.question) || "#" + r.id}</strong>
           <small class="trunc">${matched("#" + r.id)} · ${matched(r.name)} · v${r.version}${owner}</small>
         </span>
         ${runTag(r)}

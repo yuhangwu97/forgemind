@@ -218,7 +218,8 @@
       #fieldError { margin-bottom: 8px }
       #version { white-space: nowrap; flex-shrink: 0 }
       .business-fields { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; font-size: 14px; white-space: pre-wrap }
-      .business-fields dt { color: var(--muted); font-weight: 500 }
+      .business-fields dt { color: var(--muted); font-weight: 500; max-width: 14em; overflow-wrap: anywhere }
+      @media (max-width: 580px) { .business-fields dt { max-width: 7em } }
       .business-fields dd { margin: 0; user-select: text; unicode-bidi: plaintext }
       .answer .business-fields { padding: 12px; border-radius: 10px; background: var(--sub) }
       h2 { font-size: 16px }
@@ -257,8 +258,10 @@
       .continue-action { display:inline-flex; align-items:center; padding:8px 13px; margin:4px 0; font-size:14px; font-weight:600; border-radius:8px; background:var(--wash); color:var(--blue); text-decoration:none; }
       #parameters :is(input,textarea)[readonly] { background:var(--sub); color:var(--muted); }
     </style>
+    <link rel="stylesheet" href="/form-builder.css">
     <script src="/i18n.js" defer></script>
     <script src="/input-fields.js" defer></script>
+    <script src="/delivery-progress.js" defer></script>
     <script src="/published.js" defer></script>
   </head>
   <body>

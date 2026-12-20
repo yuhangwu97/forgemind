@@ -348,3 +348,16 @@
 }
 .fm-review-options small { flex: 1 0 100%; color: var(--muted); }
 .fm-review-options [hidden], #decision button[hidden], .panelfoot button[hidden] { display: none; }
+
+.fm-approved-plan {
+  display:grid; gap:8px; padding:12px; margin-top:12px; border:1px solid var(--line);
+  border-radius:10px; overflow-wrap:anywhere; line-height:1.6;
+}
+.fm-approved-plan > div { border-top:1px solid var(--line); padding-top:8px }
+.fm-approved-plan small { color:var(--muted); display:block }
+label.fm-plan-confirm {
+  display:flex; align-items:flex-start; gap:9px; padding:10px 12px; margin:10px 0;
+  border:1px solid var(--line); border-radius:10px; line-height:1.6; font-size:14px; cursor:pointer;
+}
+label.fm-plan-confirm input { flex:none; width:17px; height:17px; margin:3px 0 0; accent-color:var(--blue) }
+label.fm-plan-confirm[hidden] { display:none }

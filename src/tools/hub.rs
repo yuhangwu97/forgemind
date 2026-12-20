@@ -34,7 +34,29 @@ pub(super) fn origin(tool: &Tool) -> Result<String> {
 
 // A future registration at the same local address may be an unrelated system.
 pub(super) fn remove(db: &mut Connection, id: &str) -> Result<usize> {
-    let tx = db.transaction()?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let referenced: bool = tx.query_row(
+        "SELECT EXISTS(
+          SELECT 1 FROM workflows w, json_each(w.flow, '$.delivery') d
+            WHERE json_extract(d.value, '$.tool_id')=?1
+          UNION ALL
+          SELECT 1 FROM workflows w, json_each(w.published, '$.flow.delivery') d
+            WHERE json_extract(d.value, '$.tool_id')=?1
+          UNION ALL
+          SELECT 1 FROM runs r, json_each(r.data, '$.flow.delivery') d
+            WHERE json_extract(d.value, '$.tool_id')=?1
+              AND json_extract(r.data,'$.approval.external_reference') IS NULL
+              AND (json_extract(r.data,'$.status') IN ('waiting','processing','failed')
+                OR json_extract(r.data,'$.approval.write_receipt.http_status')=202
+                OR json_extract(r.data,'$.delivery.status') IN ('pending','running','check'))
+        )",
+        [id],
+        |row| row.get(0),
+    )?;
+    ensure!(
+        !referenced,
+        "该操作仍用于审批后的自动执行，请先调整草稿、发布版本并处理未完成申请"
+    );
     let url: Option<String> = tx
         .query_row(
             "DELETE FROM http_tools WHERE id=? RETURNING url",
@@ -108,13 +130,16 @@ pub async fn set_tokens(State(app): State<App>, Json(input): Json<Tokens>) -> Re
         return Err(anyhow!("请选择同一系统的 1 至 64 个操作").into());
     }
     let mut keys = app.tool_keys.write().await;
+    let clear = input.token.is_empty();
     let ids = app
         .db(move |db| {
+            let tx = db.transaction()?;
             let mut seen = HashSet::new();
             let mut via_dingtalk = None;
             for id in &input.tool_ids {
                 ensure!(seen.insert(id), "请勿重复选择操作");
-                let tool = lookup(db, id)?;
+                let tool = lookup(&tx, id)?;
+                super::gateway::manual(&tx, id, clear)?;
                 ensure!(tool.requires_token, "选中的操作未启用令牌授权");
                 ensure!(tool.preset != "department", "请单独设置企业微信应用令牌");
                 let ding = tool.preset == "instance";
@@ -127,6 +152,7 @@ pub async fn set_tokens(State(app): State<App>, Json(input): Json<Tokens>) -> Re
                     "请只选择同一协议、主机和端口下的操作"
                 );
             }
+            tx.commit()?;
             Ok(input.tool_ids)
         })
         .await?;
@@ -176,7 +202,7 @@ async fn probe_lookup(app: &App, id: &str, input: Probe) -> Reply {
             "当前任务较多，请稍后再试".into(),
         )
     })?;
-    let (tool, token) = resolved(app, id, "GET").await?;
+    let (tool, token, gateway) = resolved(app, id, "GET").await?;
     if !tool.mcp_tool.is_empty() {
         return Err(anyhow!("只允许验证已登记的 HTTP 查询操作").into());
     }
@@ -238,7 +264,11 @@ async fn probe_lookup(app: &App, id: &str, input: Probe) -> Reply {
                 matched = tool
                     .output_fields
                     .iter()
-                    .filter(|path| body.as_ref().and_then(|v| v.pointer(path)).is_some())
+                    .filter(|path| {
+                        body.as_ref()
+                            .and_then(|v| v.pointer(path))
+                            .is_some_and(|v| !gateway || !v.is_null())
+                    })
                     .count();
                 if data.iter().all(u8::is_ascii_whitespace) {
                     "empty"
@@ -249,6 +279,14 @@ async fn probe_lookup(app: &App, id: &str, input: Probe) -> Reply {
                     .is_some_and(|v| v["success"] == false || v["ok"] == false)
                 {
                     "business"
+                } else if gateway && code.as_u16() != 200 {
+                    "contract"
+                } else if gateway
+                    && !body
+                        .as_ref()
+                        .is_some_and(|v| super::gateway::valid_read(&tool, &input.input, v))
+                {
+                    "contract"
                 } else if decode(&data, &tool.result_pointer, token.as_deref()).is_err()
                     || ((content_type == "application/json" || content_type.ends_with("+json"))
                         && body.is_none())

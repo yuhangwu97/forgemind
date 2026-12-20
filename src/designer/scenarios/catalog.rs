@@ -128,7 +128,6 @@ pub(super) const CATALOG: &[Scenario] = &[
             "报销",
             "发票",
             "费用",
-            "财务",
             "差旅",
             "expense",
             "reimburse",

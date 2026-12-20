@@ -348,6 +348,7 @@ const dashboard = (() => {
       </section>`;
     return `<div id="dash" class="page" translate="no">
       <header><div><h2>${ui("办理与执行概览","Workflow overview")}</h2><p class="desc">${scope} · ${period} · UTC+8</p></div>${filters()}</header>
+      ${deliveryDesk.dashboard(data.workflow, data.operations.delivery)}
       ${operations()}
       ${impact()}
       ${metrics()}

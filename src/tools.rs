@@ -1,6 +1,8 @@
 //! Pre-registered HTTP and MCP tools. Workflow text can supply one value
 //! or a typed JSON input. Registrations have immutable IDs.
 mod connection;
+mod gateway;
+pub use gateway::{gateway, restore_gateways};
 mod hub;
 pub(crate) mod parameters;
 mod presets;
@@ -134,6 +136,7 @@ pub fn init(db: &Connection) -> Result<()> {
             ))?;
         }
     }
+    gateway::init(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -187,11 +190,16 @@ pub fn catalog(db: &Connection) -> Result<Vec<Tool>> {
 
 pub async fn list(State(app): State<App>) -> Reply {
     let keys = app.tool_keys.read().await;
-    let (tools, names) = app.db(|db| Ok((catalog(db)?, hub::names(db)?))).await?;
+    let (tools, names, gateways) = app
+        .db(|db| Ok((catalog(db)?, hub::names(db)?, gateway::bindings(db)?)))
+        .await?;
     let mut items = Vec::with_capacity(tools.len());
     for mut tool in tools {
         tool.has_token = keys.contains_key(&tool.id);
         let mut item = json!(&tool);
+        if let Some(info) = gateways.get(&tool.id) {
+            item["gateway"] = info.clone();
+        }
         if let Some(info) = keys.info(&tool.id) {
             item["connection"] = info;
         }
@@ -600,7 +608,14 @@ pub async fn set_token(
 ) -> Reply {
     validate_token(&input.token)?;
     let mut keys = app.tool_keys.write().await;
-    let mut tool = app.db(move |db| lookup(db, &id)).await?;
+    let clear = input.token.is_empty();
+    let mut tool = app
+        .db(move |db| {
+            let tool = lookup(db, &id)?;
+            gateway::manual(db, &id, clear)?;
+            Ok(tool)
+        })
+        .await?;
     if !tool.requires_token {
         return Err(anyhow!("此工具未启用 Bearer 鉴权").into());
     }
@@ -622,21 +637,36 @@ pub async fn set_token(
     Ok(Json(json!(tool)))
 }
 
-async fn resolved(app: &App, id: &str, method: &str) -> Result<(Tool, Option<String>)> {
-    let tool = resolve(app, id, method).await?;
+async fn resolved(app: &App, id: &str, method: &str) -> Result<(Tool, Option<String>, bool)> {
+    let (tool, gateway) = binding(app, id, method).await?;
     let token = if tool.requires_token {
         Some(connection::access(app, &tool, false).await?)
     } else {
         None
     };
-    Ok((tool, token))
+    Ok((tool, token, gateway))
 }
 
 // Preview and preflight check bindings without calling an identity provider.
 pub async fn resolve(app: &App, id: &str, method: &str) -> Result<Tool> {
+    Ok(binding(app, id, method).await?.0)
+}
+
+async fn binding(app: &App, id: &str, method: &str) -> Result<(Tool, bool)> {
     let keys = app.tool_keys.read().await;
     let id = id.to_owned();
-    let mut tool = app.db(move |db| lookup(db, &id)).await?;
+    let (mut tool, gateway) = app
+        .db(move |db| {
+            let t = lookup(db, &id)?;
+            let gateway: bool = t.requires_token
+                && db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tool_gateway_bindings WHERE tool=?)",
+                    [id],
+                    |row| row.get(0),
+                )?;
+            Ok((t, gateway))
+        })
+        .await?;
     ensure!(
         tool.method == method,
         "工具请求方法与节点不匹配，请重新配置"
@@ -648,7 +678,7 @@ pub async fn resolve(app: &App, id: &str, method: &str) -> Result<Tool> {
         );
         tool.has_token = true;
     }
-    Ok(tool)
+    Ok((tool, gateway))
 }
 
 struct Request {
@@ -858,6 +888,19 @@ async fn response_body(
     decode(&data, pointer, token)
 }
 
+// Strict business gateway and delivery receipts must not lose contradictory
+// failure flags when projecting a small set of approved output fields.
+pub(crate) fn rejected_envelope(body: &Value) -> bool {
+    body.get("error")
+        .is_some_and(|v| !v.is_null() && v != false && v != "")
+        || ["success", "ok"]
+            .iter()
+            .any(|&k| body.get(k).is_some_and(|v| v != true))
+        || body
+            .get("code")
+            .is_some_and(|v| !matches!(v.as_i64(), Some(0 | 200 | 201)))
+}
+
 fn has_credentials(value: &Value) -> bool {
     match value {
         Value::Array(items) => items.iter().any(has_credentials),
@@ -905,7 +948,7 @@ async fn send(
         });
     }
     let mut receipt = run_id.and_then(|id| WriteReceipt::pending(tool, id));
-    send_http(tool, req, token, receipt.as_mut()).await
+    send_http(tool, req, token, receipt.as_mut(), None).await
 }
 
 #[derive(Debug)]
@@ -1006,6 +1049,7 @@ async fn send_http(
     req: Request,
     token: Option<&str>,
     mut receipt: Option<&mut WriteReceipt>,
+    gateway_input: Option<&str>,
 ) -> Result<String> {
     let write = req.method != Method::GET;
     let response = http_response(tool, req, token, receipt.as_deref()).await?;
@@ -1036,7 +1080,13 @@ async fn send_http(
         tool.preset.is_empty() || status != reqwest::StatusCode::ACCEPTED,
         "业务系统已受理，最终结果尚未确认{caution}"
     );
-    let body = response_body(response, tool, token, write).await;
+    let body =
+        response_body(response, tool, token, write)
+            .await
+            .and_then(|body| match gateway_input {
+                Some(input) => gateway::project(tool, input, code, &body),
+                None => Ok(body),
+            });
     let Some(receipt) = receipt else {
         return body;
     };
@@ -1059,7 +1109,27 @@ pub async fn invoke(
     run_id: Option<i64>,
     receipt: Option<&mut WriteReceipt>,
 ) -> Result<String> {
-    let (tool, token) = resolved(app, id, method).await?;
+    invoke_approved(app, id, method, input, run_id, receipt, None).await
+}
+
+// Check the binding after resolving the exact credential that will be sent.
+// The request uses this local token, never a second lookup after validation.
+pub(crate) async fn invoke_approved(
+    app: &App,
+    id: &str,
+    method: &str,
+    input: &str,
+    run_id: Option<i64>,
+    receipt: Option<&mut WriteReceipt>,
+    revision: Option<u64>,
+) -> Result<String> {
+    let (tool, token, gateway) = resolved(app, id, method).await?;
+    if let Some(expected) = revision {
+        ensure!(
+            app.tool_keys.read().await.revision(id) == Some(expected),
+            "连接授权已变更，已停止请求，请核对系统与授权后重新审批"
+        );
+    }
     if tool.preset == "department" {
         ensure!(receipt.is_none(), "部门查询不能作为写入操作");
         let result = wecom::lookup(app, &tool, prepare(&tool, input)?, token.as_deref()).await?;
@@ -1078,6 +1148,17 @@ pub async fn invoke(
             prepare(&tool, input)?,
             token.as_deref(),
             Some(receipt),
+            gateway.then_some(input),
+        )
+        .await
+    } else if gateway {
+        ensure!(method == "GET", "网关建单需要审批和执行回执");
+        send_http(
+            &tool,
+            prepare(&tool, input)?,
+            token.as_deref(),
+            None,
+            Some(input),
         )
         .await
     } else if crate::dsh::matches(&tool) {

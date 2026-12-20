@@ -6,14 +6,16 @@ cd "$(dirname "$0")"
 root="$HOME/Library/Application Support/ForgeMind/scenario-preview"
 studio=http://127.0.0.1:18900
 service=http://127.0.0.1:18904
-if lsof -nPw -iTCP:18900 -iTCP:18904 -sTCP:LISTEN >/dev/null; then
+dispatch=http://127.0.0.1:18908
+if lsof -nPw -iTCP:18900 -iTCP:18904 -iTCP:18908 -sTCP:LISTEN >/dev/null; then
   if curl -fsS --noproxy '*' --max-time 2 -H 'X-ForgeMind: 1' "$studio/api/scenarios" 2>/dev/null | grep -q '"sandbox":\["' &&
+     curl -fsS --noproxy '*' --max-time 2 "$dispatch/health" 2>/dev/null | grep -q 'operations-desk' &&
      curl -fsS --noproxy '*' --max-time 2 "$service/health" 2>/dev/null | grep -q 'department-services'; then
     echo "本机演练已启动 $studio/#market"
     if [ "${FORGEMIND_OPEN:-1}" = 1 ]; then open "$studio/#market"; fi
     exit 0
   fi
-  echo "端口 18900 或 18904 已占用。请先核对正在运行的服务。"
+  echo "端口 18900、18904 或 18908 已占用。请先核对正在运行的服务。"
   exit 1
 fi
 node_bin=""
@@ -39,10 +41,12 @@ if [ ! -x "$bin" ]; then
 fi
 mkdir -p "$root"
 desk=""
+queue=""
 work=""
 cleanup(){
   trap - EXIT INT HUP TERM
   if [ -n "$work" ]; then kill "$work" 2>/dev/null || true; wait "$work" 2>/dev/null || true; fi
+  if [ -n "$queue" ]; then kill "$queue" 2>/dev/null || true; wait "$queue" 2>/dev/null || true; fi
   if [ -n "$desk" ]; then kill "$desk" 2>/dev/null || true; wait "$desk" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
@@ -59,12 +63,15 @@ ready(){
   return 1
 }
 ready "$desk" 18904
-env -i HOME="$HOME" PATH="$PATH" FORGEMIND_HOME="$root/studio" FORGEMIND_PORT=18900 FORGEMIND_BIND=127.0.0.1 DEPARTMENT_PORT=18904 FORGEMIND_DEPARTMENT_KEY_FILE="$root/ledgers/key" "$bin" start &
+env -i HOME="$HOME" PATH="$PATH" OPERATIONS_PORT=18908 "$node_bin" "$PWD/examples/operations-desk.mjs" "$root/assignments" &
+queue=$!
+ready "$queue" 18908
+env -i HOME="$HOME" PATH="$PATH" FORGEMIND_HOME="$root/studio" FORGEMIND_PORT=18900 FORGEMIND_BIND=127.0.0.1 DEPARTMENT_PORT=18904 FORGEMIND_DEPARTMENT_KEY_FILE="$root/ledgers/key" OPERATIONS_PORT=18908 FORGEMIND_OPERATIONS_KEY_FILE="$root/assignments/key" "$bin" start &
 work=$!
 ready "$work" 18900
 echo "主管工作台 $studio/#market"
 echo "可从客户服务、费用报销、员工入职中任选一个。个人演练可自行分级审批。"
-echo "本机演练只更新专用台账，不发消息、不付款、不开通真实账号。"
+echo "本机演练只更新专用台账和任务系统，不发消息、不付款、不开通真实账号。"
 echo "办理记录保存在 $root 。关闭窗口停止演练，下次启动可继续。"
 if [ "${FORGEMIND_OPEN:-1}" = 1 ]; then open "$studio/#market"; fi
 wait "$work"

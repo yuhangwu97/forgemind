@@ -7,7 +7,7 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -231,7 +231,12 @@ async fn apply(app: App, id: i64, source: i64, input: Selection, action: Action)
                 )?;
                 (id, next)
             }
-            Action::Copy => (drafts::insert(&tx, &flow)?, 1),
+            Action::Copy => {
+                let copy = drafts::insert(&tx, &flow)?;
+                tx.execute("INSERT INTO scenario_apps(workflow,scenario,sandbox)
+                            SELECT ?,scenario,sandbox FROM scenario_apps WHERE workflow=?", params![copy,id])?;
+                (copy,1)
+            }
         };
         tx.commit()?;
         Ok(Ok(Json(json!({"id": id, "version": version}))))

@@ -69,6 +69,7 @@ impl Flow {
 struct Call<'a> {
     step: ReadStep<'a>,
     id: String,
+    revision: Option<u64>,
     name: String,
     input: String,
     argument_event: Option<Event>,
@@ -85,7 +86,7 @@ impl Call<'_> {
         let start = Instant::now();
         let mut retries = 0;
         let result = loop {
-            let request = tools::invoke(app, &self.id, "GET", &self.input, None, None);
+            let request = super::invoke_read(app, &self.id, &self.input, self.revision);
             let wait = Duration::from_secs(policy.timeout_seconds);
             let (err, retryable) = match timeout(wait, request).await {
                 Ok(Ok(text)) => break Ok(text),
@@ -117,6 +118,7 @@ impl Run {
         policy: ReadPolicy,
         frame: &mut Frame,
         active: &mut Active,
+        grants: Option<&super::Grants>,
     ) -> Result<Option<&'a str>> {
         // Project each independent argument from the original input. Never
         // send the complete form to an operation expecting one of its fields.
@@ -157,6 +159,7 @@ impl Run {
             calls.push(Call {
                 step,
                 name: tool.name,
+                revision: grants.and_then(|g| g.revision(&tool.id)),
                 id: tool.id,
                 input,
                 argument_event,

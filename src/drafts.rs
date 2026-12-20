@@ -13,18 +13,24 @@ pub struct Definition {
     pub flow: Flow,
     pub has_scope: bool,
     pub has_mode: bool,
+    has_form: bool,
+    has_delivery: bool,
 }
 
 impl Definition {
     pub fn parse(value: Value) -> Result<Self> {
         let has_scope = value.get("document_ids").is_some();
         let has_mode = value.get("retrieval").is_some();
+        let has_form = value.get("form").is_some();
+        let has_delivery = value.get("delivery").is_some();
         let flow = serde_json::from_value(value)?;
         validate(&flow)?;
         Ok(Self {
             flow,
             has_scope,
             has_mode,
+            has_form,
+            has_delivery,
         })
     }
 
@@ -32,7 +38,12 @@ impl Definition {
         let saved = app
             .db(move |db| {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                if !self.has_scope || !self.has_mode || self.flow.graph.is_none() {
+                if !self.has_scope
+                    || !self.has_mode
+                    || !self.has_form
+                    || !self.has_delivery
+                    || self.flow.graph.is_none()
+                {
                     let raw = tx
                         .query_row(
                             "SELECT flow FROM workflows WHERE id=? AND version=?",
@@ -67,6 +78,14 @@ impl Definition {
             self.has_mode || old.retrieval == retrieval::Mode::Keyword,
             "请保留 retrieval 字段并明确指定检索方式。"
         );
+        ensure!(
+            self.has_form || old.form.is_none(),
+            "此流程包含自定义表单，请保留 form。确认恢复默认表单时请传 form: null。"
+        );
+        ensure!(
+            self.has_delivery || old.delivery.is_none(),
+            "此流程含审批后的自动执行，请保留 delivery。确认移除时请传 delivery: null。"
+        );
         Ok(())
     }
 }
@@ -84,9 +103,11 @@ pub fn validate(flow: &Flow) -> Result<()> {
 pub async fn save_generated(app: &App, id: i64, version: i64, flow: Flow) -> Result<(), Error> {
     validate(&flow)?;
     Definition {
-        flow,
         has_scope: true,
         has_mode: true,
+        has_form: flow.form.is_some(),
+        has_delivery: flow.delivery.is_some(),
+        flow,
     }
     .save(app, id, version)
     .await
@@ -94,6 +115,7 @@ pub async fn save_generated(app: &App, id: i64, version: i64, flow: Flow) -> Res
 
 pub fn check_bindings(db: &Connection, flow: &Flow) -> Result<()> {
     retrieval::check_scope(db, &flow.document_ids)?;
+    crate::forms::check_bindings(db, flow)?;
     approvals::check_bindings(db, flow)
 }
 

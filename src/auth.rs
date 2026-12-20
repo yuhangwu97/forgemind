@@ -222,6 +222,8 @@ fn permitted(role: &str, method: &Method, path: &str) -> bool {
                             | "/api/runs"
                             | "/api/runs/{id}"
                             | "/api/dashboard"
+                            | "/api/delivery"
+                            | "/api/delivery/options/{id}"
                             | "/api/flows/{id}/versions"
                             | "/api/flows/{id}/versions/{version}"
                     ))

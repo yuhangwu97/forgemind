@@ -35,6 +35,44 @@ async fn draft(State(app): State<App>, Path(id): Path<i64>, Json(q): Json<Questi
 async fn live(State(app): State<App>, Path(id): Path<i64>, Json(q): Json<Question>) -> Reply {
     execute(app, id, q, true).await
 }
+// Different notes, users or app copies can refer to the same source document.
+// Compare the prepared business write under the same lock as the run insert.
+// The target service remains authoritative for completed business records.
+fn guard_source(db: &rusqlite::Connection, workflow: i64, raw: &str) -> anyhow::Result<()> {
+    let scenario = db
+        .query_row(
+            "SELECT scenario FROM scenario_apps WHERE workflow=?",
+            [workflow],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    let field = match scenario.as_deref() {
+        Some("service") => "$.order_id",
+        Some("expense") => "$.invoice_id",
+        Some("onboarding") => "$.offer_id",
+        _ => return Ok(()),
+    };
+    let duplicate: bool = db.query_row(&format!(
+        "SELECT EXISTS(SELECT 1 FROM runs
+         WHERE source='api' AND json_extract(data,'$.approval.tool.id')=json_extract(?1,'$.approval.tool.id')
+         AND (json_extract(data,'$.status')='processing'
+              OR (json_extract(data,'$.status')='waiting' AND {})
+              OR json_extract(data,'$.delivery.status') IN ('pending','running','check')
+              OR (json_extract(data,'$.approval.external_reference') IS NULL AND
+                (json_extract(data,'$.approval.write_receipt.http_status')=202 OR
+                 (json_extract(data,'$.status')='failed' AND json_type(data,'$.approval.write_receipt')='object'))))
+         AND json_extract(CASE WHEN json_valid(json_extract(data,'$.approval.text'))
+                          THEN json_extract(data,'$.approval.text') END,?2)
+             = json_extract(CASE WHEN json_valid(json_extract(?1,'$.approval.text'))
+                           THEN json_extract(?1,'$.approval.text') END,?2))",
+        approvals::CURRENT),params![raw,field],|r|r.get(0))?;
+    anyhow::ensure!(
+        !duplicate,
+        "该原单已有申请正在办理或等待核对。请先查看「我的申请」或联系主管核对原单。"
+    );
+    Ok(())
+}
+
 async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
     let _slot = app.slots.try_acquire().map_err(|_| {
         Error(
@@ -91,6 +129,11 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
             }
             let flow: Flow = serde_json::from_str(&raw).context("工作流读取失败")?;
             flow.validate()?;
+            if flow.form.is_some() {
+                // Reject an invalid submission before opening a conversation or
+                // persisting any run. The runtime also enforces this for jobs.
+                crate::forms::project(&tx, &flow, &original_input)?;
+            }
             let selected =
                 crate::providers::resolve(&tx, route, default, &keys, flow.uses_model())?;
             Ok(Some((version, flow, expected, release, selected)))
@@ -186,6 +229,9 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
                 if let Some(existing) = pending {
                     anyhow::bail!("相同申请 #{existing} 正在处理，请在「我的申请」查看原单");
                 }
+            }
+            if live && run.status == "waiting" && run.approval.is_some() {
+                guard_source(&tx, id, &raw)?;
             }
             if market_request {
                 // Two tabs submitting the same internal form must not open two approvals.

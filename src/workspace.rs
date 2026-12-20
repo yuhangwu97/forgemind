@@ -68,7 +68,7 @@ fn workflows(db: &Connection, admin: bool, who: &str) -> Result<Vec<Value>> {
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter(|f| f["type"] == "string")
+                        .filter(|f| f["type"] == "string" && f["display"]["extra"] != true)
                         .map(|f| f["name"].clone())
                         .collect::<Vec<_>>()
                 );

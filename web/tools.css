@@ -626,3 +626,96 @@ dialog:has(#presetSetup) .panelfoot {
     display: none;
   }
 }
+
+/* Business-gateway setup shares the connector catalog's controls. */
+.gw-launch, .gw-options label {
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  padding: 13px 15px;
+}
+.gw-launch {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  background: var(--wash);
+}
+.gw-launch small, .gw-options small, .gw-scope small, .gw-scope code {
+  display: block;
+  line-height: 1.55;
+  margin-top: 4px;
+}
+.gw-entry {
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+dialog:has(#gatewaySetup) {
+  width: min(670px, 94vw);
+}
+#gatewaySetup {
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#gatewaySetup .field {
+  margin-bottom: 14px;
+}
+#gatewaySetup input[type="checkbox"] {
+  flex-shrink: 0;
+}
+#gatewaySetup .tool-check { margin-bottom: 8px; }
+.gw-progress, .gw-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+  padding: 0;
+  margin: 6px 0 16px;
+}
+.gw-progress {
+  list-style: none;
+  color: var(--muted);
+  font-size: 13px;
+}
+.gw-progress li {
+  border-bottom: 2px solid var(--line);
+  padding-bottom: 8px;
+}
+.gw-progress li[aria-current] {
+  color: var(--blue);
+  border-color: currentColor;
+  font-weight: 600;
+}
+.gw-options label {
+  align-items: flex-start;
+  padding: 12px;
+}
+.gw-options label:has(:checked) {
+  background: var(--wash);
+  border-color: var(--blue);
+}
+.gw-options input { margin-top: 2px; }
+.gw-origin {
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.gw-scope {
+  margin: 0 0 16px;
+}
+.gw-scope ul { list-style: none; padding: 0; }
+.gw-scope li { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.gw-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+.gw-write { margin-bottom: 5px; }
+@media (max-width: 620px) {
+  .gw-options, #gatewaySetup .tool-pair { grid-template-columns: 1fr; gap: 0; }
+  .gw-options label { padding: 8px 10px; }
+  .gw-launch { align-items: flex-start; flex-direction: column; }
+  .gw-progress { font-size: 12px; gap: 6px; }
+  .gw-tabs button { padding: 0 7px; }
+}

@@ -25,7 +25,9 @@ use tokio::sync::Mutex;
 #[derive(Default)]
 pub struct Keyring {
     keys: HashMap<String, String>,
+    revisions: HashMap<String, u64>,
     bindings: HashMap<String, Arc<Grant>>,
+    pub(super) gateway_sources: super::gateway::Sources,
     pub(super) generation: u64,
     pub(super) checks: HashMap<String, Value>,
 }
@@ -38,6 +40,7 @@ impl Deref for Keyring {
 impl Keyring {
     pub(crate) fn insert(&mut self, id: String, value: String) {
         self.remove(&id);
+        self.revisions.insert(id.clone(), self.generation);
         self.keys.insert(id, value);
     }
     pub(crate) fn remove(&mut self, id: &str) {
@@ -45,6 +48,7 @@ impl Keyring {
         self.bindings.remove(id);
         self.checks.remove(id);
         self.keys.remove(id);
+        self.revisions.remove(id);
     }
     pub(super) fn bind(&mut self, id: &str, grant: Arc<Grant>) {
         self.insert(id.to_owned(), "\0app".to_owned());
@@ -73,8 +77,19 @@ impl Keyring {
         }
         Some(info)
     }
-    pub(super) fn contains_secret(&self, text: &str) -> bool {
-        self.keys.values().any(|s| text.contains(s))
+    // A credential rebind changes this even when the supplied secret is
+    // identical. Transparent renewal for the same app keeps its identity.
+    pub(crate) fn revision(&self, id: &str) -> Option<u64> {
+        self.revisions.get(id).copied()
+    }
+    pub fn last_probe(&self, id: &str) -> Option<&Value> {
+        self.checks.get(id)
+    }
+    pub(crate) fn contains_secret(&self, text: &str) -> bool {
+        self.gateway_sources
+            .values()
+            .any(|s| text.contains(&s.token))
+            || self.keys.values().any(|s| text.contains(s))
             || self.bindings.values().any(|g| {
                 text.contains(&g.application.client_secret)
                     || g.cache
@@ -408,6 +423,7 @@ pub async fn connect(State(app): State<App>, Json(value): Json<Value>) -> Reply 
             for id in tool_ids {
                 ensure!(seen.insert(id.clone()), "请勿重复选择操作");
                 let tool = lookup(db, &id)?;
+                super::gateway::manual(db, &id, false)?;
                 let host = hub::origin(&tool)?;
                 ensure!(
                     tool.requires_token

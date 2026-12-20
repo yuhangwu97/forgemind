@@ -602,7 +602,7 @@ function services() {
 function publication() {
   showDialog(
     ui("发布业务应用", "Publish app"),
-    `<h2>${esc(f.name)} · v${entry.version}</h2><p class="desc">${entry.published ? ui("重新发布将使上一发布中的待审申请和关联入口失效。","Publishing again invalidates prior pending requests and handoffs.") : ui("确认分发范围和审批后的操作，再交给团队使用。","Check who can use the app and what approval will trigger.")}</p>${flowUses(f, "retrieve") ? `<p class="story">${retrievalLabel(f)} · Top ${f.top_k}。使用范围内文档的最新内容。</p>` : ""}${entry.published ? tag("将替换已发布的 v" + entry.published) : ""}${releaseDesk.checklist(entry)}${publicationSettings()}${toolNotice(f)}<details><summary>${ui("查看 API 调用示例","API example")}</summary><pre>${esc(endpoint(entry.id))}</pre></details>`,
+    `<h2>${esc(f.name)} · v${entry.version}</h2><p class="desc">${entry.published ? ui("重新发布后，旧版待审申请、申请人进度链接和关联入口会失效。请先处理在途申请，历史记录仍可由有权限的人员查看。","Finish open requests first. Republish invalidates old approvals, applicant status links and handoffs. Authorized staff retain run history.") : ui("确认分发范围和审批后的操作，再交给团队使用。","Check who can use the app and what approval will trigger.")}</p>${flowUses(f, "retrieve") ? `<p class="story">${retrievalLabel(f)} · Top ${f.top_k}。使用范围内文档的最新内容。</p>` : ""}${entry.published ? tag("将替换已发布的 v" + entry.published) : ""}${releaseDesk.checklist(entry)}${publicationSettings()}${toolNotice(f)}<details><summary>${ui("查看 API 调用示例","API example")}</summary><pre>${esc(endpoint(entry.id))}</pre></details>`,
     btn("取消", "", "close", "border") + releaseDesk.footer(entry),
   );
   bindPublication();
@@ -637,6 +637,9 @@ async function saveFlow(create = false, yaml = false) {
           ? {
               ...f,
               graph: undefined,
+              read_policy: undefined,
+              form: undefined,
+              delivery: undefined,
               name: $("newName").value.trim(),
               steps: kinds[+$("newKind").value][1].split(" "),
             }
@@ -728,6 +731,7 @@ async function action(a) {
   if (dirty && ["run", "send", "rerun", "publish", "download"].includes(key))
     throw Error("请先保存当前配置");
   if (key === "scenario") return await scenarioStudio.action(a);
+  if (key === "delivery") return await deliveryDesk.action(a);
   if (key === "case-board") return await caseBoard.action(a);
   if (key === "pick") {
     if (n === entry.id && tab === 1) {

@@ -32,6 +32,8 @@ const workflowVersions = (() => {
     top_k: "Top K",
     retrieval: ui("检索方式", "Retrieval"),
     read_policy: ui("查询安排", "Lookup settings"),
+    form: ui("业务表单", "Form design"),
+    delivery: ui("审批后自动执行", "Follow-up actions"),
     document_ids: ui("文档范围", "Document scope"),
     temperature: ui("温度", "Temperature"),
     prompt: ui("提示词", "Prompt"),
@@ -83,6 +85,21 @@ const workflowVersions = (() => {
       return ui("与另一项查询的字段一致", "Matches another lookup field");
     if (key === "op" && value === "at_most_field")
       return ui("金额不超过另一项查询的额度", "Amount does not exceed another lookup field");
+    if (key === "form" && Array.isArray(value.fields)) {
+      const names = new Map(value.fields.map(f => [f.name, f.label]));
+      const controls = {auto:ui("自动","Auto"), text:ui("单行","Text"), textarea:ui("多行","Paragraph"),
+        select:ui("下拉","List"), date:ui("日期","Date")};
+      return [value.description, ...value.fields.map((f,i) => [
+        (i+1)+". "+f.label, f.section, controls[f.control || "auto"],
+        f.width==="half" ? ui("半行","Half") : ui("整行","Full"),
+        f.required ? ui("必填","Required") : ui("选填","Optional"),
+        f.extra ? ui("内部审批","Review only") : f.name,
+        f.min_chars && ui("最少 ","Min ")+f.min_chars, f.options?.join(" / "),
+        f.when && names.get(f.when.field)+" = "+f.when.equals+ui(" 时显示"," only"), f.help,
+      ].filter(Boolean).join(" · "))].filter(Boolean).join("\n");
+    }
+    if (key === "delivery" && Array.isArray(value))
+      return value.map((s, i) => (i+1) + ". " + describe("tool_id",s.tool_id) + " · " + s.instruction).join("\n");
     if (key === "tool_ids")
       return value.map((id) => describe("tool_id", id)).join("\n");
     if (key === "tool_id") {
@@ -123,6 +140,8 @@ const workflowVersions = (() => {
       "steps",
       "retrieval",
       "read_policy",
+      "form",
+      "delivery",
       "document_ids",
       "top_k",
       "temperature",

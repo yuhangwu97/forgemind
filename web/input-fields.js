@@ -23,17 +23,21 @@ const inputFields = (() => {
     invoice_id:"Invoice ID", cost_center:"Cost center", purpose:"Claim purpose",
     offer_id:"Offer ID", position_id:"Position ID", mentor:"Mentor", start_date:"Start date",
   };
-  const label = ({ name }) => {
+  const label = ({ name, display }) => {
+    if (display?.label) return display.label;
     const base = name.replace(/_\d+$/, "");
     const suffix = base === name ? "" : "（" + name.slice(base.length+1) + "）";
     const en = Object.hasOwn(english, base) ? english[base] + (suffix ? " " + name.slice(base.length+1) : "") : name;
     return ui(Object.hasOwn(labels, base) ? labels[base]+suffix : name, en);
   };
   function optionsOf(field) {
+    if (field.display?.control === "select") return field.display.options || [];
     return field.schema.enum || (field.type === "boolean" ? [true, false] : null);
   }
   function control(field, index) {
-    const { name, schema, type, required } = field;
+    const { name, schema, type, required, display } = field;
+    const style = display?.control || "auto";
+    const min = Math.max(display?.min_chars || 0, schema.minLength || 0);
     const attrs = 'id="arg-' + index + '" autocomplete="off" ' + (required ? "required" : "");
     const options = optionsOf(field);
     const limit = Math.min(schema.maxLength ?? 4000, 4000);
@@ -49,7 +53,7 @@ const inputFields = (() => {
     if (options) {
       input = '<select ' + attrs + '><option value="">' + ui("请选择", "Choose…") + '</option>' +
         options.map((v, i) => '<option value="' + i + '">' + esc(v) + '</option>').join("") + '</select>';
-    } else if (name === "start_date" && type === "string" && schema.minLength === 10 && schema.maxLength === 10) {
+    } else if (style === "date" || (style === "auto" && name === "start_date" && type === "string" && schema.minLength === 10 && schema.maxLength === 10)) {
       input = '<input type="date" min="1000-01-01" max="9999-12-31" ' + attrs + '>';
     } else if (type === "number" || type === "integer") {
       input = '<input type="number" ' + attrs + ' step="' + (type === "integer" ? "1" : "any") + '"' +
@@ -60,16 +64,69 @@ const inputFields = (() => {
         : ui("按接口要求填写 JSON", "Enter JSON matching the schema");
       input = '<textarea rows="3" maxlength="4000" ' + attrs + '></textarea>';
     } else {
-      const rules = attrs + ' maxlength="' + limit + '" minlength="' + (schema.minLength || 0) + '"';
+      const rules = attrs + ' maxlength="' + limit + '" minlength="' + min + '"';
       const words = Object.hasOwn(prompts, name) ? ' placeholder="' + esc(prompts[name]) + '"' : "";
       const long = ["content", "message", "description", "goal", "issue", "resolution", "purpose"].includes(name);
-      input = limit > 180 && (long || (schema.maxLength && !Object.hasOwn(english,name)))
+      input = style === "textarea" || (style === "auto" && limit > 180 && (long || (schema.maxLength && !Object.hasOwn(english,name))))
         ? '<textarea rows="2" ' + rules + words + '></textarea>' : '<input ' + rules + words + '>';
+    }
+    if (display) {
+      const detail = [
+        display.help,
+        min > 1 && !options && !["date","number"].includes(style) && name !== "start_date"
+          ? ui("至少 "+min+" 字","At least "+min+" characters") : "",
+        display.extra ? ui("仅用于内部审批","For internal review") : "",
+      ].filter(Boolean).join(" · ");
+      return '<label class="field fm-field fm-'+(display.width === "half" ? "half" : "full")+'" data-field="'+index+'"><span>' +
+        esc(label(field))+(required ? '<em aria-hidden="true"> *</em>' : ui("（选填）", " (optional)"))+
+        '</span>'+input+(detail ? "<small>"+esc(detail)+"</small>" : "")+'</label>';
     }
     const suffix = required ? "" : ui("（选填）", " (optional)");
     return '<label class="field"><span>' + esc(label(field) + suffix) +
       (name === label(field) || Object.hasOwn(english,name) ? "" : ' <code>' + esc(name) + '</code>') +
       '</span>' + input + (hint ? '<small>' + hint + '</small>' : "") + '</label>';
+  }
+  // The preview, trial and published page share this rendering path.
+  function markup(form) {
+    if (!form.input_fields.some(f => f.display)) return form.input_fields.map(control).join("");
+    const parts = ['<div class="fm-business-form">'];
+    if (form.description) parts.push('<div class="fm-description">'+esc(form.description)+'</div>');
+    let section;
+    for (const [i, field] of form.input_fields.entries()) {
+      const current = field.display?.section || "";
+      if (current !== section) {
+        if (section != null) parts.push('</div>');
+        parts.push('<div class="fm-section">');
+        if (current) parts.push('<b class="fm-heading">'+esc(current)+'</b>');
+        section = current;
+      }
+      parts.push(control(field, i));
+    }
+    return parts.join("")+'</div></div>';
+  }
+  function visible(form, field) {
+    const rule = field.display?.when;
+    if (!rule) return true;
+    const i = form.input_fields.findIndex(f => f.name === rule.field);
+    const selected = $("arg-"+i)?.value;
+    return i >= 0 && !!selected && optionsOf(form.input_fields[i])?.[Number(selected)] === rule.equals;
+  }
+  function reveal(form) {
+    const root = $("arg-0")?.closest(".fm-business-form");
+    if (!root) return;
+    form.input_fields.forEach((field, i) => {
+      const row = root.querySelector('[data-field="'+i+'"]');
+      if (row) row.hidden = !visible(form,field);
+    });
+    for (const group of root.querySelectorAll(".fm-section"))
+      group.hidden = !group.querySelector(".fm-field:not([hidden])");
+  }
+  function bind(form) {
+    const root = $("arg-0")?.closest(".fm-business-form");
+    if (root) {
+      root.onchange = () => reveal(form);
+      reveal(form);
+    }
   }
   function read(field, index) {
     const el = $("arg-" + index);
@@ -105,29 +162,35 @@ const inputFields = (() => {
         invalid(ui("需要 JSON 类型", "Expected JSON type") + " " + field.type);
       return value;
     }
+    const min = Math.max(field.display?.min_chars || 0, field.schema.minLength || 0);
+    if ([...raw].length < min) invalid(ui("请至少填写 "+min+" 字", "Enter at least "+min+" characters"));
     return raw;
   }
   function questionFor(form) {
     const values = Object.create(null);
-    form.input_fields.forEach((field, i) => { values[field.name] = read(field, i); });
+    form.input_fields.forEach((field, i) => {
+      if (visible(form,field)) values[field.name] = read(field, i);
+    });
     const question = form.input_format === "text" ? values[form.input_fields[0].name] : JSON.stringify(values);
     if ([...question].length > 4000) throw Error(ui("输入合计超过 4000 字。", "Input exceeds 4,000 characters."));
     return question;
   }
   // Preserve the exact request separately. Show simple fields as text only.
-  function summary(raw) {
+  function summary(raw, form) {
     let values;
     try { values = JSON.parse(raw); } catch { return null; }
     if (!values || typeof values !== "object" || Array.isArray(values)) return null;
     const pairs = Object.entries(values);
-    if (!pairs.length || pairs.length > 12) return null;
+    if (!pairs.length || pairs.length > (form ? 40 : 12)) return null;
     const scalar = (v) => typeof v === "string" || typeof v === "boolean" ||
       (Number.isFinite(v) && (!Number.isInteger(v) || Number.isSafeInteger(v)));
     const rows = [];
     for (const [name, value] of pairs) {
       if (!scalar(value) && !(Array.isArray(value) && value.every(scalar))) return null;
       const text = Array.isArray(value) ? value.map((item) => "• " + item).join("\n") : String(value);
-      rows.push([label({ name }), text || "—"]);
+      const display = form?.input_fields?.find(f => f.name === name)?.display ||
+        form?.fields?.find(f => f.name === name);
+      rows.push([label({ name, display }), text || "—"]);
     }
     return rows;
   }
@@ -137,7 +200,7 @@ const inputFields = (() => {
       const el=$("arg-"+i),value=values[field.name],options=optionsOf(field);
       if(options) {
         const at=options.findIndex(option=>option===value);
-        if(at>=0) el.value=String(at);
+        el.value = at >= 0 ? String(at) : "";
       } else if (Array.isArray(value) && field.schema.items?.type==="string") el.value=value.join("\n");
       else el.value=typeof value==="object" ? JSON.stringify(value) : String(value);
       if(field.name===locked) {
@@ -145,6 +208,7 @@ const inputFields = (() => {
         if(options) el.disabled=true;
       }
     });
+    reveal(form);
   }
   // A sample is a suggestion, never a reservation. An edited or reopened
   // form must not accept a late response from an earlier lookup.
@@ -153,7 +217,7 @@ const inputFields = (() => {
       service:["order_id","O"], expense:["invoice_id","I"], onboarding:["offer_id","H"],
     })[scenario] || [];
     const input = $("arg-" + form.input_fields.findIndex(f => f.name === key));
-    if (!input || !prefix || input.readOnly || input.disabled) {
+    if (!input || !prefix || input.readOnly || input.disabled || input.tagName === "SELECT" || input.type === "date") {
       button.hidden = true;
       return;
     }
@@ -198,5 +262,5 @@ const inputFields = (() => {
     };
     return clear;
   }
-  return { label, control, questionFor, summary, populate, bindSamplePicker };
+  return { label, control, markup, bind, questionFor, summary, populate, bindSamplePicker };
 })();

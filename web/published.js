@@ -198,6 +198,10 @@ function requestStatus(item) {
   if(item.return_note) return item.revision_id?textFor("已修改重提","Resubmitted"):textFor("待我修改","Needs edits");
   if (item.external_reference) return textFor("已核对原单", "Verified externally");
   if (item.accepted) return textFor("已受理，待确认结果", "Accepted, awaiting confirmation");
+  if (item.status === "succeeded" && item.delivery?.status === "check")
+    return textFor("已建单，后续执行待核对", "Created · check follow-up actions");
+  if (item.status === "succeeded" && ["pending", "running"].includes(item.delivery?.status))
+    return textFor("已建单，正在执行后续操作", "Created · follow-up in progress");
   if (app?.business_scenario && item.status === "succeeded" && item.answer && !item.stage_count)
     return textFor("未送审", "Stopped before review");
   if (app?.sandbox_guide && item.status === "succeeded") {
@@ -246,7 +250,7 @@ $("myRequests").onclick = () => manage(async () => {
           list.removeAttribute("aria-busy");
         }
       });
-      const summary = inputFields.summary(row.question)?.map(([, v]) => v).join(" · ") || row.question;
+      const summary = inputFields.summary(row.question, app.input_form)?.map(([, v]) => v).join(" · ") || row.question;
       entry.append(element("b", "#" + row.id + " · " + requestStatus(row)), element("span", summary),
         element("small", new Date(row.created * 1000).toLocaleString()));
       list.append(entry);
@@ -385,9 +389,9 @@ function source(hit, number, inline = false) {
   action.title = title;
   return action;
 }
-function businessValues(raw) {
+function businessValues(raw, design) {
   if (!app?.input_form) return;
-  const fields = inputFields.summary(raw);
+  const fields = inputFields.summary(raw, design);
   if (!fields) return;
   const list = element("dl", "", "business-fields");
   for (const [name, value] of fields) list.append(element("dt", name), element("dd", value));
@@ -459,7 +463,8 @@ function actions(article, question, host, result) {
 function showReceipt(article, question, host, result) {
   const pending = ["waiting", "processing"].includes(result.status);
   const followUp = !result.external_reference && (result.accepted || (result.error && result.stage_count));
-  const refreshable = pending || followUp || !!(result.fulfillment && result.fulfillment.status !== "done");
+  const delivering = ["pending","running","check"].includes(result.delivery?.status);
+  const refreshable = pending || followUp || delivering || !!(result.fulfillment && result.fulfillment.status !== "done");
   host.className = "answer";
   host.replaceChildren();
   if(result.return_note) {
@@ -514,7 +519,8 @@ function showReceipt(article, question, host, result) {
       host.append(list);
     }
   }
-  if(result.status==="succeeded" && result.id && app?.has_handoff && !result.accepted)
+  if (result.delivery) deliveryProgress.render(host, result.delivery);
+  if(result.status==="succeeded" && result.id && app?.has_handoff && !result.accepted && !delivering)
     displayNext(host,result.id);
   if (!refreshable) {
     actions(article, question, host, result);
@@ -548,7 +554,7 @@ function appendTurn(question) {
   const host = element("div", textFor("正在回答…", "Working\u2026"), "answer");
   host.setAttribute("role", "status");
   const ask = element("div", "", "ask");
-  ask.append(businessValues(question) || question);
+  ask.append(businessValues(question, app.input_form) || question);
   article.append(ask, identity, host);
   thread.append(article);
   return { article, host };
@@ -696,7 +702,8 @@ function showFields(relation={},values={},note="",locked="") {
     samples.append(row);
   }
   if(app.input_form) {
-    $("parameters").innerHTML = app.input_form.input_fields.map(inputFields.control).join("");
+    $("parameters").innerHTML = inputFields.markup(app.input_form);
+    inputFields.bind(app.input_form);
     inputFields.populate(app.input_form,values,locked);
     if (!samples.hidden && app.sandbox_guide.can_pick_sample === true) {
       const choose = element("button", textFor("换个未登记的编号","Find an unused sample ID"), "continue-action");

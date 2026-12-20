@@ -110,14 +110,19 @@ const businessInbox = (() => {
         ? t(" · 会签 ", " · Signed ") + run.signed_count + "/" + run.required_count : "";
       return (indexOf(run) + 1) + "/" + totalOf(run) + " · " + run.stage_label + progress;
     }
+    const delivery = run.delivery?.status || run.delivery_status;
+    if (delivery === "check") return t("后续执行待核对", "Check follow-up");
+    if (delivery === "running" || delivery === "pending") return t("后续执行中", "Following up");
+    if (delivery === "done") return t("已取得全部回执", "All receipts in");
     return accepted(run) ? t("已受理", "Accepted") : status(run.status);
   }
 
   function workflowRow(run, me) {
     const todo = !!(run.can_decide || run.can_cancel || run.can_recover);
     const fields = inputFields.summary(run.question);
-    const summary = fields ? fields.map(([k, v]) => k + " " + v).join(" · ") : run.question;
-    const next = run.external_reference || (run.return_note
+    const summary = run.question_summary || (fields ? fields.map(([k, v]) => k + " " + v).join(" · ") : run.question);
+    const next = run.delivery_status === "check" ? t("请管理员在自动执行记录中查原单","Ask the admin to check action history") :
+      run.external_reference || (run.return_note
       ? run.revision_id ? t("查看新申请", "See new request") + " #" + run.revision_id : t("等待申请人修改", "Awaiting changes")
       : run.can_cancel ? t("审批人不可用", "Reviewer unavailable") : run.can_recover ? t("先查原单，勿重发", "Verify before retrying")
       : run.status === "waiting"
@@ -128,7 +133,7 @@ const businessInbox = (() => {
     return {
       type: "workflow", id: run.id, todo, active: !!run.can_recover || ["waiting", "processing"].includes(run.status),
       waiting: run.status === "waiting", reviewerUnavailable: run.can_cancel,
-      reconcile: run.can_recover, exception: !run.external_reference && (run.status === "failed" || accepted(run)),
+      reconcile: run.can_recover, exception: run.delivery_status === "check" || !run.external_reference && (run.status === "failed" || accepted(run)),
       title: run.name, label: t("工作流", "Workflow"), number: "#" + run.id,
       summary, owner: run.owner, created: run.created, status: workflowStatus(run), next,
       failed: !run.external_reference && run.status === "failed", search: [run.reviewer, run.question,
@@ -235,7 +240,20 @@ const businessInbox = (() => {
   // Keep the ordinary approve/reject controls as the default. Changing the
   // action replaces both controls and changes what the note is used for.
   function bindDecision(run, root, note, accept, decline) {
-    if (!run.can_decide || !run.can_return && !run.transfer_targets?.length) return;
+    root.querySelector(".fm-plan-confirm")?.remove();
+    if (!run.can_decide) return;
+    let consent;
+    if (run.approval?.delivery?.steps?.length) {
+      consent = document.createElement("label");
+      consent.className = "fm-plan-confirm";
+      const check = element(consent,"input","");
+      check.type = "checkbox";
+      check.name = "confirm_delivery";
+      element(consent,"span","",t("我已核对主单和 "+run.approval.delivery.steps.length+" 项自动操作的目标与内容，同意终审建单成功后按顺序执行。",
+        "I verified the main request and all "+run.approval.delivery.steps.length+" actions. Run them in order after confirmed creation."));
+      (note.closest(".field") || root.querySelector('label[for="note"]')).before(consent);
+    }
+    if (!run.can_return && !run.transfer_targets?.length) return;
     const panel = document.createElement("div");
     panel.className = "fm-review-options";
     panel.translate = false;
@@ -258,6 +276,10 @@ const businessInbox = (() => {
     const original = caption.textContent;
     choice.onchange = () => {
       const transfer = choice.value === "transfer", revise = choice.value === "return";
+      if (consent) {
+        consent.hidden = transfer || revise;
+        consent.querySelector("input").checked = false;
+      }
       target.disabled = target.hidden = !transfer;
       tip.hidden = !transfer && !revise;
       tip.textContent = transfer
@@ -283,6 +305,14 @@ const businessInbox = (() => {
   function decisionBody(run, root, yes, note) {
     const choice = root.querySelector("#reviewAction")?.value || "review";
     const body = { ...decisionKey(run), approve: yes && choice === "review", note: note.trim() };
+    if (body.approve && run.approval?.delivery?.steps?.length) {
+      const consent = root.querySelector('[name="confirm_delivery"]');
+      if (!consent?.checked) {
+        consent?.focus();
+        throw Error(t("请核对审批后的操作并勾选同意。","Confirm the follow-up actions before approving."));
+      }
+      body.confirm_delivery = true;
+    }
     if (choice !== "review") {
       if (!yes || !body.note) throw Error(t("请填写处理原因。", "Enter a reason."));
       if (choice === "transfer") {
@@ -397,7 +427,8 @@ const businessInbox = (() => {
         : t("工作流已完成", "Workflow completed"),
     }[run.status];
     const header = element(panel, "div", "write-title");
-    element(header, "b", run.status === "failed" ? "error" : "", title);
+    element(header, "b", run.status === "failed" || run.delivery?.status === "check" ? "error" : "",
+      run.delivery?.status ? workflowStatus(run) : title);
     if (receipt?.http_status) element(header, "span", "", "HTTP " + receipt.http_status);
 
     function pairs(rows, style = "") {
@@ -441,8 +472,30 @@ const businessInbox = (() => {
       const fields = waiting && body && inputFields.summary(body);
       if (fields) pairs(fields, "write-values");
       raw(t("请求预览", "Request preview"), a.preview || a.text, waiting && !fields).id = "requestPreview";
+      if (run.flow?.form) {
+        const form = inputFields.summary(run.question, run.flow.form);
+        if (form?.length) {
+          element(panel,"b","",t("申请人填写的内容（含仅供审批的补充信息）","Application including internal fields"));
+          pairs(form, "write-values");
+        }
+      }
       raw(t("原始输入", "Original input"), run.question);
       if (!waiting) raw(t("审批说明", "Review instructions"), a.prompt);
+    }
+    if (a.delivery?.steps?.length) {
+      const plan = element(panel, "section", "fm-approved-plan");
+      element(plan,"strong","", t("建单后自动执行","After the main record is created"));
+      element(plan,"small","", t("每项仅发送原单号 "+a.delivery.source_id+"、新业务单号和该项说明。未取得明确回执时会暂停。",
+        "Each request sends the source "+a.delivery.source_id+", new record ID and its instruction. Missing receipts stop execution."));
+      for (const [i, step] of a.delivery.steps.entries()) {
+        const progress = run.delivery?.steps?.[i];
+        const line = element(plan,"div","");
+        element(line,"b","", (i+1)+" · "+step.name);
+        element(line,"div","",step.instruction);
+        element(line,"small","",step.url);
+        if (progress) element(line,"div",progress.status === "check" ? "error" : "",
+          progress.reference || ({running:t("执行中","Running"),check:t("请核对原单","Check destination"),pending:t("未开始","Pending")})[progress.status]);
+      }
     }
     return panel;
   }

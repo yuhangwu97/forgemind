@@ -429,7 +429,8 @@ const connectorHub = (() => {
   const demo = (t) => orderPractice.isDemo(t) || !!dshTool(t)?.scenario;
   const reserved = (t) => demo(t) || !!dshTool(t);
   const origin = (t) => new URL(t.url).origin;
-  const key = (t) => dshTool(t)?.scenario ? "dsh-demo"
+  const key = (t) => t.gateway ? "business:" + t.gateway.base_url
+    : dshTool(t)?.scenario ? "dsh-demo"
     : t.preset === "department" ? origin(t) + " · WeCom"
     : t.preset === "instance" ? origin(t) + " · DingTalk"
     : ["approval", "task", "create_task"].includes(t.preset) ? origin(t) + " · Feishu" : origin(t);
@@ -486,13 +487,16 @@ const connectorHub = (() => {
   }
   const presetFamily = (op) => op.preset && Object.values(presets()).find((s) => s.actions.includes(op.preset));
   function presetCards() {
-    return `<section class="preset-cards" aria-label="${ui("预置连接器", "Preset connectors")}">
+    return `<section class="gw-launch">
+      <div><b>${ui("业务网关","Business gateway")}</b><small>${ui("按场景接入客户服务、费用报销和员工入职，先验证查询，再搭建应用。","Connect customer service, expenses or onboarding. Check the lookups before building an app.")}</small></div>
+      ${btn(ui("接入业务网关","Connect gateway"),"plug","gwOpen","primary")}
+    </section><section class="preset-cards" aria-label="${ui("预置连接器", "Preset connectors")}">
       ${Object.entries(presets()).map(([id, item]) =>
         `<button data-do="presetOpen:${id}">${I(item.icon, "blue")}
           <span><b>${item.name}</b><small>${item.caption}</small></span>${I("chevron-right", "muted")}</button>`).join("")}
     </section><div class="managed-import">
       <span>${ui("已有金蝶、用友或内部系统？", "Kingdee, Yonyou or another internal system?")}</span>
-      ${btn(ui("使用企业网关接入", "Connect a business gateway"), "", "erpGateway", "blue")}
+      ${btn(ui("查看自定义接口接入方式", "Custom API setup"), "", "erpGateway", "blue")}
     </div>`;
   }
 
@@ -773,7 +777,9 @@ const connectorHub = (() => {
       const editable = admin() && !reserved(t);
       const tokens = system.filter((op) => op.requires_token);
       const needs = tokens.filter((op) => !available(op)).length;
-      const source = reserved(t) ? "" : `<code>${esc(origin(t))}</code>`;
+      const source = reserved(t) ? "" : `<code>${esc(t.gateway?.base_url || origin(t))}</code>`;
+      const gateway = admin() && t.gateway ? [...new Map(system.map(op => [op.gateway.scenario,op])).values()]
+        .map(op => btn(enterpriseGateway.title(op.gateway.scenario) + ui(" · 验证与搭建"," · Verify & build"),"activity","gwManage:"+op.id,"blue")).join("") : "";
       return `<section class="hub-group">
         <header class="spread">
           <div class="grow">
@@ -784,9 +790,10 @@ const connectorHub = (() => {
           </div>
           ${editable ? `<div class="hub-actions">
             ${btn(ui("系统名称", "Name system"), "", "hubName:" + t.id)}
-            ${tokens.length > 1 ? btn(ui("批量设置令牌", "Batch tokens"), "", "hubGrant:" + t.id) : ""}
+            ${tokens.filter(op => !op.gateway?.managed).length > 1 ? btn(ui("批量设置令牌", "Batch tokens"), "", "hubGrant:" + t.id) : ""}
           </div>` : ""}
         </header>
+        ${gateway ? `<div class="hub-actions gw-entry">${gateway}</div>` : ""}
         ${rows.sort((a,b) => Number(read(b)) - Number(read(a))).map(row).join("")}
       </section>`;
     }).join("");
@@ -814,7 +821,8 @@ const connectorHub = (() => {
     const granted = available(t);
     const check = checks.get(t.id);
     const badge = read(t) ? ui("查询", "Lookup") : ui("审批后写入", "Reviewed write");
-    const auth = t.connection ? toolAuth(t) : !granted ? ui("待授权", "Token needed") : t.requires_token ? ui("已设令牌", "Token set")
+    const auth = t.gateway?.managed ? (granted ? ui("服务器托管","Server-managed") : ui("待恢复托管授权","Managed access unavailable"))
+      : t.connection ? toolAuth(t) : !granted ? ui("待授权", "Token needed") : t.requires_token ? ui("已设令牌", "Token set")
       : dshTool(t)?.appId ? ui("按申请人授权", "Requester access") : "";
     return `<article class="hub-row">
       <div class="hub-data">
@@ -827,7 +835,8 @@ const connectorHub = (() => {
         ${check ? probeSummary(check) : ""}
       </div>
       <div class="hub-actions">
-        ${admin() && t.requires_token ? grantSystem(t)
+        ${admin() && t.gateway?.managed ? btn(ui("解除托管","Unlink"),"", "gwUnlink:"+t.id,"blue")
+          : admin() && t.requires_token ? grantSystem(t)
           ? btn(t.connection ? ui("管理授权", "Manage access") : ui("连接授权", "Authorize"), "", "hubConnect:" + t.id, "blue")
           : btn(t.has_token ? "更新令牌" : "设置令牌", "", "toolToken:" + t.id, "blue") : ""}
         ${admin() && canProbe(t) && granted ? btn(ui("验证查询", "Check lookup"), "activity", "hubProbe:" + t.id, "border") : ""}
@@ -905,7 +914,7 @@ const connectorHub = (() => {
   function connectDialog(t) {
     const system=grantSystem(t);
     if(!system) throw Error(ui("此操作不支持应用授权", "This action does not support app credentials."));
-    const list=tools.filter((op)=>grantSystem(op)===system && origin(op)===origin(t));
+    const list=tools.filter((op)=>!op.gateway?.managed && grantSystem(op)===system && key(op)===key(t));
     const choose = list.map((op)=>`<label class="tool-check">
         <input type="checkbox" name="managedPick" value="${op.id}" ${t.id===op.id?"checked":""}>
         <span translate="no">${esc(op.name)} · ${esc(toolAuth(op))}
@@ -950,7 +959,7 @@ const connectorHub = (() => {
   }
 
   function grantDialog(t) {
-    const targets = tools.filter((op) => key(op) === key(t) && op.requires_token);
+    const targets = tools.filter((op) => key(op) === key(t) && op.requires_token && !op.gateway?.managed);
     showDialog(
       ui("批量授权", "Manage access"),
       `<div class="hub-grant">
@@ -1077,8 +1086,10 @@ const connectorHub = (() => {
     output.innerHTML = probeSummary(check) + `<small> · ${check.ms} ms${fields}</small><p>${diagnosis(check)}</p>`;
   }
   async function action(action, id) {
-    if (admin() && action === "erpGateway") {
-      showDialog(ui("接入企业网关", "Connect a gateway"),
+    if (admin() && action.startsWith("gw")) {
+      await enterpriseGateway.action(action, id);
+    } else if (admin() && action === "erpGateway") {
+      showDialog(ui("接入自定义接口", "Connect a custom API"),
         `<p class="story">${ui("适用于金蝶、用友或其他已有企业网关的系统。请让管理员提供本企业的 OpenAPI 文档和沙箱授权，产品版本与企业配置由网关处理。", "For Kingdee, Yonyou or another system behind your gateway. Ask your admin for its OpenAPI document and sandbox credentials. The gateway handles product-specific details.")}</p>
         <ol class="managed-steps">
         <li>${ui("导入网关文档，先选择查询，确认返回字段与可访问数据。", "Import the gateway definition, starting with a read operation. Confirm fields and scope.")}</li>
@@ -1133,5 +1144,5 @@ const connectorHub = (() => {
     } else return false;
     return true;
   }
-  return { render, action, resetFilter };
+  return { render, action, resetFilter, diagnosis };
 })();

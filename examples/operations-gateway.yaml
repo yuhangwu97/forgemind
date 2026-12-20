@@ -1,0 +1,124 @@
+openapi: 3.0.3
+info:
+  title: 审批后任务系统
+  version: 1.0.0
+  description: 仅导入需要的任务。服务器按 Idempotency-Key 去重，同一队列中的同一业务单号仅受理一次。
+servers:
+  - url: http://127.0.0.1:18918
+security:
+  - taskGateway: []
+components:
+  securitySchemes:
+    taskGateway:
+      type: http
+      scheme: bearer
+  schemas:
+    Assignment:
+      type: object
+      required: [record_id, source_id, instruction]
+      properties:
+        record_id: {type: string, minLength: 1, maxLength: 96}
+        source_id: {type: string, minLength: 1, maxLength: 96}
+        instruction: {type: string, minLength: 1, maxLength: 300}
+  responses:
+    Created:
+      description: 目标系统已登记任务
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id]
+            properties:
+              id: {type: string}
+paths:
+  /assignments/dispatch:
+    post:
+      summary: 创建服务派工任务
+      description: 根据已批准的业务单安排服务派工，返回任务编号。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Assignment'
+      responses:
+        '201':
+          $ref: '#/components/responses/Created'
+  /assignments/callback:
+    post:
+      summary: 创建客户回访任务
+      description: 根据已批准的业务单安排客户回访，返回任务编号。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Assignment'
+      responses:
+        '201':
+          $ref: '#/components/responses/Created'
+  /assignments/posting:
+    post:
+      summary: 创建财务入账任务
+      description: 根据已批准的业务单安排财务入账，返回任务编号。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Assignment'
+      responses:
+        '201':
+          $ref: '#/components/responses/Created'
+  /assignments/archive:
+    post:
+      summary: 创建票据归档任务
+      description: 根据已批准的业务单安排票据归档，返回任务编号。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Assignment'
+      responses:
+        '201':
+          $ref: '#/components/responses/Created'
+  /assignments/account:
+    post:
+      summary: 创建账号准备任务
+      description: 根据已批准的业务单安排账号准备，返回任务编号。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Assignment'
+      responses:
+        '201':
+          $ref: '#/components/responses/Created'
+  /assignments/equipment:
+    post:
+      summary: 创建设备交付任务
+      description: 根据已批准的业务单安排设备交付，返回任务编号。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Assignment'
+      responses:
+        '201':
+          $ref: '#/components/responses/Created'
+  /assignments/training:
+    post:
+      summary: 创建入职培训任务
+      description: 根据已批准的业务单安排入职培训，返回任务编号。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Assignment'
+      responses:
+        '201':
+          $ref: '#/components/responses/Created'

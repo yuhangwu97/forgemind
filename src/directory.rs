@@ -263,7 +263,9 @@ pub fn check_handoff(db: &Connection, source: i64, flow: &Flow, h: &Handoff) -> 
     ensure!(
         form["input_fields"].as_array().is_some_and(|fields| fields
             .iter()
-            .any(|v| v["name"] == h.input && v["type"] == "string")),
+            .any(|v| v["name"] == h.input
+                && v["type"] == "string"
+                && v["display"]["extra"] != true)),
         "请指定接收回执的文本字段"
     );
     let nodes = |f: &Flow| {

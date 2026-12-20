@@ -83,6 +83,10 @@ fn compatible(t: &Tool, spec: &Operation, slot: usize) -> bool {
         .all(|name| fields.contains(&format!("/{name}").as_str()))
 }
 
+pub(crate) fn matches_operation(t: &Tool, scenario: &str, slot: usize) -> bool {
+    find(scenario).is_ok_and(|s| slot < s.ops.len() && compatible(t, &s.ops[slot], slot))
+}
+
 struct Registry {
     tools: Vec<Tool>,
     sandbox: HashSet<String>,
@@ -99,7 +103,7 @@ impl Registry {
         authorized: &HashSet<String>,
         active: &HashSet<String>,
     ) -> Result<Self> {
-        let mut stmt = db.prepare("SELECT tool,origin FROM department_operations")?;
+        let mut stmt = db.prepare("SELECT tool,origin FROM department_operations UNION ALL SELECT tool,origin FROM department_destinations")?;
         let entries = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;

@@ -29,7 +29,7 @@ pub fn recover(app: &App, exclusive: bool) -> Result<std::fs::File> {
         .open(app.path.with_extension("lock"))?;
     match guard.try_lock() {
         Ok(()) => {
-            let db = Connection::open(app.path.as_path())?;
+            let mut db = Connection::open(app.path.as_path())?;
             db.execute(
                 "UPDATE conversations SET reservation=NULL WHERE reservation IS NOT NULL",
                 [],
@@ -45,6 +45,7 @@ pub fn recover(app: &App, exclusive: bool) -> Result<std::fs::File> {
                 [],
             )?;
             crate::automation::recover(&db)?;
+            crate::delivery::recover(&mut db)?;
             // Hold the lock for the lifetime of a team server. In particular,
             // never enable team mode alongside an unauthenticated process.
             if exclusive {
@@ -102,7 +103,7 @@ pub fn check_bindings(db: &Connection, flow: &Flow) -> Result<()> {
             );
         }
     }
-    Ok(())
+    crate::delivery::check_bindings(db, flow)
 }
 
 // A publication has its own identity, even after re-publishing the same version.
@@ -156,6 +157,9 @@ pub fn receipt(result: &Value) -> Value {
         "hits":if complete { result["hits"].clone() } else { json!([]) }});
     if complete && result["structured_output"].is_object() {
         public["structured_output"] = result["structured_output"].clone();
+    }
+    if let Some(progress) = crate::delivery::public_progress(result) {
+        public["delivery"] = progress;
     }
     if let Ok(review) = Review::deserialize(&result["approval"]) {
         review.progress(&mut public);
@@ -216,6 +220,8 @@ pub async fn status(State(app): State<App>, Path((flow, id)): Path<(i64, i64)>) 
 #[serde(deny_unknown_fields)]
 pub struct Decision {
     approve: bool,
+    #[serde(default)]
+    confirm_delivery: bool,
     stage_index: Option<usize>,
     attempt: Option<u32>,
     #[serde(default)]
@@ -322,7 +328,7 @@ fn load(db: &Connection, id: i64) -> Result<Option<Snapshot>> {
     }))
 }
 
-fn authorize(credential: Option<&str>) -> Result<(), Error> {
+pub(crate) fn authorize(credential: Option<&str>) -> Result<(), Error> {
     // Local single-user by default. Never persist the optional reviewer token.
     if protected()
         && !std::env::var("FORGEMIND_APPROVER_TOKEN")
@@ -397,6 +403,11 @@ pub async fn decision(
                     "仅发布应用中尚未执行的申请可退回补充");
                 review.return_note = Some(note.clone());
             }
+            if approve {
+                ensure!(run.flow.delivery.is_none() || input.confirm_delivery,
+                    "请先核对并明确同意审批后的自动执行清单");
+                crate::delivery::verify_decision(&tx,&run.flow,&a.text,a.delivery.as_ref(),a.grants.as_ref(),&keys)?;
+            }
             review.vote(user.name.clone(), approve, note.clone(), stages::now()?);
             if approve && (!review.stage_complete() || !review.last()) {
                 if review.stage_complete() { review.stage_index += 1; }
@@ -451,12 +462,16 @@ pub async fn decision(
             } else {
                 run=crate::runtime::resume(&app,run,&key,id).await;
             }
-            let raw = stored(&run,&release);
+            let mut raw = stored(&run,&release);
+            let queued = crate::delivery::attach(id, &run, &mut raw)?;
             app.db(move |db| {
                 ensure!(db.execute("UPDATE runs SET data=? WHERE id=? AND json_extract(data,'$.status')='processing'", params![raw,id])? == 1,
                         "结果保存失败，请核实外部系统，勿重复提交");
                 Ok(())
             }).await?;
+            if queued {
+                crate::delivery::execute(&app, id).await?;
+            }
         }
         Ok::<(),Error>(())
     }).await.context("审批任务中断，请核实外部系统，勿重复提交")??;
