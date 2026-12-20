@@ -32,6 +32,7 @@ const workflowVersions = (() => {
     top_k: "Top K",
     retrieval: ui("检索方式", "Retrieval"),
     read_policy: ui("查询安排", "Lookup settings"),
+    workspace: ui("业务台账与可见范围","Record layout and visibility"),
     form: ui("业务表单", "Form design"),
     delivery: ui("审批后自动执行", "Follow-up actions"),
     document_ids: ui("文档范围", "Document scope"),
@@ -87,19 +88,26 @@ const workflowVersions = (() => {
       return ui("金额不超过另一项查询的额度", "Amount does not exceed another lookup field");
     if (key === "form" && Array.isArray(value.fields)) {
       const names = new Map(value.fields.map(f => [f.name, f.label]));
-      const controls = {auto:ui("自动","Auto"), text:ui("单行","Text"), textarea:ui("多行","Paragraph"),
+      const controls = {items:ui("明细表","Items"),attachment:ui("档案引用","Reference"),auto:ui("自动","Auto"), text:ui("单行","Text"), textarea:ui("多行","Paragraph"),
         select:ui("下拉","List"), date:ui("日期","Date")};
       return [value.description, ...value.fields.map((f,i) => [
         (i+1)+". "+f.label, f.section, controls[f.control || "auto"],
         f.width==="half" ? ui("半行","Half") : ui("整行","Full"),
+        f.priced && ui("含单价与合计","With price and total"),f.attachment_host,
         f.required ? ui("必填","Required") : ui("选填","Optional"),
         f.extra ? ui("内部审批","Review only") : f.name,
         f.min_chars && ui("最少 ","Min ")+f.min_chars, f.options?.join(" / "),
         f.when && names.get(f.when.field)+" = "+f.when.equals+ui(" 时显示"," only"), f.help,
       ].filter(Boolean).join(" · "))].filter(Boolean).join("\n");
     }
+    if (key === "workspace") return [
+      ui("列表","Columns")+" · "+(value.columns?.join(" / ")||ui("默认前四项","First four")),
+      ui("详情","Details")+" · "+(value.details?.join(" / ")||ui("全部","All")),
+      ui("同部门共享","Department")+" · "+(value.shared?.join(" / ")||ui("关闭","Off")),
+      value.oldest_first ? ui("最早优先","Oldest first") : ui("最新优先","Newest first")
+    ].join("\n");
     if (key === "delivery" && Array.isArray(value))
-      return value.map((s, i) => (i+1) + ". " + describe("tool_id",s.tool_id) + " · " + s.instruction).join("\n");
+      return value.map((s, i) => (i+1) + ". " + describe("tool_id",s.tool_id) + (s.parallel ? ui(" · 并行"," · Parallel") : "") + (s.confirm ? ui(" · 待办结"," · Wait") : "") + (s.timeout_minutes?" · "+s.timeout_minutes+" min":"") + " · " + s.instruction).join("\n");
     if (key === "tool_ids")
       return value.map((id) => describe("tool_id", id)).join("\n");
     if (key === "tool_id") {
@@ -141,6 +149,7 @@ const workflowVersions = (() => {
       "retrieval",
       "read_policy",
       "form",
+      "workspace",
       "delivery",
       "document_ids",
       "top_k",

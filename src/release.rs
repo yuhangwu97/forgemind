@@ -93,7 +93,7 @@ pub fn pending_work(db: &Connection, id: i64) -> Result<(i64, i64)> {
     Ok(db.query_row("SELECT count(*),coalesce(max(r.id),0) FROM runs r JOIN workflows w ON w.id=r.workflow
       WHERE r.workflow=? AND r.source='api' AND json_extract(r.data,'$.release')=json_extract(w.published,'$.release')
       AND (json_extract(r.data,'$.status') IN ('waiting','processing')
-         OR json_extract(r.data,'$.delivery.status') IN ('pending','running','check'))",[id],|r|Ok((r.get(0)?,r.get(1)?)))?)
+         OR json_extract(r.data,'$.delivery.status') IN ('pending','running','check','confirm','overdue'))",[id],|r|Ok((r.get(0)?,r.get(1)?)))?)
 }
 
 pub fn approve(db: &Connection, id: i64, review: Option<i64>, reviewer: &str) -> Result<()> {
@@ -132,11 +132,12 @@ pub fn describe(db: &Connection, id: i64, version: i64, admin: bool, who: &str) 
     let trial = db
         .query_row(
             &format!(
-                "SELECT CASE json_extract(data,'$.delivery.status')
+                "SELECT CASE {delivery}
+           WHEN 'confirm' THEN 'confirm' WHEN 'overdue' THEN 'overdue'
            WHEN 'check' THEN 'check' WHEN 'pending' THEN 'processing' WHEN 'running' THEN 'processing'
            ELSE {} END FROM runs WHERE workflow=? AND version=? AND source='studio'
         AND (? OR owner=?) ORDER BY id DESC LIMIT 1",
-                crate::history::STATUS_SQL
+                crate::history::STATUS_SQL, delivery=crate::delivery::STATUS_SQL
             ),
             params![id, version, admin, who],
             |row| row.get::<_, String>(0),
@@ -144,6 +145,7 @@ pub fn describe(db: &Connection, id: i64, version: i64, admin: bool, who: &str) 
         .optional()?;
     info["trial"] = json!(trial);
     if admin {
+        info["publications"] = json!(crate::applications::timeline(db, id)?);
         let (active, last) = pending_work(db, id)?;
         info["pending_version"] = json!([active, last]);
         let (links,automations)=db.query_row("SELECT

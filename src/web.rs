@@ -14,6 +14,10 @@ pub fn routes() -> Router<App> {
             get(|| async { Html(include_str!("../web/published.html")) }),
         )
         .route(
+            "/app/{id}/records",
+            get(|| async { Html(include_str!("../web/records.html")) }),
+        )
+        .route(
             "/guide.md",
             get(|| async { include_str!("../examples/入门指南.md") }),
         );
@@ -38,6 +42,9 @@ pub fn routes() -> Router<App> {
         "graph.js",
         "workflow.js",
         "enterprise.js",
+        "marketplace.js",
+        "application-studio.js",
+        "records.js",
         "connectors.js",
         "practice.js",
         "tools.js",
@@ -76,6 +83,7 @@ pub fn routes() -> Router<App> {
         "text/css",
         "graph.css",
         "tools.css",
+        "applications.css",
         "team.css",
         "automation.css",
         "workspace.css",

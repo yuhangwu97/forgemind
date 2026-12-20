@@ -9,6 +9,8 @@ use crate::designer::Mode;
 pub(super) struct Brief {
     requirement: String,
     mode: Mode,
+    #[serde(default)]
+    offer_internal: bool,
     expected_provider: Option<crate::Provider>,
 }
 fn threshold(text: &str, s: &Scenario) -> Option<i64> {
@@ -81,6 +83,11 @@ pub(super) async fn interpret(State(app): State<App>, Json(b): Json<Brief>) -> R
         .iter()
         .filter(|s| s.keywords.iter().any(|key| text.contains(key)))
         .collect();
+    // The unified workbench can offer a form without inventing a write
+    // target. Existing scenario-only clients keep their original contract.
+    if candidates.is_empty() && b.offer_internal {
+        return Ok(Json(json!({"internal":true})));
+    }
     let mut questions = vec![];
     let ai = b.mode == Mode::Ai;
     if ai {

@@ -48,7 +48,7 @@ pub(super) fn remove(db: &mut Connection, id: &str) -> Result<usize> {
               AND json_extract(r.data,'$.approval.external_reference') IS NULL
               AND (json_extract(r.data,'$.status') IN ('waiting','processing','failed')
                 OR json_extract(r.data,'$.approval.write_receipt.http_status')=202
-                OR json_extract(r.data,'$.delivery.status') IN ('pending','running','check'))
+                OR json_extract(r.data,'$.delivery.status') IN ('pending','running','check','confirm','overdue'))
         )",
         [id],
         |row| row.get(0),
@@ -131,7 +131,7 @@ pub async fn set_tokens(State(app): State<App>, Json(input): Json<Tokens>) -> Re
     }
     let mut keys = app.tool_keys.write().await;
     let clear = input.token.is_empty();
-    let ids = app
+    let (ids, token) = app
         .db(move |db| {
             let tx = db.transaction()?;
             let mut seen = HashSet::new();
@@ -141,7 +141,16 @@ pub async fn set_tokens(State(app): State<App>, Json(input): Json<Tokens>) -> Re
                 let tool = lookup(&tx, id)?;
                 super::gateway::manual(&tx, id, clear)?;
                 ensure!(tool.requires_token, "选中的操作未启用令牌授权");
-                ensure!(tool.preset != "department", "请单独设置企业微信应用令牌");
+                ensure!(!super::wecom::matches(&tool), "请单独设置企业微信应用令牌");
+                ensure!(
+                    clear
+                        || tool.preset != "feishu_department"
+                        || !tool
+                            .request_schema
+                            .as_ref()
+                            .is_some_and(|schema| super::echoes(schema, &input.token)),
+                    "操作配置不能包含令牌"
+                );
                 let ding = tool.preset == "instance";
                 ensure!(
                     *via_dingtalk.get_or_insert(ding) == ding,
@@ -153,20 +162,18 @@ pub async fn set_tokens(State(app): State<App>, Json(input): Json<Tokens>) -> Re
                 );
             }
             tx.commit()?;
-            Ok(input.tool_ids)
+            Ok((input.tool_ids, input.token))
         })
         .await?;
     let updated = ids.len();
     for id in ids {
-        if input.token.is_empty() {
+        if clear {
             keys.remove(&id);
         } else {
-            keys.insert(id, input.token.clone());
+            keys.insert(id, token.clone());
         }
     }
-    Ok(Json(
-        json!({"updated":updated,"has_token":!input.token.is_empty()}),
-    ))
+    Ok(Json(json!({"updated":updated,"has_token":!clear})))
 }
 
 #[derive(Deserialize)]
@@ -215,13 +222,13 @@ async fn probe_lookup(app: &App, id: &str, input: Probe) -> Reply {
         return Err(anyhow!("查询与登记地址不一致，已停止").into());
     }
     let start = Instant::now();
-    if tool.preset == "department" {
+    if super::wecom::matches(&tool) {
         let result = super::wecom::lookup(app, &tool, req, token.as_deref()).await?;
-        let ok = result.department.is_some();
+        let ok = result.record.is_some();
         return Ok(Json(json!({
             "ok":ok,"kind":result.kind,"http_status":result.status,
             "ms":start.elapsed().as_millis() as u64,
-            "matched_fields":if ok {3} else {0},"declared_fields":3
+            "matched_fields":if ok {tool.output_fields.len()} else {0},"declared_fields":tool.output_fields.len()
         })));
     }
     let mut status = None;
@@ -230,6 +237,7 @@ async fn probe_lookup(app: &App, id: &str, input: Probe) -> Reply {
         Err(_) => "transport",
         Ok(response) => {
             let code = response.status();
+            let url = response.url().clone();
             status = Some(code.as_u16());
             let content_type = response
                 .headers()
@@ -252,7 +260,7 @@ async fn probe_lookup(app: &App, id: &str, input: Probe) -> Reply {
                 let body = if tool.preset.is_empty() {
                     serde_json::from_slice::<Value>(&data).ok()
                 } else {
-                    let projected = super::presets::project(&tool, &data, token.as_deref());
+                    let projected = super::presets::project(&tool, &data, token.as_deref(), &url);
                     if projected
                         .as_ref()
                         .is_err_and(|e| e.is::<super::AccessRejected>())

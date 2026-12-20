@@ -175,29 +175,36 @@ pub fn receipt(result: &Value) -> Value {
 
 pub async fn status(State(app): State<App>, Path((flow, id)): Path<(i64, i64)>) -> Reply {
     let viewer = crate::auth::current();
-    let (raw, version, linked, upstream) = app
+    let (raw, version, linked, upstream, archived) = app
         .db(move |db| {
             let tx = db.transaction()?;
-            let Some((raw, version, previous)) = tx
+            if !crate::directory::can_use(&tx,flow,&viewer)? {return Ok(None);}
+            let Some((raw, version, previous, created, current)) = tx
                 .query_row(
-                    "SELECT r.data,r.version,l.previous
+                    "SELECT r.data,r.version,l.previous,r.created,json_extract(w.published,'$.release')=json_extract(r.data,'$.release')
              FROM runs r JOIN workflows w ON r.workflow=w.id LEFT JOIN request_links l ON l.child=r.id
              WHERE w.id=? AND r.id=? AND r.source='api' AND r.owner=?
-             AND json_extract(w.published,'$.release')=json_extract(r.data,'$.release')",
+             AND w.published IS NOT NULL AND (json_extract(w.published,'$.release')=json_extract(r.data,'$.release') OR json_type(r.data,'$.approval')='object')",
                     params![flow, id, viewer.name],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<i64>>(2)?)),
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<i64>>(2)?,row.get::<_,i64>(3)?,row.get::<_,Option<bool>>(4)?.unwrap_or(false))),
                 )
                 .optional()? else { return Ok(None) };
+            if !current {return Ok(Some((raw,version,false,None,Some(created))));}
             let upstream = match previous {
                 Some(run) => crate::directory::handoff(&tx, &viewer, None, run)?
                     .filter(|h| h["target"] == flow && h["child"] == id),
                 None => None,
             };
-            Ok(Some((raw, version, previous.is_some(), upstream)))
+            Ok(Some((raw, version, previous.is_some(), upstream,None)))
         })
         .await?
         .ok_or_else(missing)?;
     let mut result: Value = serde_json::from_str(&raw).context("无法读取运行结果")?;
+    if let Some(created) = archived {
+        return Ok(Json(crate::applications::archive(
+            &result, id, version, created,
+        )));
+    }
     result["id"] = json!(id);
     result["version"] = json!(version);
     let mut view = receipt(&result);

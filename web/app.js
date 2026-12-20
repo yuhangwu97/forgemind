@@ -602,7 +602,7 @@ function services() {
 function publication() {
   showDialog(
     ui("发布业务应用", "Publish app"),
-    `<h2>${esc(f.name)} · v${entry.version}</h2><p class="desc">${entry.published ? ui("重新发布后，旧版待审申请、申请人进度链接和关联入口会失效。请先处理在途申请，历史记录仍可由有权限的人员查看。","Finish open requests first. Republish invalidates old approvals, applicant status links and handoffs. Authorized staff retain run history.") : ui("确认分发范围和审批后的操作，再交给团队使用。","Check who can use the app and what approval will trigger.")}</p>${flowUses(f, "retrieve") ? `<p class="story">${retrievalLabel(f)} · Top ${f.top_k}。使用范围内文档的最新内容。</p>` : ""}${entry.published ? tag("将替换已发布的 v" + entry.published) : ""}${releaseDesk.checklist(entry)}${publicationSettings()}${toolNotice(f)}<details><summary>${ui("查看 API 调用示例","API example")}</summary><pre>${esc(endpoint(entry.id))}</pre></details>`,
+    `<h2>${esc(f.name)} · v${entry.version}</h2><p class="desc">${entry.published ? ui("重新发布后，原申请人仍有访问权限时可查旧版审批进度。旧版待审和接续入口会失效，请先办结在途申请。","Complete open requests first. Applicants with current access retain read-only access to prior approval status. Old approvals and handoffs expire.") : ui("确认分发范围和审批后的操作，再交给团队使用。","Check who can use the app and what approval will trigger.")}</p>${flowUses(f, "retrieve") ? `<p class="story">${retrievalLabel(f)} · Top ${f.top_k}。使用范围内文档的最新内容。</p>` : ""}${entry.published ? tag("将替换已发布的 v" + entry.published) : ""}${releaseDesk.checklist(entry)}${publicationSettings()}${toolNotice(f)}<details><summary>${ui("查看 API 调用示例","API example")}</summary><pre>${esc(endpoint(entry.id))}</pre></details>`,
     btn("取消", "", "close", "border") + releaseDesk.footer(entry),
   );
   bindPublication();
@@ -640,6 +640,7 @@ async function saveFlow(create = false, yaml = false) {
               read_policy: undefined,
               form: undefined,
               delivery: undefined,
+              workspace: undefined,
               name: $("newName").value.trim(),
               steps: kinds[+$("newKind").value][1].split(" "),
             }
@@ -730,6 +731,7 @@ async function action(a) {
   }
   if (dirty && ["run", "send", "rerun", "publish", "download"].includes(key))
     throw Error("请先保存当前配置");
+  if (key === "studio") return applicationStudio.action(a);
   if (key === "scenario") return await scenarioStudio.action(a);
   if (key === "delivery") return await deliveryDesk.action(a);
   if (key === "case-board") return await caseBoard.action(a);
@@ -1040,6 +1042,7 @@ async function action(a) {
         return;
       await api("/flows/" + w.id + "/publish", "PUT", {
         enabled: key === "on",
+        confirm_sharing: Boolean($("as-share-ok")?.checked),
         expected_pending:w.release?.pending_version,
         ...(key === "on" ? {...publishOptions(),review_id:releaseDesk.pending(w)?.id} : {}),
         expected_provider: w.provider || state.provider,

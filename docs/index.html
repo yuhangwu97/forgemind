@@ -3,18 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>ForgeMind · 用 AI 搭建可审批、可追溯的业务流程</title>
-  <meta name="description" content="用自然语言搭建业务流程，连接知识库和业务 API，关键写入交给人审批。在线体验合同核对、销售线索、报销、售后和知识检索，或在自己的服务器上部署 ForgeMind。">
+  <title>ForgeMind · 让业务主管设计、发布和运营团队应用</title>
+  <meta name="description" content="从一句需求搭建表单、审批和台账，连接业务系统，追踪每个部门的办理进度。在线体验合同核对、销售线索、报销、售后和知识检索，或在自己的服务器上部署 ForgeMind。">
   <meta name="theme-color" content="#ffffff">
   <link rel="canonical" href="https://yuhangwu97.github.io/forgemind/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="ForgeMind · 用 AI 搭流程，关键一步你来定">
-  <meta property="og:description" content="从一句需求到可运行的流程。连接知识库和业务工具，预览、审批、执行，留下每一步的记录。">
+  <meta property="og:description" content="从一句需求到一个团队应用。设计表单和台账，连接业务系统，跟进审批和跨部门任务。">
   <meta property="og:url" content="https://yuhangwu97.github.io/forgemind/">
-  <meta property="og:image" content="https://yuhangwu97.github.io/forgemind/scenario-workspace.png">
+  <meta property="og:image" content="https://yuhangwu97.github.io/forgemind/application-flow.png">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 34'%3E%3Cpath fill='%233859ff' d='M3 10 16 3h16l-8 8H3zM3 13h24l-7 7H3zM3 22h13v3L3 32z'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="site.css?v=contracts">
-  <script defer src="site.js?v=contracts"></script>
+  <script defer src="site.js?v=applications"></script>
 </head>
 <body>
   <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -49,9 +49,9 @@
   <main>
     <section class="wrap hero">
       <div class="intro">
-        <div class="eyebrow"><span class="pulse"></span><span data-en="Self-hosted AI workflow studio">可自托管的 AI 工作流平台</span></div>
+        <div class="eyebrow"><span class="pulse"></span><span data-en="Self-hosted AI workflow studio">可自托管的业务应用工作台</span></div>
         <h1><span data-en="Build with AI.">用 AI 搭流程，</span><br><em data-en="Stay in control.">关键一步你来定。</em></h1>
-        <p data-en="Describe a process, design the form, and publish it to your team. Review writes before they happen and follow each receipt across systems.">说清业务规则，拖动字段设计表单，发布给团队。审批人核对每一次写入，主管跟进每个系统返回的单号。</p>
+        <p data-en="Describe a process, design the form, and publish it to your team. Review writes before they happen and follow each receipt across systems.">说清需求，设计表单、审批和台账，发布给团队。谁在办、哪一步超期、系统有没有收到，一张单就能查清。</p>
         <div class="actions">
           <a class="button primary" href="#demo"><svg aria-hidden="true"><use href="#play"/></svg><span data-en="Try the demo">在线试跑</span></a>
           <a class="button plain" href="#install"><svg aria-hidden="true"><use href="#shell"/></svg><span data-en="Run locally">本地部署</span></a>
@@ -97,17 +97,17 @@
 
     <section class="wrap showcase" id="studio">
       <div>
-        <div class="eyebrow">Workflow Studio</div>
-        <h2 data-en="Give your team a working app">主管定规则，同事填表就能办</h2>
-        <p data-en="Ask for a route only when an employee drove. Check the invoice and budget, then create accounting and filing tasks after both reviewers approve. Track every receipt in one place.">员工选了自驾，表单才询问路线。系统查发票和预算，等主管、财务确认后，再建报销单，安排入账和归档。主管可以逐项查回执。</p>
-        <a class="link" href="https://github.com/yuhangwu97/forgemind/blob/main/docs/department-services.md"><span data-en="Try the three scenarios locally (Chinese)">查看三场景上手指南</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+        <div class="eyebrow" data-en="Employee onboarding">员工入职</div>
+        <h2 data-en="Is everything ready for day one?">新人入职，准备好了吗？</h2>
+        <p data-en="Send IT and workplace services their tasks together. Schedule training once the account is active and the laptop has been handed over. Track each deadline and receipt from the original request.">人事填一次申请。审批通过后，IT 准备账号，行政交接电脑。等两个部门都确认办结，再安排培训。主管点开原单，就能看见每项任务的截止时间和回执。</p>
+        <a class="link" href="https://github.com/yuhangwu97/forgemind/blob/main/docs/applications.md"><span data-en="Build your first app (Chinese)">跟着主管搭建第一个应用</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
       </div>
-      <a class="screen" href="business-form.png"><img src="business-form.png" alt="主管在费用报销表单中设置自驾时必填行驶路线" width="1600" height="1100" loading="lazy"></a>
+      <a class="screen" href="application-flow.png"><img src="application-flow.png" alt="入职审批后同时准备账号和设备，两项办结后再安排培训" width="1440" height="1000" loading="lazy"></a>
     </section>
     <div class="wrap capabilities">
-      <article><svg aria-hidden="true"><use href="#book"/></svg><h3 data-en="Ground answers in your docs">知识有出处</h3><p data-en="Search your documents, inspect the original passages and choose which files each workflow may use.">导入团队资料，为不同流程指定文档范围。回答有疑问时，点开引用查看原文。</p></article>
-      <article><svg aria-hidden="true"><use href="#shell"/></svg><h3 data-en="Connect your systems">工具接得上</h3><p data-en="Connect HTTP, OpenAPI and MCP tools. Pass typed fields from a lookup into the next step.">接入 HTTP、OpenAPI 或 MCP 工具。把上一步查到的客户编号，直接交给下一步使用。</p></article>
-      <article><svg aria-hidden="true"><use href="#check"/></svg><h3 data-en="Publish and trace each run">执行有记录</h3><p data-en="Publish a version as a web app, API or MCP tool. Inspect a failed step or look up an approval.">发布成独立网页、API 或 MCP 工具。运行失败时定位到具体步骤，审批后可查原单。</p></article>
+      <article><svg aria-hidden="true"><use href="#book"/></svg><h3 data-en="Design the form and records">设计表单和台账</h3><p data-en="Start with a brief, check required fields, and drag columns into place. A supplies request can add up quantities and prices as people type.">说出办理要求，核对必填项，拖动字段安排台账。领用清单填好数量和单价，合计就算好了。</p></article>
+      <article><svg aria-hidden="true"><use href="#shell"/></svg><h3 data-en="Connect business systems">连接企业系统</h3><p data-en="Choose operations in Feishu, WeCom or DingTalk. Administrators authorize connections and verify queries before teams build with them.">在市场选择飞书、企业微信或钉钉的业务操作。管理员完成授权和查询验证，主管选用已接好的操作。</p></article>
+      <article><svg aria-hidden="true"><use href="#check"/></svg><h3 data-en="Publish to a team">按部门和岗位发布</h3><p data-en="Choose who can use the app and which fields colleagues may see. Review active requests before publishing a new version.">指定使用范围，按字段决定同部门可见内容。换版前核对在途申请，发布后可查历史版本和进度。</p></article>
     </div>
     <section class="wrap install" id="install">
       <div>

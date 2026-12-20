@@ -43,6 +43,8 @@ pub struct Flow {
     pub form: Option<crate::forms::Design>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<crate::delivery::Plan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<crate::applications::Layout>,
     pub top_k: usize,
     #[serde(default)]
     pub retrieval: Mode,
@@ -64,6 +66,7 @@ impl Flow {
             read_policy: None,
             form: None,
             delivery: None,
+            workspace: None,
             top_k: 3,
             retrieval: Mode::Keyword,
             document_ids: vec![],

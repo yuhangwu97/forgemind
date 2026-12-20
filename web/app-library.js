@@ -13,6 +13,8 @@ const appLibrary = (() => {
   const states = {
     waiting:t("审批中","In review"), rejected:t("已拒绝","Declined"),
     returned:t("待我修改","Needs edits"), failed:t("执行异常","Check result"),
+    confirm:t("待办结","Awaiting completion"),overdue:t("已超期","Overdue"),check:t("待核对","Check required"),
+    done:t("已取得回执","Receipts in"),running:t("执行中","Running"),pending:t("等待执行","Pending"),
     succeeded:t("已完成","Complete"), processing:t("执行中","Processing"),
     accepted:t("已受理","Accepted"), reconciled:t("已核对","Verified")
   };
@@ -66,6 +68,11 @@ const appLibrary = (() => {
         };
         const row=create("div","","library-info");
         row.append(create("small","v"+app.version));
+        if(app.has_workspace) {
+          const records=create("a",t("业务台账","Records"));
+          records.href=link.href+"/records";
+          row.append(records);
+        }
         if(app.run) {
           const progress=create("a","#"+app.run+" · "+(states[app.status]||t("查看进度","View progress")));
           progress.href=link.href+"?request="+app.run;

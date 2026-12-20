@@ -206,10 +206,23 @@ pub(crate) fn input_form(flow: &Flow, tools: &[Tool]) -> Option<Value> {
     if let Some(design) = &flow.form {
         design.apply(&mut form).ok()?;
     }
+    if let Some(layout) = &flow.workspace {
+        for field in form["input_fields"].as_array_mut()? {
+            if field["name"]
+                .as_str()
+                .is_some_and(|name| layout.department_shared(name))
+            {
+                field["department_shared"] = json!(true);
+            }
+        }
+    }
     Some(form)
 }
 
 fn contract(flow: &Flow, tools: &[Tool]) -> Option<Value> {
+    if flow.workspace.as_ref().is_some_and(|view| view.internal) {
+        return Some(json!({"input_format":"json","input_fields":[]}));
+    }
     let g = flow.graph.as_ref()?;
     let start = node(g, &g.start)?;
     // The form associates each field with a tool ID. Repeated calls to

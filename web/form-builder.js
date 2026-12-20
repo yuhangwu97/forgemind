@@ -12,10 +12,12 @@ const formBuilder = (() => {
     name:field.name, label:inputFields.label({name:field.name}), width:"full",
     required:field.system_required ?? field.required, help:"", section:"", control:"auto",
   });
-  const allowed = v => ["string","boolean","integer","number"].includes(v.type);
+  const rows = f => ["items","attachment"].includes(f.control);
+  const allowed = v => ["string","boolean","integer","number"].includes(v.type) ||
+    (v.type==="array" && v.display?.extra && rows(v.display));
   const order = (fields, from, to) => fields.splice(to,0,fields.splice(from,1)[0]);
 
-  async function open(id, scenario) {
+  async function open(id, scenario, afterSave) {
     if ($("form-builder")) return;
     if (dirty) throw Error(ui("请先保存流程，再设计表单。","Save the workflow first."));
     const item = (await api("/state")).flows.find(w => w.id === Number(id));
@@ -26,8 +28,11 @@ const formBuilder = (() => {
     const base = source.input_fields.filter(f => !f.display?.extra);
     const clean = () => ({ description:"", fields:base.map(original) });
     let design = structuredClone(item.flow.form || clean());
+    // A deleted column's sharing rule must not follow a newly added field.
+    const reserved = new Set(design.fields.map(f=>f.name));
     const before = JSON.stringify(design);
     const changed = () => before !== JSON.stringify(design);
+    const internal = !!item.flow.workspace?.internal;
     const review = item.flow.graph.nodes.some(n => n.kind === "approval") &&
       !item.flow.graph.nodes.some(n => ["agent","generate","agent_tool"].includes(n.kind));
     const preset = ({
@@ -49,11 +54,13 @@ const formBuilder = (() => {
       '<div class="fb-main"><div class="fb-sheet"><div class="fb-tools"><span id="fb-hint"></span>'+
       '<div class="fb-tabs">'+action("large",ui("电脑","Desktop"))+action("small",ui("手机","Mobile"))+'</div></div>'+
       '<div class="fb-page"><h3>'+esc(item.flow.name)+'</h3><div id="fb-preview"></div></div>'+
-      '<div class="fb-add">'+(review ? action("add",ui("添加审批字段","Add review field"),"plus","border")+
+      '<div class="fb-add">'+(review ? action("add",ui("添加字段","Field"),"plus","border")+
+        action("items",ui("明细表","Line items"),"plus","border")+
+        action("attachment",ui("附件引用","File references"),"plus","border")+
         (preset ? action("preset",ui("示例 · ","Example · ")+preset[0]+ui("联动"," rule"),"spark","blue") : "") : "")+
       '</div></div><div id="fb-settings"></div></div>'+
       '<div class="fb-bottom"><div id="fb-message" role="status"></div>'+
-      (item.flow.form ? action("reset",ui("恢复默认表单","Remove design")) : "")+
+      (item.flow.form && !internal ? action("reset",ui("恢复默认表单","Remove design")) : "")+
       action("save",ui("保存为新版本","Save version"),"save","primary")+'</div>';
     document.body.append(modal);
     const preview = $("fb-preview"), settings = $("fb-settings");
@@ -69,7 +76,8 @@ const formBuilder = (() => {
         description:design.description, input_format:"json",
         input_fields:design.fields.map(display => {
           const given = definition(display);
-          return { type:"string", schema:{type:"string",maxLength:1000}, ...given,
+          return { type:rows(display) ? "array" : "string", schema:{type:"string",maxLength:1000}, ...given,
+            department_shared:!rows(display) && !!item.flow.workspace?.shared?.includes(display.name),
             name:display.name, required:!!(given?.system_required ?? given?.required) || !!display.required, display };
         }),
       };
@@ -91,7 +99,7 @@ const formBuilder = (() => {
         row.draggable = true;
         row.tabIndex = 0;
         row.setAttribute("role","button");
-        row.querySelector("input,textarea,select").tabIndex = -1;
+        for (const control of row.querySelectorAll("input,textarea,select,button")) control.tabIndex = -1;
         if (design.fields[i].when) {
           const hint = document.createElement("small");
           hint.textContent = ui("选择「","Shown for “")+design.fields[i].when.equals+ui("」时显示","”");
@@ -118,9 +126,15 @@ const formBuilder = (() => {
           choices.push(["date",ui("日期","Date")]);
       }
       if (scalarText) choices.push(["select",ui("下拉选择","Dropdown")]);
+      if (f.extra) choices.push(["items",ui("明细表","Line items")],["attachment",ui("附件引用","File references")]);
       const condition = design.fields.filter(d => d !== f && d.control === "select" && !d.when && d.options?.length);
       const source = condition.find(d => d.name === f.when?.field);
-      const warning = f.extra ? ui("仅随申请留给审批人，连接器不会收到。","Stored for review. This is excluded from connector inputs.")
+      const shared = item.flow.workspace?.shared?.includes(f.name);
+      const warning = shared ? (rows(f)
+        ? ui("明细和附件不支持部门共享，保存时将移出共享范围。","Rows and references will be removed from department sharing on save.")
+        : ui("该字段对获权的同部门同事可见。修改用途后请重新核对共享范围。","This field is shared with eligible department colleagues. Review access when changing its use.")) :
+        internal ? ui("仅在当前应用内登记，按应用权限查看。","Kept within this app and subject to its permissions.") :
+        f.extra ? ui("保存在申请记录中，连接器不会收到。","Stored with the request. Excluded from connector inputs.")
         : ui("已连接业务系统。调整标题和布局不会改变对应关系。","Linked field. Editing its label preserves the mapping.");
       settings.innerHTML =
         '<div class="fb-pick">'+select("fb-jump",design.fields.map((d,i)=>[i,(i+1)+" · "+d.label]),selected)+
@@ -128,7 +142,16 @@ const formBuilder = (() => {
         '<p class="fb-source">'+esc(warning)+'</p>'+
         textBox("label",ui("字段标题","Label"),f.label,40)+
         '<div class="fb-columns">'+field(ui("填写方式","Control"),pick("control",choices,f.control))+
-        field(ui("布局","Width"),pick("width",[["full",ui("独占一行","Full")],["half",ui("半行","Half")]],f.width))+'</div>'+
+        (rows(f) ? '<small class="fb-source">'+ui("自动占满整行","Full width")+'</small>' :
+          field(ui("布局","Width"),pick("width",[["full",ui("独占一行","Full")],["half",ui("半行","Half")]],f.width)))+'</div>'+
+        (f.control==="items" ? '<label class="fb-required"><input data-prop="priced" type="checkbox" '+(f.priced?"checked":"")+'>'+
+          ui("填写单价，自动计算小计与总额","Collect price and show totals")+'</label>'+
+          '<p class="fb-source">'+ui("每行填写项目和数量，最多 20 行。启用单价后，自动按元汇总金额。","Up to 20 items and quantities. Enable unit prices to show totals in CNY.")+'</p>' : "")+
+        (f.control==="attachment" ? field(ui("凭证来源","Reference type"),pick("storage",[
+          ["code",ui("企业档案编号","Archive ID")],["link",ui("企业文档链接","Document URL")]],
+          f.attachment_host==null ? "code" : "link"),
+          ui("只登记引用，不上传文件。请先给审批人开通原文档的访问权限。","References only. Grant reviewers access in the document system."))+
+          (f.attachment_host!=null ? textBox("attachment_host",ui("允许的文档域名","Allowed document host"),f.attachment_host,253,"docs.example.com") : "") : "")+
         (f.control === "select" ? field(ui("下拉选项，每行一个","One choice per line"),
           '<textarea rows="3" data-prop="options">'+esc((f.options || []).join("\n"))+'</textarea>',
           spec?.schema.enum ? ui("可选值为 ","Allowed values · ")+esc(spec.schema.enum.join("、")) : "") : "")+
@@ -137,7 +160,7 @@ const formBuilder = (() => {
         '<div class="fb-columns"><label class="fb-required"><input data-prop="required" type="checkbox" '+
         (required || f.required ? "checked " : "")+(required ? "disabled" : "")+'>'+
         (required ? ui("系统必填","Required by system") : ui("必填","Required"))+'</label>'+
-        (scalarText && !spec?.schema.enum && !["select","date"].includes(f.control) ?
+        (scalarText && !spec?.schema.enum && !rows(f) && !["select","date"].includes(f.control) ?
           field(ui("最低字数","Min length"),'<input type="number" data-prop="min_chars" min="'+Math.max(1,spec?.schema.minLength || 0)+
             '" max="'+Math.min(spec?.schema.maxLength ?? (f.extra ? 1000:4000),4000)+'" placeholder="'+(spec?.schema.minLength || 0)+'" value="'+(f.min_chars ?? "")+'">') : "")+'</div>'+
         (f.extra ? field(ui("何时显示","Show when"),pick("condition",[["",ui("始终显示","Always")], ...condition.map(d => [d.name,d.label])], source?.name || ""),
@@ -146,7 +169,7 @@ const formBuilder = (() => {
             ...(!source.options.includes(f.when.equals) ? [["",ui("请重新选择","Select again")]] : []),
             ...source.options.map(v => [v,v])],f.when.equals)) : "")+
           (f.when && !source ? action("unconditional",ui("条件已失效，改为始终显示","Remove invalid condition"),"rotate-ccw","blue") : "")+
-          action("remove",ui("删除审批字段","Remove review field"),"minus","error") : "")+
+          (design.fields.length>1 ? action("remove",ui("删除字段","Remove field"),"minus","error") : "") : "")+
         '<div class="fb-instructions">'+textBox("description",ui("表单顶部说明","Form instructions"),design.description,200,
           ui("例如，提交前请核对发票原件","Remind the applicant what to prepare"))+'</div>';
       settings.querySelector('[data-fb="up"]').disabled = !selected;
@@ -171,11 +194,25 @@ const formBuilder = (() => {
     }
     function extra(label, values = {}) {
       let next = 1;
-      while (design.fields.some(f => f.name === "extra_"+next)) next++;
+      while (reserved.has("extra_"+next)) next++;
+      reserved.add("extra_"+next);
       const field = {name:"extra_"+next,label,control:"text",width:"full",
-        required:false,section:ui("审批补充","Review details"),help:"",extra:true,...values};
+        required:false,section:internal ? "" : ui("审批补充","Review details"),help:"",extra:true,...values};
       design.fields.push(field);
       return field;
+    }
+    function addRows(control) {
+      if (design.fields.length >= 40) return announce(ui("最多 40 项","Up to 40 fields"),true);
+      const items=control==="items";
+      const title=items ? (({
+        expense:ui("费用明细","Expense items"),service:ui("服务明细","Service items"),
+        onboarding:ui("设备清单","Equipment list")
+      })[scenario] || ui("项目明细","Line items")) : ui("附件引用","File references");
+      let label=title;
+      for (let i=2;design.fields.some(f=>f.label===label);i++) label=title+" "+i;
+      extra(label,{control,...(items && scenario==="expense" ? {priced:true} : {})});
+      choose(design.fields.length-1);
+      settings.querySelector('[data-prop="label"]').select();
     }
     function add(two) {
       if (design.fields.length+(two ? 2:1) > 40) return announce(ui("最多 40 项","Up to 40 fields"),true);
@@ -195,6 +232,11 @@ const formBuilder = (() => {
       const source = design.fields.find(d => d.name === t.value);
       if (key === "description") design.description = t.value;
       else if (key === "required") f.required = t.checked;
+      else if (key === "priced") f.priced = t.checked;
+      else if (key === "storage") {
+        if (t.value==="link") f.attachment_host="";
+        else delete f.attachment_host;
+      } else if (key === "attachment_host") f.attachment_host=t.value.trim().toLowerCase();
       else if (key === "min_chars") {
         if (t.value) f.min_chars = Number(t.value);
         else delete f.min_chars;
@@ -207,10 +249,13 @@ const formBuilder = (() => {
         f.control = t.value;
         if (t.value === "select") f.options = [...(definition(f)?.schema.enum || [])];
         else delete f.options;
-        if (["select","date"].includes(f.control)) delete f.min_chars;
+        if (["select","date"].includes(f.control) || rows(f)) delete f.min_chars;
+        if (rows(f)) f.width="full";
+        if (f.control!=="items") delete f.priced;
+        if (f.control!=="attachment") delete f.attachment_host;
       } else if (["label","help","section","width"].includes(key)) f[key] = t.value;
       if (key === "label") $("fb-jump").options[selected].textContent = (selected+1)+" · "+f.label;
-      if (["condition","control"].includes(key)) inspect();
+      if (["condition","control","storage"].includes(key)) inspect();
       announce();
       draw();
     }
@@ -225,6 +270,9 @@ const formBuilder = (() => {
         f.help = f.help.trim();
         if (!f.label || labels.has(f.label)) fail(ui("请填写不重复的字段标题。","Enter a unique label."));
         labels.add(f.label);
+        if (f.attachment_host!=null && (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(f.attachment_host) ||
+            f.attachment_host.split(".").some(part=>!part || part.length>63 || part.startsWith("-") || part.endsWith("-"))))
+          fail(ui("请填写文档域名，例如 docs.example.com，无需填写协议或路径。","Enter only the document host, such as docs.example.com."));
         if (f.control === "select" && (!f.options?.length || f.options.length > 32 ||
             f.options.some(v=>[...v].length>80) || new Set(f.options).size !== f.options.length))
           fail(ui("请设置 1 至 32 个不同选项，每项不超过 80 字。","Use 1–32 distinct choices of up to 80 characters."));
@@ -243,17 +291,29 @@ const formBuilder = (() => {
     async function save(reset) {
       if (saving) return;
       if (reset && !confirm(ui("恢复默认表单将移除自定义字段和规则，并保存为新草稿。继续吗？","Remove the custom form and rules in a new draft?"))) return;
+      if (reset && internal) return;
       const value = reset ? null : validated();
+      const flow = {...item.flow,form:value};
+      if (flow.workspace) {
+        const keep = new Set((value?.fields || base).map(f=>f.name));
+        flow.workspace = {...flow.workspace};
+        for (const key of ["columns","details","shared"]) {
+          const names = flow.workspace[key];
+          if (Array.isArray(names)) flow.workspace[key]=names.filter(name=>keep.has(name) &&
+            (key!=="shared" || !value?.fields.some(f=>f.name===name && rows(f))));
+        }
+      }
       saving = modal.inert = true;
       announce(ui("保存中…","Saving…"));
       try {
-        await api("/flows/"+item.id,"PUT",{version:item.version,flow:{...item.flow,form:value}});
+        await api("/flows/"+item.id,"PUT",{version:item.version,flow});
         modal.close();
         $("dialog").close();
         try {
           await refresh(item.id);
           await navigate(tab);
-          if (scenario && tab === 13) await scenarioStudio.action("scenario:manage:"+scenario);
+          if (afterSave) await afterSave(item.id);
+          else if (scenario && tab === 13) await scenarioStudio.action("scenario:manage:"+scenario);
           notify(ui("已保存草稿 v","Saved draft v")+(item.version+1)+ui("，可试运行或发布。",". Ready for trial or publication."));
         } catch {
           notify(ui("已保存，请刷新工作台查看。","Saved. Reload the workspace to review."));
@@ -268,10 +328,11 @@ const formBuilder = (() => {
         case "up": return move(selected,selected-1);
         case "down": return move(selected,selected+1);
         case "add": return add(false);
+        case "items": case "attachment": return addRows(key);
         case "preset": return add(true);
         case "unconditional": delete current().when; return render();
         case "remove":
-          if (!current().extra) return;
+          if (!current().extra || design.fields.length===1) return;
           if (design.fields.some(f => f.when?.field === current().name))
             return announce(ui("其他字段依赖这项选择，请先调整它们的显示条件。","Remove dependencies on this field first."),true);
           design.fields.splice(selected,1);

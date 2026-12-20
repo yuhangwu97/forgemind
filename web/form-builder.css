@@ -193,3 +193,74 @@
   #form-builder .fb-bottom { justify-content: end }
   #fb-message { width: 100% }
 }
+
+/* Approval rows share one layout in the form preview and the published app.
+   Phones use a compact card with persistent labels for each input. */
+.fm-rows {
+  --columns: minmax(0,1fr) minmax(56px,.4fr) 48px;
+  font-size: 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow: hidden;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.fm-rows.fm-priced {
+  --columns: minmax(0,1.5fr) minmax(58px,.55fr) minmax(90px,1fr) minmax(82px,1fr) 48px;
+}
+.fm-rows.fm-documents { --columns: minmax(0,.9fr) minmax(0,1.5fr) 48px }
+.fm-entry-head, .fm-entry {
+  display: grid;
+  grid-template-columns: var(--columns);
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+}
+.fm-entry-head { background: var(--sub); color: var(--muted) }
+.fm-entry { border-bottom: 1px solid var(--line) }
+.fm-entry-head span, .fm-entry span { margin: 0; color: var(--muted); font-size: 12px }
+.fm-entry .fm-cell span, .fm-subtotal span { display: none }
+.fm-entry-head:has(span:nth-child(4)) > span:nth-child(4), .fm-subtotal { text-align: right }
+.fm-entry .fm-subtotal { min-width: 0; line-height: 1.5; word-break: break-all }
+#parameters .fm-entry .fm-cell, .fm-entry label.fm-cell {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  margin: 0;
+}
+#parameters .fm-rows .fm-cell input, .fm-rows .fm-entry .fm-cell input {
+  width: 100%;
+  border-radius: 6px;
+  padding: 7px;
+  font-size: 14px;
+  min-width: 0;
+}
+.fm-rows button[data-line] {
+  display: inline-flex;
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 500;
+  background: transparent;
+  padding: 4px;
+  border: 0;
+  border-radius: 6px;
+  height: auto;
+  min-height: 32px;
+}
+.fm-rows button[data-line=remove] { color: var(--muted) }
+.fm-rows button[data-line]:hover { background: var(--wash); color: var(--blue) }
+.fm-rows button[data-line=remove]:hover { color: var(--error,#ca3d49) }
+.fm-row-footer { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 4px 10px }
+.fm-row-footer strong { margin-left: auto; padding: 5px 0; font-weight: 600 }
+.fm-row-footer strong:empty { display: none }
+@container (max-width: 480px) {
+  .fm-business-form .fm-entry-head { display: none }
+  .fm-entry .fm-cell span, .fm-subtotal span { display: inline }
+  .fm-entry { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px 12px; padding-block: 12px }
+  .fm-entry .fm-cell:first-child, .fm-documents .fm-cell { grid-column: 1/-1 }
+  .fm-entry button[data-line=remove] { grid-column: 2; justify-self: end; padding-inline: 12px }
+  .fm-entry .fm-subtotal { text-align: left }
+  .fm-subtotal span { margin-right: 6px }
+  #parameters .fm-rows .fm-cell input { font-size: 16px }
+}

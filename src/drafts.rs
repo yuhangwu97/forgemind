@@ -14,6 +14,7 @@ pub struct Definition {
     pub has_scope: bool,
     pub has_mode: bool,
     has_form: bool,
+    has_workspace: bool,
     has_delivery: bool,
 }
 
@@ -21,6 +22,7 @@ impl Definition {
     pub fn parse(value: Value) -> Result<Self> {
         let has_scope = value.get("document_ids").is_some();
         let has_mode = value.get("retrieval").is_some();
+        let has_workspace = value.get("workspace").is_some();
         let has_form = value.get("form").is_some();
         let has_delivery = value.get("delivery").is_some();
         let flow = serde_json::from_value(value)?;
@@ -30,6 +32,7 @@ impl Definition {
             has_scope,
             has_mode,
             has_form,
+            has_workspace,
             has_delivery,
         })
     }
@@ -40,6 +43,7 @@ impl Definition {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 if !self.has_scope
                     || !self.has_mode
+                    || !self.has_workspace
                     || !self.has_form
                     || !self.has_delivery
                     || self.flow.graph.is_none()
@@ -83,6 +87,10 @@ impl Definition {
             "此流程包含自定义表单，请保留 form。确认恢复默认表单时请传 form: null。"
         );
         ensure!(
+            self.has_workspace || old.workspace.is_none(),
+            "此流程包含业务台账，请保留台账设置或明确移除。"
+        );
+        ensure!(
             self.has_delivery || old.delivery.is_none(),
             "此流程含审批后的自动执行，请保留 delivery。确认移除时请传 delivery: null。"
         );
@@ -105,6 +113,7 @@ pub async fn save_generated(app: &App, id: i64, version: i64, flow: Flow) -> Res
     Definition {
         has_scope: true,
         has_mode: true,
+        has_workspace: flow.workspace.is_some(),
         has_form: flow.form.is_some(),
         has_delivery: flow.delivery.is_some(),
         flow,
@@ -116,6 +125,7 @@ pub async fn save_generated(app: &App, id: i64, version: i64, flow: Flow) -> Res
 pub fn check_bindings(db: &Connection, flow: &Flow) -> Result<()> {
     retrieval::check_scope(db, &flow.document_ids)?;
     crate::forms::check_bindings(db, flow)?;
+    crate::applications::check(db, flow)?;
     approvals::check_bindings(db, flow)
 }
 

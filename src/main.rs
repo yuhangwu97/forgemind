@@ -1,3 +1,4 @@
+mod applications;
 mod approvals;
 mod auth;
 mod automation;
@@ -101,6 +102,7 @@ fn init() -> Result<App> {
  CREATE TABLE IF NOT EXISTS workflows(id INTEGER PRIMARY KEY AUTOINCREMENT,version INTEGER DEFAULT 1,flow TEXT NOT NULL, published TEXT);
  CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT,created INTEGER DEFAULT (unixepoch()),workflow INTEGER,version INTEGER,source TEXT,data TEXT NOT NULL);")?;
     auth::init(&db)?;
+    applications::init(&db)?;
     directory::init(&db)?;
     history::init(&db)?;
     dashboard::init(&db)?;
@@ -264,6 +266,7 @@ async fn local_only(
 fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> Router {
     Router::new()
         .merge(web::routes())
+        .merge(applications::routes())
         .merge(auth::routes())
         .merge(release::routes())
         .merge(directory::routes())

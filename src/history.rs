@@ -83,6 +83,7 @@ pub struct HistoryFilter {
 }
 
 fn summary_query(conditions: &str) -> String {
+    let delivery = crate::delivery::STATUS_SQL;
     format!(
         "SELECT id,created,workflow,version,source,json_extract(data,'$.flow.name'),
           json_extract(data,'$.question'),json_extract(data,'$.ms'),
@@ -103,7 +104,7 @@ fn summary_query(conditions: &str) -> String {
           json_type(data,'$.approval.write_receipt') IS 'object',
           CASE WHEN {STATUS_SQL}='failed' THEN {CURRENT} ELSE 1 END,
           EXISTS(SELECT 1 FROM request_links l WHERE l.previous=runs.id OR l.child=runs.id),
-          json_extract(data,'$.delivery.status'), json_extract(data,'$.flow.form.fields')
+          {delivery}, json_extract(data,'$.flow.form.fields')
          FROM runs WHERE {conditions}"
     )
 }
@@ -165,9 +166,8 @@ fn summary(
                 if value.is_null() || value.as_str() == Some("") {
                     return None;
                 }
-                let text = value
-                    .as_str()
-                    .map(str::to_owned)
+                let text = crate::forms::review_value(f, value)
+                    .or_else(|| value.as_str().map(str::to_owned))
                     .unwrap_or_else(|| value.to_string());
                 Some(format!("{} {}", f["label"].as_str()?, text))
             })
@@ -356,6 +356,7 @@ pub async fn record(State(app): State<App>, Path(id): Path<i64>) -> Reply {
         obj.remove("release");
         approvals::hide_binding(obj);
     }
+    crate::delivery::refresh_status(&mut r);
     r["id"] = json!(id);
     r["version"] = json!(version);
     if owner != "local" || team {

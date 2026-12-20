@@ -10,15 +10,26 @@ pub(super) enum Status {
     Pending,
     Running,
     Check,
+    Confirm,
     Done,
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Entry {
-    pub(super) tool_id: String,
+    #[serde(flatten)]
+    pub(super) task: Step,
     pub(super) name: String,
     pub(super) url: String,
-    pub(super) instruction: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sent_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) received_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) due_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) completed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) ticket_until: Option<i64>,
     pub(super) key: String,
     pub(super) attempt: u32,
     pub(super) status: Status,
@@ -39,15 +50,32 @@ impl Entry {
                 .is_none_or(|code| !(200..300).contains(&code));
     }
 
-    pub(super) fn complete(&mut self, reference: String) {
-        self.status = Status::Done;
+    pub(super) fn received(&mut self, reference: String) {
+        let time = now();
         self.reason = None;
         self.reference = Some(reference);
         self.can_retry = false;
+        self.received_at = Some(time);
+        if self.task.confirm {
+            self.status = Status::Confirm;
+            self.due_at = self.task.timeout_minutes.map(|m| time + i64::from(m) * 60);
+        } else {
+            self.done(time);
+        }
+    }
+
+    pub(super) fn done(&mut self, time: i64) {
+        self.status = Status::Done;
+        self.completed_at = Some(time);
+        self.ticket_until = None;
+    }
+
+    pub(super) fn overdue(&self, time: i64) -> bool {
+        self.status == Status::Confirm && self.due_at.is_some_and(|due| due <= time)
     }
 
     fn target(&self) -> Value {
-        json!({"tool_id":self.tool_id,"name":self.name,"url":self.url,"instruction":self.instruction})
+        self.task.target(&self.name, &self.url)
     }
 }
 
@@ -60,6 +88,8 @@ pub(super) struct Job {
     pub(super) source_id: String,
     pub(super) record_id: String,
     pub(super) updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) due_at: Option<i64>,
     pub(super) status: Status,
     pub(super) steps: Vec<Entry>,
 }
@@ -132,13 +162,20 @@ pub(crate) fn attach(id: i64, run: &Run, raw: &mut String) -> Result<bool> {
         return Ok(false);
     };
     let mut steps = vec![];
-    for item in plan["steps"].as_array().context("缺少审批后的操作清单")? {
+    let frozen = plan["steps"].as_array().context("缺少审批后的操作清单")?;
+    let tasks = run.flow.delivery.as_ref().context("未设置后续操作")?;
+    ensure!(frozen.len() == tasks.len(), "审批后的操作清单已变更");
+    for (item, task) in frozen.iter().zip(tasks) {
         let tool_id = item["tool_id"].as_str().context("缺少后续操作标识")?;
         steps.push(Entry {
             name: item["name"].as_str().context("缺少后续操作名称")?.into(),
-            tool_id: tool_id.into(),
+            task: task.clone(),
             url: item["url"].as_str().context("缺少后续操作地址")?.into(),
-            instruction: item["instruction"].as_str().context("缺少办理说明")?.into(),
+            sent_at: None,
+            received_at: None,
+            due_at: None,
+            completed_at: None,
+            ticket_until: None,
             key: format!("forgemind-{id}-{tool_id}"),
             attempt: 1,
             status: Status::Pending,
@@ -158,26 +195,42 @@ pub(crate) fn attach(id: i64, run: &Run, raw: &mut String) -> Result<bool> {
         steps,
         record_id,
         updated_at: now(),
+        due_at: None,
         status: Status::Pending,
     });
     *raw = data.to_string();
     Ok(true)
 }
 
+// Deadlines are durable timestamps. Time passing alone may change a read
+// projection, never issue a write or consume worker capacity.
+pub(super) fn displayed(value: &Value, time: i64) -> Value {
+    if value["status"] == "confirm" && value["due_at"].as_i64().is_some_and(|due| due <= time) {
+        json!("overdue")
+    } else {
+        value["status"].clone()
+    }
+}
+
 pub(crate) fn public_progress(data: &Value) -> Option<Value> {
     let journal = &data["delivery"];
+    let time = now();
     let steps: Vec<_> = journal["steps"]
         .as_array()?
         .iter()
         .map(|item| {
             json!({
                 "name": item["name"],
-                "status": item["status"],
-                "reference": item["reference"]
+                "status": displayed(item,time),
+                "reference": item["reference"],
+                "parallel": item["parallel"]==true,
+                "confirm": item["confirm"]==true,
+                "due_at": item["due_at"],
+                "completed_at": item["completed_at"]
             })
         })
         .collect();
-    Some(json!({"status":journal["status"],"steps":steps}))
+    Some(json!({"status":displayed(journal,time),"steps":steps}))
 }
 
 pub(super) struct Snapshot {
@@ -231,7 +284,7 @@ impl Snapshot {
         }))
     }
 
-    fn prepare(&self, db: &Connection, keys: &Keyring, index: usize) -> Result<Dispatch> {
+    pub(super) fn verified(&self, db: &Connection, keys: &Keyring) -> Result<()> {
         ensure!(self.current, "应用版本或申请权限已改变，已停止后续操作");
         verify(db, &self.run, keys)?;
         let a = self.run.approval.as_ref().context("找不到原审批")?;
@@ -244,6 +297,7 @@ impl Snapshot {
                 && a.review.approved()
                 && a.review.external_reference.is_none()
                 && confirmed(&json!(receipt)).as_ref() == Some(&job.record_id)
+                && (plan["sandbox"] == true) == job.sandbox
                 && plan["source_id"] == job.source_id
                 && steps.len() == job.steps.len()
                 && job
@@ -253,12 +307,17 @@ impl Snapshot {
                     .all(|(s, frozen)| s.target() == *frozen),
             "审批记录与执行清单不一致，请核对原申请"
         );
+        Ok(())
+    }
+
+    fn prepare(&self, db: &Connection, keys: &Keyring, index: usize) -> Result<Dispatch> {
+        let job = &self.job;
         let step = &job.steps[index];
-        let tool = tools::lookup(db, &step.tool_id)?;
+        let tool = tools::lookup(db, &step.task.tool_id)?;
         let input = json!({
             "record_id": job.record_id,
             "source_id": job.source_id,
-            "instruction": step.instruction
+            "instruction": step.task.instruction
         })
         .to_string();
         ensure!(!keys.contains_secret(&input), "办理字段中不能包含连接凭据");
@@ -271,8 +330,11 @@ impl Snapshot {
         Ok(Dispatch {
             index,
             attempt: step.attempt,
-            revision: a.grants.as_ref().and_then(|g| g.revision(&step.tool_id)),
-            tool_id: step.tool_id.clone(),
+            revision: Some(
+                keys.revision(&step.task.tool_id)
+                    .context("目标授权已失效")?,
+            ),
+            tool_id: step.task.tool_id.clone(),
             input,
             receipt,
         })
@@ -280,12 +342,43 @@ impl Snapshot {
 }
 
 impl Job {
-    pub(super) fn active(&self) -> Option<usize> {
-        self.steps.iter().position(|s| s.status != Status::Done)
+    // The first unfinished group owns the barrier. A sibling that succeeded
+    // early never unlocks a later group or makes another sibling unreachable.
+    pub(super) fn group(&self) -> std::ops::Range<usize> {
+        let Some(i) = self.steps.iter().position(|s| s.status != Status::Done) else {
+            return 0..0;
+        };
+        let start = (0..=i)
+            .rev()
+            .find(|&n| !self.steps[n].task.parallel)
+            .unwrap_or(0);
+        let end = (i + 1..self.steps.len())
+            .find(|&n| !self.steps[n].task.parallel)
+            .unwrap_or(self.steps.len());
+        start..end
+    }
+
+    pub(super) fn runnable(&self) -> bool {
+        self.group()
+            .any(|i| self.steps[i].status == Status::Pending)
     }
 
     pub(super) fn persist(&mut self, db: &Connection) -> Result<()> {
-        self.status = self.active().map_or(Status::Done, |i| self.steps[i].status);
+        self.status = [
+            Status::Check,
+            Status::Running,
+            Status::Pending,
+            Status::Confirm,
+        ]
+        .into_iter()
+        .find(|&state| self.group().any(|i| self.steps[i].status == state))
+        .unwrap_or(Status::Done);
+        self.due_at = self
+            .steps
+            .iter()
+            .filter(|s| s.status == Status::Confirm)
+            .filter_map(|s| s.due_at)
+            .min();
         self.updated_at = now();
         let changed = db.execute(
             "UPDATE runs SET data=json_set(data,'$.delivery',json(?))
@@ -306,47 +399,61 @@ struct Dispatch {
     receipt: WriteReceipt,
 }
 
-fn claim(db: &mut Connection, id: i64, keys: &Keyring) -> Result<Option<Dispatch>> {
+// Claim *all* ready siblings under one lock. Concurrent confirmations or
+// retries can only observe claims already marked running. Hold failed steps
+// independently so successful siblings keep their own durable receipts.
+fn claim(db: &mut Connection, id: i64, keys: &Keyring) -> Result<Vec<Dispatch>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut snapshot = Snapshot::load(&tx, id)?.context("未找到后续执行记录")?;
-    let Some(index) = snapshot.job.active() else {
-        return Ok(None);
-    };
-    if snapshot.job.steps[index].status != Status::Pending {
-        return Ok(None);
+    let mut work = vec![];
+    let group = snapshot.job.group();
+    ensure!(group.len() <= 3, "同一组最多同时办理三项");
+    if !snapshot.job.runnable() {
+        return Ok(work);
     }
-    let work = match snapshot.prepare(&tx, keys, index) {
-        Ok(dispatch) => {
-            snapshot.job.steps[index].status = Status::Running;
-            Some(dispatch)
+    let verified = snapshot.verified(&tx, keys);
+    for index in group {
+        if snapshot.job.steps[index].status != Status::Pending {
+            continue;
         }
-        Err(error) => {
+        if let Err(error) = &verified {
             snapshot.job.steps[index].hold(&error.to_string(), snapshot.current);
-            None
+            continue;
         }
-    };
+        match snapshot.prepare(&tx, keys, index) {
+            Ok(dispatch) => {
+                let step = &mut snapshot.job.steps[index];
+                step.status = Status::Running;
+                step.sent_at = Some(now());
+                work.push(dispatch);
+            }
+            Err(error) => {
+                snapshot.job.steps[index].hold(&error.to_string(), false);
+            }
+        }
+    }
     snapshot.job.persist(&tx)?;
     tx.commit()?;
     Ok(work)
 }
 
-fn finish(db: &mut Connection, id: i64, dispatch: Dispatch, success: bool) -> Result<bool> {
+fn finish(db: &mut Connection, id: i64, dispatch: Dispatch, success: bool) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut job = Snapshot::load(&tx, id)?.context("后续执行记录已变更")?.job;
     ensure!(
-        job.active() == Some(dispatch.index),
+        job.group().contains(&dispatch.index),
         "后续步骤已变化，请核对回执"
     );
     let step = &mut job.steps[dispatch.index];
     ensure!(
         step.status == Status::Running
             && step.attempt == dispatch.attempt
-            && step.tool_id == dispatch.tool_id,
+            && step.task.tool_id == dispatch.tool_id,
         "后续任务已变化，请核对原单"
     );
     step.http_status = dispatch.receipt.http_status;
     if success && let Some(reference) = confirmed(&json!(dispatch.receipt)) {
-        step.complete(reference);
+        step.received(reference);
     } else {
         let reason = match step.http_status {
             Some(202) => "目标系统已受理，等待确认实际单号。请勿重发。".into(),
@@ -360,40 +467,59 @@ fn finish(db: &mut Connection, id: i64, dispatch: Dispatch, success: bool) -> Re
     }
     job.persist(&tx)?;
     tx.commit()?;
-    Ok(job.status == Status::Pending)
+    Ok(())
+}
+
+async fn send(app: &App, id: i64, work: Option<Dispatch>) -> Result<()> {
+    let Some(mut work) = work else {
+        return Ok(());
+    };
+    let accepted = tools::invoke_approved(
+        app,
+        &work.tool_id,
+        "POST",
+        &work.input,
+        Some(id),
+        Some(&mut work.receipt),
+        work.revision,
+    )
+    .await
+    .is_ok();
+    app.db(move |db| finish(db, id, work, accepted)).await
 }
 
 pub(crate) async fn execute(app: &App, id: i64) -> Result<()> {
     loop {
         let keys = app.tool_keys.clone().read_owned().await;
-        let Some(mut work) = app.db(move |db| claim(db, id, &keys)).await? else {
+        let work = app.db(move |db| claim(db, id, &keys)).await?;
+        if work.is_empty() {
             return Ok(());
-        };
-        let accepted = tools::invoke_approved(
-            app,
-            &work.tool_id,
-            "POST",
-            &work.input,
-            Some(id),
-            Some(&mut work.receipt),
-            work.revision,
-        )
-        .await
-        .is_ok();
-        if !app.db(move |db| finish(db, id, work, accepted)).await? {
-            break;
         }
+        let mut work = work.into_iter();
+        // Observe every result, even if another sibling failed. Each send
+        // commits its own outcome before the slowest member has to finish.
+        let (a, b, c) = tokio::join!(
+            Box::pin(send(app, id, work.next())),
+            Box::pin(send(app, id, work.next())),
+            Box::pin(send(app, id, work.next()))
+        );
+        a?;
+        b?;
+        c?;
     }
-    Ok(())
 }
 
 // Called only under the workspace startup lock. A process restart is never
 // interpreted as proof that an in-flight request was not received.
 pub(crate) fn recover(db: &mut Connection) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    super::tickets::init(&tx)?;
+    // Only this exclusive cold start can invalidate outstanding callbacks.
+    // Clear the matching journal flags in the same transaction.
+    tx.execute("DELETE FROM delivery_tickets", [])?;
     let mut stmt = tx.prepare(
         "SELECT json_extract(data,'$.delivery') FROM runs
-        WHERE json_extract(data,'$.delivery.status') IN ('pending','running')",
+        WHERE json_extract(data,'$.delivery.status') IN ('pending','running','confirm','check')",
     )?;
     let jobs = stmt
         .query_map([], |r| r.get::<_, String>(0))?
@@ -401,13 +527,28 @@ pub(crate) fn recover(db: &mut Connection) -> Result<()> {
     drop(stmt);
     for raw in jobs {
         let mut job: Job = serde_json::from_str(&raw)?;
-        if let Some(i) = job.active() {
-            let reason = if job.steps[i].status == Status::Running {
-                "写入中断，结果未知。请按请求号核对，勿重复办理。"
-            } else {
-                "工作区在发送前停止。请核对目标系统后再继续。"
-            };
-            job.steps[i].hold(reason, true);
+        let mut changed = false;
+        for step in &mut job.steps {
+            if let Some(expiry) = step.ticket_until.take() {
+                step.history.push(json!({"action":"restart","time":now(),
+                    "attempt":step.attempt,"expires_at":expiry}));
+                changed = true;
+            }
+        }
+        // Later groups are still waiting at a barrier. A restart must not
+        // turn those never-sent steps into failed or retried requests.
+        for i in job.group() {
+            let step = &mut job.steps[i];
+            match step.status {
+                Status::Running => {
+                    step.hold("写入中断，结果未知。请按请求号核对，勿重复办理。", true)
+                }
+                Status::Pending => step.hold("工作区在发送前停止。请核对目标系统后再继续。", true),
+                _ => continue,
+            }
+            changed = true;
+        }
+        if changed {
             job.persist(&tx)?;
         }
     }

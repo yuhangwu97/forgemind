@@ -145,7 +145,13 @@ function controls() {
   $("mode").disabled = busy;
   $("mode").textContent = advanced ? textFor("收起高级输入", "Hide advanced input")
     : textFor("高级输入与会话", "Advanced input and chats");
-  $("requestBar").hidden = !app?.has_review;
+  $("requestBar").hidden = !app?.has_review && !app?.has_workspace;
+  $("myRequests").hidden = !app?.has_review;
+  $("records").hidden = !app?.has_workspace;
+  if (app?.has_workspace) {
+    $("records").href = "/app/"+id+"/records";
+    $("records").textContent = textFor("业务台账","Records");
+  }
   $("myRequests").disabled = busy;
   $("fill").hidden = !app?.input_form || !!app?.handoff_only;
   $("fill").disabled = busy || paused() || full() || !!thread.querySelector(".progress");
@@ -195,9 +201,12 @@ function reviewSteps(result) {
 }
 
 function requestStatus(item) {
+  if (item.archived) return textFor("历史版本 · 仅供查看","Archived version · Read only");
   if(item.return_note) return item.revision_id?textFor("已修改重提","Resubmitted"):textFor("待我修改","Needs edits");
   if (item.external_reference) return textFor("已核对原单", "Verified externally");
   if (item.accepted) return textFor("已受理，待确认结果", "Accepted, awaiting confirmation");
+  if (item.delivery?.status==="confirm") return textFor("等待经办人确认办结","Awaiting completion");
+  if (item.delivery?.status==="overdue") return textFor("后续任务已超期","Follow-up overdue");
   if (item.status === "succeeded" && item.delivery?.status === "check")
     return textFor("已建单，后续执行待核对", "Created · check follow-up actions");
   if (item.status === "succeeded" && ["pending", "running"].includes(item.delivery?.status))
@@ -222,7 +231,7 @@ function requestStatus(item) {
 $("myRequests").textContent = $("requestTitle").textContent = textFor("我的申请", "My requests");
 $("closeRequests").textContent = textFor("关闭", "Close");
 $("closeRequests").onclick = () => $("requestDialog").close();
-$("requestNote").textContent = textFor("当前发布中最近 30 条审批申请。打开只会查询进度。", "Last 30 requests from this release. Opening a request never sends it again.");
+$("requestNote").textContent = textFor("最近 30 条审批申请。历史版本仅供查看，打开申请不会重新提交。", "Latest 30 approval requests. Archived versions are read-only. Opening a request never submits it again.");
 $("myRequests").onclick = () => manage(async () => {
   const list = $("requestList");
   list.textContent = textFor("正在读取…", "Loading…");
@@ -237,9 +246,9 @@ $("myRequests").onclick = () => manage(async () => {
         try {
           const result = await request(null, row.id);
           if (!entry.isConnected || !$("requestDialog").open) return;
-          if (result.version !== app.version) throw Error(textFor("版本已变更，请刷新。", "Reload the updated app."));
+          if (!result.archived && result.version !== app.version) throw Error(textFor("版本已变更，请刷新。", "Reload the updated app."));
           switchTo(null);
-          const { article, host } = appendTurn(row.question);
+          const { article, host } = appendTurn(result.archived ? "#"+row.id : row.question);
           $("intro").hidden = true;
           showReceipt(article, row.question, host, result);
           $("requestDialog").close();
@@ -250,7 +259,8 @@ $("myRequests").onclick = () => manage(async () => {
           list.removeAttribute("aria-busy");
         }
       });
-      const summary = inputFields.summary(row.question, app.input_form)?.map(([, v]) => v).join(" · ") || row.question;
+      const summary = row.archived ? archiveState(row)
+        : inputFields.summary(row.question, app.input_form)?.map(([, v]) => v).join(" · ") || row.question;
       entry.append(element("b", "#" + row.id + " · " + requestStatus(row)), element("span", summary),
         element("small", new Date(row.created * 1000).toLocaleString()));
       list.append(entry);
@@ -459,11 +469,32 @@ function actions(article, question, host, result) {
   article.append(row);
 }
 
+// An archived run carries only status, not the original application. Never
+// reconstruct its fields or stages from a different published version.
+function archiveState(result) {
+  const status = result.accepted ? textFor("已受理","Accepted") : ({
+    waiting:textFor("原审批已失效","Review expired"),
+    processing:textFor("执行中，请联系管理员核对","Processing, contact an administrator"),
+    failed:textFor("执行异常","Execution issue"),
+    rejected:textFor("未通过","Declined"),
+    succeeded:textFor("原流程执行成功","Original workflow succeeded"),
+  })[result.status] || textFor("历史申请","Archived request");
+  return [result.version && "v"+result.version, status, result.stage_label].filter(Boolean).join(" · ");
+}
+
 // Poll explicitly. Refreshing the receipt must never submit the workflow again.
 function showReceipt(article, question, host, result) {
+  if (result.archived) {
+    article.querySelector(".ask").textContent="#"+result.id;
+    article.querySelector(".identity small").textContent=result.version ? "v"+result.version : "";
+    host.className="answer";
+    host.replaceChildren(element("b",requestStatus(result),"request-outcome"),element("p",archiveState(result)));
+    if (result.delivery) deliveryProgress.render(host,result.delivery);
+    return;
+  }
   const pending = ["waiting", "processing"].includes(result.status);
   const followUp = !result.external_reference && (result.accepted || (result.error && result.stage_count));
-  const delivering = ["pending","running","check"].includes(result.delivery?.status);
+  const delivering = !!result.delivery && result.delivery.status !== "done";
   const refreshable = pending || followUp || delivering || !!(result.fulfillment && result.fulfillment.status !== "done");
   host.className = "answer";
   host.replaceChildren();
@@ -474,7 +505,7 @@ function showReceipt(article, question, host, result) {
     else if(app?.input_form) host.append(button(textFor("修改后重新提交","Edit and resubmit"),async()=>{
       try {
         const fresh=await request(null,result.id);
-        if(fresh.revision_id || fresh.locked_input===null) throw Error();
+        if(fresh.archived || fresh.revision_id || fresh.locked_input===null) throw Error();
         showFields({revision_of:result.id},JSON.parse(fresh.original_input||question),fresh.return_note,fresh.locked_input);
       }
       catch { $("feedback").textContent=textFor("无法恢复原表单，请联系管理员。","Cannot reopen this form."); }
@@ -658,7 +689,7 @@ async function openFromLink() {
   const valid=v=>/^[1-9]\d*$/.test(v || "");
   if(valid(rid)) {
     const result=await request(null,rid);
-    const row=(await request(null,null,"/requests")).find(r=>String(r.id)===rid);
+    const row=result.archived ? null : (await request(null,null,"/requests")).find(r=>String(r.id)===rid);
     const {article,host}=appendTurn(row?.question || result.original_input || "#"+rid);
     $("intro").hidden=true;
     showReceipt(article,row?.question || result.original_input || "",host,result);

@@ -158,6 +158,8 @@ async fn remove_flow(State(app): State<App>, Path(id): Path<i64>, Json(r): Json<
 #[derive(Deserialize)]
 struct Publish {
     review_id: Option<i64>,
+    #[serde(default)]
+    confirm_sharing: bool,
     expected_pending: Option<(i64, i64)>,
     audience: Option<crate::directory::Audience>,
     handoff_only: Option<bool>,
@@ -233,6 +235,7 @@ async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<
                 drafts::check_bindings(&tx, &flow)?;
                 crate::delivery::authorized(&tx, &flow, &keys)?;
                 check_gateway_release(&tx, &flow, &keys)?;
+                ensure!(!flow.workspace.as_ref().is_some_and(|v| v.shares()) || input.confirm_sharing, "请明确核准本次发布的同部门共享字段");
                 let prior_gate:bool=tx.query_row("SELECT json_extract(published,'$.handoff_only') IS 1 FROM workflows WHERE id=?",[id],|r|r.get(0))?;
                 if input.handoff_only.unwrap_or(prior_gate) {
                     ensure!(flow.graph.as_ref().is_some_and(|g|g.nodes.iter().any(|n|matches!(n.action,crate::graph::Action::Approval{..})))
@@ -247,7 +250,10 @@ async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<
                 }
                 crate::release::approve(&tx,id,input.review_id,&reviewer)?;
                 Some(selected.provider)
-            } else { None };
+            } else {
+                crate::applications::log_release(&tx,id,false,&reviewer)?;
+                None
+            };
             let sql = "UPDATE workflows SET published = CASE WHEN ?1
             THEN json_object('release',lower(hex(randomblob(16))),'version',version,'flow',json(flow),
                 'provider',json(?2),'provider_route',provider_route,
@@ -272,6 +278,7 @@ async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<
                 if let Some(h)=input.handoff {
                     tx.execute("UPDATE workflows SET published=json_set(published,'$.handoff',json(?)) WHERE id=?", params![serde_json::to_string(&h)?,id])?;
                 }
+                crate::applications::log_release(&tx,id,true,&reviewer)?;
             }
             tx.commit()?;
             Ok(n)
@@ -292,40 +299,51 @@ async fn published(State(app): State<App>) -> Reply {
 }
 
 // A user's applications can be reopened after leaving the form. Match the
-// exact publication and owner, just like the individual receipt endpoint.
+// applicant and current access. Old releases only expose progress.
 async fn my_requests(State(app): State<App>, Path(id): Path<i64>) -> Reply {
-    let owner = crate::auth::principal();
+    let viewer = crate::auth::current();
     let requests = app.db(move |db| {
-        let mut query = db.prepare(
-            "SELECT r.id,r.created,r.data FROM runs r JOIN workflows w ON w.id=r.workflow
+        let tx=db.transaction()?;
+        if !crate::directory::can_use(&tx,id,&viewer)? {return Ok(None);}
+        let owner=viewer.name;
+        let mut query = tx.prepare(
+            "SELECT r.id,r.created,r.data,r.version,json_extract(w.published,'$.release')=json_extract(r.data,'$.release') FROM runs r JOIN workflows w ON w.id=r.workflow
              WHERE w.id=? AND r.source='api' AND r.owner=?
              AND json_type(r.data,'$.approval')='object'
-             AND json_extract(w.published,'$.release')=json_extract(r.data,'$.release')
+             AND w.published IS NOT NULL
              ORDER BY r.id DESC LIMIT 30",
         )?;
         let mut rows = query.query(params![id, owner])?;
         let mut requests = Vec::new();
         while let Some(row) = rows.next()? {
             let run: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+            if !row.get::<_,Option<bool>>(4)?.unwrap_or(false) {
+                requests.push(crate::applications::archive(&run,row.get(0)?,row.get(3)?,row.get(1)?));
+                continue;
+            }
             let public = crate::approvals::receipt(&run);
             requests.push(json!({
                 "id": row.get::<_,i64>(0)?, "created": row.get::<_,i64>(1)?,
-                "question": run["question"], "status": public["status"],
+                "version":row.get::<_,i64>(3)?, "question": run["question"], "status": public["status"],
                 "stage_label": public["stage_label"], "external_reference": public["external_reference"],
                 "delivery": public["delivery"], "accepted": public["accepted"], "return_note":public["return_note"],"revision_id":public["revision_id"],
                 "required_count":public["required_count"],"signed_count":public["signed_count"],
             }));
         }
-        Ok(requests)
-    }).await?;
+        Ok(Some(requests))
+    }).await?.ok_or_else(missing)?;
     Ok(Json(json!(requests)))
 }
 
 async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
     let desk = app.departments.clone();
-    let personal = !crate::auth::current().team;
+    let viewer = crate::auth::current();
+    let personal = !viewer.team;
     let info = app
         .db(move |db| {
+            let tx=db.transaction()?;
+            let db=&*tx;
+            if !crate::directory::can_use(db,id,&viewer)? {return Ok(None);}
             let sql = "SELECT json_extract(published,'$.flow.name'),
                               json_extract(published,'$.version'),
                               EXISTS (SELECT 1 FROM json_each(published,'$.flow.graph.nodes') n
@@ -357,6 +375,7 @@ async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
             }).optional()? else { return Ok(None) };
             // Use the published snapshot, even while someone edits a draft.
             let flow: Flow = serde_json::from_str(&raw)?;
+            info["has_workspace"]=json!(flow.workspace.is_some());
             if let Some(mut guide) = desk.as_deref().and_then(|d| d.guide(&flow)) {
                 guide["can_pick_sample"] = json!(personal);
                 info["sandbox_guide"] = guide;

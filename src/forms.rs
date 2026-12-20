@@ -1,8 +1,10 @@
 //! Versioned presentation and stricter input rules for typed business flows.
 //! Derive connector parameters from the graph on every binding check. Never
 //! trust a client to provide a schema, tool ID or a new outbound parameter.
+mod details;
 use crate::{Flow, designer, graph::Action, tools};
 use anyhow::{Context, Result, ensure};
+pub(crate) use details::review_value;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -39,6 +41,10 @@ struct Field {
     min_chars: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     when: Option<Condition>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    priced: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attachment_host: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -57,9 +63,11 @@ enum Control {
     Textarea,
     Date,
     Select,
+    Items,
+    Attachment,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Width {
     #[default]
@@ -140,6 +148,7 @@ impl Design {
                     "请使用表单设计器添加审批字段"
                 );
             }
+            details::validate_control(f)?;
             if let Some(rule) = &f.when {
                 // A single, unconditional selector avoids circular or hidden requirements.
                 ensure!(
@@ -191,6 +200,14 @@ impl Design {
             let existing = base.iter().find(|v| v["name"] == f.name);
             let mut field = if f.extra {
                 ensure!(existing.is_none(), "审批字段与接口参数重复，请重新添加");
+                if let Some(max) = details::max_rows(f) {
+                    ordered.push(
+                        json!({"name":f.name,"required":f.required,"system_required":false,
+                        "type":"array", "display":f, "schema":{"type":"array","minItems":1,
+                         "maxItems":max,"items":{"type":"object"}}}),
+                    );
+                    continue;
+                }
                 json!({"name":f.name, "required":false, "type":"string",
                     "schema":{"type":"string","maxLength":1000}})
             } else {
@@ -267,6 +284,9 @@ pub fn check_bindings(db: &Connection, flow: &Flow) -> Result<()> {
 }
 
 fn validate_value(f: &Field, schema: &Value, v: &Value) -> Result<()> {
+    if let Some(max) = details::max_rows(f) {
+        return details::validate_rows(f, v, max);
+    }
     let valid = match schema["type"].as_str() {
         Some("integer") => v.is_i64() || v.is_u64(),
         Some("number") => v.is_number(),

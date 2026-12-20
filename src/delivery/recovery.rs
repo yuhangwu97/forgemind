@@ -8,7 +8,7 @@ use crate::{Error, approvals, auth};
 use axum::http::StatusCode;
 use rusqlite::TransactionBehavior;
 
-fn can_manage(viewer: &auth::Identity, owner: &str) -> bool {
+pub(super) fn can_manage(viewer: &auth::Identity, owner: &str) -> bool {
     viewer.role == "admin" && (!viewer.team || viewer.name != owner)
 }
 
@@ -23,19 +23,33 @@ fn item(
     let mut row = json!(job);
     row["workflow"] = json!(workflow);
     row["version"] = json!(version);
-    row["can_resolve"] = json!(job.status == Status::Check && can_manage(viewer, owner));
-    row["can_lookup"] = json!(job.sandbox && row["can_resolve"] == true);
+    let time = super::journal::now();
+    let manage = can_manage(viewer, owner);
+    row["status"] = super::journal::displayed(&row, time);
     row["current"] = json!(current);
-    if !current
-        && job.status == Status::Check
-        && let Some(index) = job.active()
-    {
-        row["steps"][index]["can_retry"] = json!(false);
-        row["steps"][index]["reason"] = json!(format!(
-            "{} 当前版本、权限或连接已变化，不能按原审批再次发送。",
-            job.steps[index].reason.as_deref().unwrap_or_default()
-        ));
+    let mut resolve = false;
+    let mut lookup = false;
+    for index in job.group() {
+        let step = &job.steps[index];
+        let view = &mut row["steps"][index];
+        view["status"] = super::journal::displayed(view, time);
+        let can = manage && matches!(step.status, Status::Check | Status::Confirm);
+        let search = can && job.sandbox && step.status == Status::Check;
+        view["can_resolve"] = json!(can);
+        view["can_lookup"] = json!(search);
+        view["can_ticket"] =
+            json!(can && current && step.status == Status::Confirm && !step.overdue(time));
+        if !can {
+            view["ticket_until"] = Value::Null;
+        }
+        if !current && step.status == Status::Check {
+            view["can_retry"] = json!(false);
+        }
+        resolve |= can;
+        lookup |= search;
     }
+    row["can_resolve"] = json!(resolve);
+    row["can_lookup"] = json!(lookup);
     row
 }
 
@@ -58,22 +72,22 @@ pub(super) async fn list(
     let (items, total, checks) = app
         .db(move |db| {
             ensure!(filter.q.chars().count() <= 128, "查询内容最多 128 字");
-            ensure!(matches!(filter.status.as_str(), ""|"all"|"active"|"check"|"done"), "请选择正确的执行状态");
+            ensure!(matches!(filter.status.as_str(), ""|"all"|"active"|"check"|"done"|"confirm"|"overdue"), "请选择正确的执行状态");
             let tx = db.transaction()?;
             let mut stmt = tx.prepare(&format!(
                 "SELECT json_extract(data,'$.delivery'),workflow,version,owner,{},
-              count(*) OVER (), count(*) FILTER (WHERE json_extract(data,'$.delivery.status')='check') OVER ()
+              count(*) OVER (), count(*) FILTER (WHERE ({STATUS_SQL})='check') OVER ()
              FROM runs WHERE json_type(data,'$.delivery')='object' AND (?1 IS NULL OR owner=?1)
                AND (?2 IS NULL OR workflow=?2)
-               AND (?3 IN ('','all') OR json_extract(data,'$.delivery.status')=?3 OR
-                    (?3='active' AND json_extract(data,'$.delivery.status') IN ('pending','running')))
+               AND (?3 IN ('','all') OR ({STATUS_SQL})=?3 OR
+                    (?3='active' AND ({STATUS_SQL}) IN ('pending','running')))
                AND (?4='' OR instr(lower('#'||id||' '||json_extract(data,'$.delivery.name')||' '||
                     json_extract(data,'$.delivery.source_id')||' '||json_extract(data,'$.delivery.record_id')),?4)>0 OR
                     EXISTS(SELECT 1 FROM json_each(data,'$.delivery.steps') s WHERE
                       instr(lower(json_extract(s.value,'$.name')||' '||json_extract(s.value,'$.key')||' '||
                          coalesce(json_extract(s.value,'$.reference'),'')),?4)>0))
-             ORDER BY CASE json_extract(data,'$.delivery.status')
-                WHEN 'check' THEN 0 WHEN 'done' THEN 2 ELSE 1 END,
+             ORDER BY CASE ({STATUS_SQL})
+                WHEN 'check' THEN 0 WHEN 'overdue' THEN 1 WHEN 'confirm' THEN 2 WHEN 'done' THEN 4 ELSE 3 END,
                 json_extract(data,'$.delivery.updated_at') DESC, id DESC LIMIT 100 OFFSET ?5",
                 approvals::CURRENT
             ))?;
@@ -87,10 +101,10 @@ pub(super) async fn list(
                 let job: Job = serde_json::from_str(&r.get::<_, String>(0)?)?;
                 let mut current = r.get::<_, bool>(4)?;
                 if current
-                    && job.status == Status::Check
+                    && job.status != Status::Done
                     && let Some(record) = Snapshot::load(&tx, job.run)?
                 {
-                    current = record.current && super::verify(&tx, &record.run, &keys).is_ok();
+                    current = record.verified(&tx, &keys).is_ok();
                 }
                 items.push(item(
                     &job,
@@ -114,6 +128,7 @@ pub(super) async fn list(
 enum Action {
     Retry,
     Record,
+    Complete,
 }
 
 #[derive(Deserialize)]
@@ -153,11 +168,16 @@ fn reconcile(
         )));
     }
     let job = &mut snapshot.job;
-    if job.active() != Some(input.index) || job.status != Status::Check {
+    if !job.group().contains(&input.index) {
         return Ok(Err(stale()));
     }
     let step = &mut job.steps[input.index];
-    if step.status != Status::Check || input.attempt != step.attempt {
+    let expected = if input.action == Action::Complete {
+        Status::Confirm
+    } else {
+        Status::Check
+    };
+    if step.status != expected || input.attempt != step.attempt {
         return Ok(Err(stale()));
     }
     let note = input.note.trim();
@@ -171,7 +191,14 @@ fn reconcile(
         "核对依据与单号不能包含连接凭据"
     );
     let retry = input.action == Action::Retry;
-    if retry {
+    let time = super::journal::now();
+    if input.action == Action::Complete {
+        ensure!(
+            !input.confirmed_not_written && step.reference.as_deref() == Some(reference),
+            "当前回执不匹配，请核对实际任务和办结依据"
+        );
+        super::tickets::remove(&tx, id, input.index)?;
+    } else if retry {
         ensure!(
             snapshot.current
                 && step.can_retry
@@ -194,21 +221,24 @@ fn reconcile(
     }
     step.history.push(
         json!({"action":input.action,"note":note,"actor":viewer.name,
-        "reference":input.reference,"attempt":step.attempt,"http_status":step.http_status,
-        "reason":step.reason,"time":super::journal::now()}),
+        "reference":reference,"attempt":step.attempt,"http_status":step.http_status,
+        "reason":step.reason,"sent_at":step.sent_at,"time":time,"overdue":step.overdue(time)}),
     );
     if retry {
         step.attempt += 1;
+        step.sent_at = None;
         step.status = Status::Pending;
         step.reason = None;
         step.http_status = None;
         step.can_retry = false;
+    } else if input.action == Action::Complete {
+        step.done(time);
     } else {
-        step.complete(reference.to_owned());
+        step.received(reference.to_owned());
     }
     job.persist(&tx)?;
     tx.commit()?;
-    Ok(Ok(job.status == Status::Pending))
+    Ok(Ok(job.runnable()))
 }
 
 pub(super) async fn resolve(
@@ -237,6 +267,7 @@ pub(super) async fn resolve(
         if proceed {
             super::execute(&app, id).await?;
         }
+        let keys = app.tool_keys.clone().read_owned().await;
         let latest = app
             .db(move |db| {
                 let tx = db.transaction()?;
@@ -247,7 +278,7 @@ pub(super) async fn resolve(
                     entry.version,
                     &entry.owner,
                     &viewer,
-                    entry.current,
+                    entry.verified(&tx, &keys).is_ok(),
                 ))
             })
             .await?;
@@ -257,9 +288,18 @@ pub(super) async fn resolve(
     .context("核对任务中断，请先查原单，勿重复提交")?
 }
 
+#[derive(Deserialize)]
+pub(super) struct Search {
+    index: Option<usize>,
+}
+
 // Only the bundled queue publishes this read-by-record contract. Never build
 // a URL from operator input, or assume an enterprise POST has a sibling GET.
-pub(super) async fn lookup(State(app): State<App>, Path(id): Path<i64>) -> Reply {
+pub(super) async fn lookup(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    axum::extract::Query(search): axum::extract::Query<Search>,
+) -> Reply {
     let viewer = auth::current();
     if viewer.role != "admin" || app.departments.is_none() {
         return Err(crate::missing());
@@ -274,11 +314,18 @@ pub(super) async fn lookup(State(app): State<App>, Path(id): Path<i64>) -> Reply
                 job.sandbox && job.status == Status::Check && can_manage(&viewer, &entry.owner),
                 "仅可核对有权限的演练记录"
             );
-            let index = job.active().context("此申请已处理")?;
+            let index = search
+                .index
+                .or_else(|| job.group().find(|&i| job.steps[i].status == Status::Check))
+                .context("此申请已处理")?;
+            ensure!(
+                job.group().contains(&index) && job.steps[index].status == Status::Check,
+                "此步骤不再待核对"
+            );
             let step = &job.steps[index];
             let (origin, route): (String, String) = tx.query_row(
                 "SELECT origin,route FROM department_destinations WHERE tool=?",
-                [&step.tool_id],
+                [&step.task.tool_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             let endpoint = tools::endpoint(&origin)?;
@@ -291,7 +338,7 @@ pub(super) async fn lookup(State(app): State<App>, Path(id): Path<i64>) -> Reply
                     && route.bytes().all(|c| c.is_ascii_lowercase())
                     && !route.is_empty()
                     && step.url == format!("{origin}/assignments/{route}")
-                    && tools::lookup(&tx, &step.tool_id)?.url == step.url
+                    && tools::lookup(&tx, &step.task.tool_id)?.url == step.url
                     && record.len() == 14
                     && matches!(record.as_bytes()[0], b'C' | b'T' | b'N')
                     && record.as_bytes()[1] == b'-'
@@ -299,7 +346,7 @@ pub(super) async fn lookup(State(app): State<App>, Path(id): Path<i64>) -> Reply
                 "请核对演练服务、操作和业务单号"
             );
             let token = keys
-                .get(&step.tool_id)
+                .get(&step.task.tool_id)
                 .context("请恢复演练服务授权后再查原单")?;
             ensure!(
                 token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()),

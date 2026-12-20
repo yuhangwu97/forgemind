@@ -28,6 +28,14 @@ struct Action {
 
 const ACTIONS: &[Action] = &[
     Action {
+        id: "feishu_department",
+        system: "feishu",
+        method: "GET",
+        path: "/open-apis/contact/v3/departments/{open_department_id}",
+        name: "查询飞书部门",
+        description: "按授权的 od- 部门编号核对部门名称。应用需有通讯录基础信息和部门名称读取权限，且该部门在可见范围内。",
+    },
+    Action {
         id: "approval",
         system: "feishu",
         method: "GET",
@@ -74,6 +82,14 @@ const ACTIONS: &[Action] = &[
         path: wecom::PATH,
         name: "查询企业微信部门",
         description: "按授权编号获取单个部门的名称和上级部门编号。需要部门及名称可见权限，不返回人员信息。",
+    },
+    Action {
+        id: "wecom_member",
+        system: "wecom",
+        method: "GET",
+        path: wecom::MEMBER_PATH,
+        name: "核对企业微信成员状态",
+        description: "输入成员账号与获准的主部门编号。仅返回匹配成员的编号、主部门和激活状态。企业自建应用需能查看成员及其主部门。",
     },
     Action {
         id: "knowledge",
@@ -178,10 +194,23 @@ fn definition(action: &Action, host: &str, install: &Install) -> Result<Registra
                 "task" => ("task_guid", &["/id", "/title"]),
                 "instance" => ("processInstanceId", &["/title", "/status", "/decision"]),
                 "department" => ("", &["/id", "/name", "/parentId"]),
+                "feishu_department" => ("", &["/id", "/name"]),
+                "wecom_member" => ("", &["/id", "/department_id", "/status"]),
                 "create_task" => ("", &["/id", "/title"]),
                 _ => bail!("预置操作不存在"),
             };
             let schema = match action.id {
+                "feishu_department" => Some(json!({"path":{
+                    "type":"object","required":["open_department_id"],
+                    "properties":{"open_department_id":{"type":"string","enum":install.department_ids}}
+                }})),
+                "wecom_member" => Some(json!({"query":{
+                    "type":"object","required":["userid","department_id"],
+                    "properties":{
+                        "userid":{"type":"string","minLength":1,"maxLength":64},
+                        "department_id":{"type":"string","enum":install.department_ids}
+                    }
+                }})),
                 "department" => Some(json!({"query":{
                     "type":"object","required":["department_id"],
                     "properties":{"department_id":{"type":"string","enum":install.department_ids}}
@@ -202,7 +231,7 @@ fn definition(action: &Action, host: &str, install: &Install) -> Result<Registra
                 url: format!("{host}{}", action.path),
                 input_field: input.into(),
                 body_template: String::new(),
-                path_param: action.path.contains('{'),
+                path_param: schema.is_none() && action.path.contains('{'),
                 mcp_tool: String::new(),
                 result_pointer: None,
                 request_schema: schema,
@@ -226,10 +255,24 @@ fn select(input: &Install) -> Result<Vec<(&'static Action, Registration)>> {
     let host = origin(&input.system, input.origin.trim())?;
     if input.system == "wecom" {
         wecom::validate_grant(&input.department_ids, &input.token)?;
+    } else if input.system == "feishu" && input.actions.iter().any(|a| a == "feishu_department") {
+        let ids = &input.department_ids;
+        ensure!(
+            (1..=64).contains(&ids.len())
+                && ids.iter().collect::<HashSet<_>>().len() == ids.len()
+                && ids.iter().all(|id| {
+                    id.strip_prefix("od-").is_some_and(|s| {
+                        (1..=61).contains(&s.len())
+                            && s.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    }) && (input.token.is_empty() || !id.contains(&input.token))
+                }),
+            "请设置 1 至 64 个不同的飞书部门编号，使用 od- 开头的开放部门 ID"
+        );
     } else {
         ensure!(
             input.department_ids.is_empty(),
-            "仅企业微信部门查询可设置部门范围"
+            "请先勾选通讯录查询再设置部门范围"
         );
     }
     ensure!(
@@ -370,14 +413,19 @@ pub(super) fn task_body(body: Option<&str>) -> Result<String> {
 
 // Check both the vendor envelope and the typed business receipt. Keep only
 // safe fields: full approval records may contain forms, files and comments.
-pub(super) fn project(tool: &Tool, data: &[u8], token: Option<&str>) -> Result<Value> {
+pub(super) fn project(
+    tool: &Tool,
+    data: &[u8],
+    token: Option<&str>,
+    url: &reqwest::Url,
+) -> Result<Value> {
     let body: Value = serde_json::from_str(&decode(data, "", token)?).context("接口应返回 JSON")?;
     ensure!(
         body["ok"] != false && body["success"] != false,
         "业务系统报告操作失败"
     );
     let result = match tool.preset.as_str() {
-        "task" | "create_task" | "approval" => {
+        "task" | "create_task" | "approval" | "feishu_department" => {
             if body["code"] == 99991663 {
                 return Err(anyhow::anyhow!(super::AccessRejected(
                     "飞书访问令牌失效，请核对应用授权".into()
@@ -388,7 +436,22 @@ pub(super) fn project(tool: &Tool, data: &[u8], token: Option<&str>) -> Result<V
                 "飞书未确认成功，请核对令牌、应用权限与数据范围"
             );
             let data = &body["data"];
-            if tool.preset == "approval" {
+            if tool.preset == "feishu_department" {
+                let dept = &data["department"];
+                let id = url
+                    .path_segments()
+                    .and_then(|mut parts| parts.next_back())
+                    .filter(|id| id.starts_with("od-"))
+                    .context("缺少飞书部门编号")?;
+                ensure!(
+                    dept["open_department_id"] == id
+                        && dept["name"].as_str().is_some_and(|s| !s.trim().is_empty()
+                            && s.chars().count() <= 256
+                            && !s.chars().any(char::is_control)),
+                    "飞书部门编号不匹配或名称不可见，请核对权限和通讯录范围"
+                );
+                json!({"id":id, "name":dept["name"]})
+            } else if tool.preset == "approval" {
                 json!({"title":data["approval_name"],"status":data["status"]})
             } else {
                 json!({"id":data["task"]["guid"],"title":data["task"]["summary"]})

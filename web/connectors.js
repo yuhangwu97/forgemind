@@ -431,9 +431,9 @@ const connectorHub = (() => {
   const origin = (t) => new URL(t.url).origin;
   const key = (t) => t.gateway ? "business:" + t.gateway.base_url
     : dshTool(t)?.scenario ? "dsh-demo"
-    : t.preset === "department" ? origin(t) + " · WeCom"
+    : ["department","wecom_member"].includes(t.preset) ? origin(t) + " · WeCom"
     : t.preset === "instance" ? origin(t) + " · DingTalk"
-    : ["approval", "task", "create_task"].includes(t.preset) ? origin(t) + " · Feishu" : origin(t);
+    : ["feishu_department", "approval", "task", "create_task"].includes(t.preset) ? origin(t) + " · Feishu" : origin(t);
   const canProbe = (t) => !reserved(t) && read(t) && !t.mcp_tool;
   const checks = new Map();
   let selection = new Set(), previousScope, term = "", filter = "";
@@ -443,10 +443,10 @@ const connectorHub = (() => {
     return {
       feishu: {
         name: ui("飞书", "Feishu"), icon: "send",
-        caption: ui("查审批、查任务、建任务", "Approvals and tasks"),
+        caption: ui("部门 · 审批 · 任务查询与创建", "Departments · Approvals · Tasks"),
         grant: ui("飞书租户令牌", "Feishu tenant access token"),
         help: ui("使用本企业应用的 tenant_access_token，任务和审批分别授权。", "Use a tenant_access_token with the appropriate task or approval scopes."),
-        actions: ["approval", "task", "create_task"],
+        actions: ["feishu_department", "approval", "task", "create_task"],
       },
       dingtalk: {
         name: ui("钉钉", "DingTalk"), icon: "circle-check",
@@ -457,10 +457,10 @@ const connectorHub = (() => {
       },
       wecom: {
         name: ui("企业微信", "WeCom"), icon: "workflow",
-        caption: ui("查部门与上级编号", "Look up departments"),
+        caption: ui("部门 · 成员激活状态", "Departments · Member status"),
         grant: ui("企业微信应用令牌", "WeCom access token"),
-        help: ui("使用有部门名称权限的应用 access_token。仅在发往企业微信官方地址时加入查询串。", "Use an access_token with department name access. Sent as a query parameter to WeCom only."),
-        actions: ["department"],
+        help: ui("使用可访问所选通讯录范围的应用 access_token。仅在发往企业微信官方地址时加入查询串。", "Use an access_token with the required directory access. Sent as a query parameter to WeCom only."),
+        actions: ["department", "wecom_member"],
       },
       register: {
         name: ui("客户需求台账", "Client requests"), icon: "file-text",
@@ -487,14 +487,15 @@ const connectorHub = (() => {
   }
   const presetFamily = (op) => op.preset && Object.values(presets()).find((s) => s.actions.includes(op.preset));
   function presetCards() {
-    return `<section class="gw-launch">
+    return nativeMarketplace.cards(presets(), available) + `<section class="gw-launch">
       <div><b>${ui("业务网关","Business gateway")}</b><small>${ui("按场景接入客户服务、费用报销和员工入职，先验证查询，再搭建应用。","Connect customer service, expenses or onboarding. Check the lookups before building an app.")}</small></div>
       ${btn(ui("接入业务网关","Connect gateway"),"plug","gwOpen","primary")}
-    </section><section class="preset-cards" aria-label="${ui("预置连接器", "Preset connectors")}">
-      ${Object.entries(presets()).map(([id, item]) =>
+    </section><details class="native-examples"><summary>${ui("更多预置服务 · 客户需求、项目交付与回访", "More services · Requests, deliveries and follow-ups")}</summary>
+    <section class="preset-cards" aria-label="${ui("预置连接器", "Preset connectors")}">
+      ${Object.entries(presets()).filter(([id])=>!nativeMarketplace.supports(id)).map(([id, item]) =>
         `<button data-do="presetOpen:${id}">${I(item.icon, "blue")}
           <span><b>${item.name}</b><small>${item.caption}</small></span>${I("chevron-right", "muted")}</button>`).join("")}
-    </section><div class="managed-import">
+    </section></details><div class="managed-import">
       <span>${ui("已有金蝶、用友或内部系统？", "Kingdee, Yonyou or another internal system?")}</span>
       ${btn(ui("查看自定义接口接入方式", "Custom API setup"), "", "erpGateway", "blue")}
     </div>`;
@@ -565,18 +566,21 @@ const connectorHub = (() => {
         ui("仅填写协议、主机和端口。请确认服务归属，不要粘贴令牌或路径。", "Use only the scheme, host and port. Verify the service owner. Exclude tokens and paths."));
     showDialog(ui("接入", "Connect") + " " + family.name,
       `<section id="presetSetup">
-        ${addr}
+        ${addr}${nativeMarketplace.guide(id)}
         <b>${ui("团队需要做什么？", "What should your team be able to do?")}</b>
         <div class="preset-ops">${operations.map((op) => `<label class="tool-check">
           <input type="checkbox" name="presetPick" value="${esc(op.id)}">
           <span><b>${esc(op.name)}</b> ${tag(op.method === "GET" ? ui("查询", "Lookup") : ui("审批后写入", "Reviewed write"), op.method === "GET")}
             <small>${esc(op.description)}</small><code>${esc(op.method + " " + op.path)}</code>
             <small class="preset-exists" hidden>${ui("该地址已有操作，请到列表中核对。", "Already registered at this address. Review the existing entry.")}</small>
-          </span></label>`).join("")}</div>
+          </span></label>${nativeMarketplace.existing(op,available)}`).join("")}</div>
         <div id="presetAssignee" hidden>${field(ui("指派给", "Assign all tasks to"),
           '<input id="presetOwner" autocomplete="off" maxlength="80" spellcheck="false" placeholder="ou_…">',
           ui("填写当前飞书应用中的负责人 Open ID，审批后将向此人创建任务。", "The assignee's Open ID in this Feishu app. Approved tasks will go to this person."))}</div>
         <div id="presetAccess">
+          ${id === "feishu" ? `<div id="feishuScope" hidden>${field(ui("飞书开放部门 ID", "Feishu open department IDs"),
+            '<textarea id="presetDepartments" autocomplete="off" rows="2" maxlength="4224" spellcheck="false" placeholder="od-…"></textarea>',
+            ui("只填获准共享的 od- 编号，最多 64 个，用空格或逗号分隔。保存后范围固定，使用该字段的填表人可见。","Enter up to 64 approved od- IDs separated by spaces or commas. The saved scope is fixed and visible to applicants using this field."))}</div>` : ""}
           ${id === "wecom" ? field(ui("允许团队查询的部门编号", "Department IDs your team may query"),
             '<input id="presetDepartments" autocomplete="off" maxlength="1100" spellcheck="false" placeholder="8, 12">',
             ui("最多 64 个正整数，以逗号或空格分隔。此列表对设计者和使用该字段的申请人可见，保存后不能扩大范围。", "Up to 64 positive integers, separated by commas or spaces. Designers and applicants who use this field can see the list. The scope is fixed once saved.")) : ""}
@@ -604,7 +608,8 @@ const connectorHub = (() => {
       const exists = tools.some((t) => t.method === action.method && !t.mcp_tool && t.url === url + action.path);
       box.disabled = exists;
       if (exists) box.checked = false;
-      box.closest("label").querySelector(".preset-exists").hidden = !exists;
+      box.closest("label").querySelector(".preset-exists").hidden = !exists ||
+        (nativeMarketplace.supports(action.system) && tools.some(t => t.preset === action.id));
     });
     const available = boxes.filter((b) => !b.disabled);
     if (available.length === 1 && operations.length === 1 && !available[0].dataset.defaulted) {
@@ -613,6 +618,10 @@ const connectorHub = (() => {
     }
     $("presetAssignee").hidden = !boxes.some((b) => b.value === "create_task" && b.checked);
     if ($("presetAssignee").hidden) $("presetOwner").value = "";
+    if ($("feishuScope")) {
+      $("feishuScope").hidden = !boxes.some(b=>b.value==="feishu_department" && b.checked);
+      if ($("feishuScope").hidden) $("presetDepartments").value = "";
+    }
     $("presetAccess").hidden = !available.length;
     q('#dialog [data-do="presetSave"]').hidden = !available.length;
     q('#dialog [data-do="presetExisting"]').hidden = available.length === boxes.length;
@@ -650,13 +659,16 @@ const connectorHub = (() => {
     if (actions.includes("create_task") && !assignee)
       throw Error(ui("请填写飞书任务负责人的 Open ID。", "Enter the assignee's Feishu Open ID."));
     const department_ids = $("presetDepartments")?.value.trim().split(/[\s,，]+/).filter(Boolean) || [];
+    if (actions.includes("feishu_department") && (!department_ids.length || department_ids.length > 64 ||
+      new Set(department_ids).size !== department_ids.length || department_ids.some(id=>!/^od-[a-zA-Z0-9_-]{1,61}$/.test(id))))
+      throw Error(ui("请填写 1 至 64 个不同的 od- 开放部门编号。","Enter 1–64 distinct open department IDs beginning with od-."));
     if (system.id === "wecom" && (!department_ids.length || department_ids.length > 64 ||
       new Set(department_ids).size !== department_ids.length || department_ids.some((v) => !/^[1-9][0-9]{0,14}$/.test(v))))
       throw Error(ui("请填写 1 至 64 个不同的正整数部门编号，每个最多 15 位，不能以 0 开头。", "Enter 1–64 distinct department IDs, each 1–15 digits with no leading zero."));
     const application = $("grantMode")?.value === "app" ? grantInput() : undefined;
     const token = application ? "" : $("presetToken").value.trim();
     $("presetToken").value = "";
-    const controls = all("#dialog button:enabled,#dialog input:enabled,#dialog select:enabled");
+    const controls = all("#dialog button:enabled,#dialog input:enabled,#dialog select:enabled,#dialog textarea:enabled");
     controls.forEach((el) => { el.disabled = true; });
     let result;
     try {
@@ -790,7 +802,7 @@ const connectorHub = (() => {
           </div>
           ${editable ? `<div class="hub-actions">
             ${btn(ui("系统名称", "Name system"), "", "hubName:" + t.id)}
-            ${tokens.filter(op => !op.gateway?.managed).length > 1 ? btn(ui("批量设置令牌", "Batch tokens"), "", "hubGrant:" + t.id) : ""}
+            ${grantSystem(t) !== "wecom" && tokens.filter(op => !op.gateway?.managed).length > 1 ? btn(ui("批量设置令牌", "Batch tokens"), "", "hubGrant:" + t.id) : ""}
           </div>` : ""}
         </header>
         ${gateway ? `<div class="hub-actions gw-entry">${gateway}</div>` : ""}
@@ -1000,7 +1012,7 @@ const connectorHub = (() => {
     const list = [];
     for (const [group, spec] of Object.entries(t.request_schema)) {
       for (const [name, schema] of Object.entries(spec.properties)) {
-        if (schema.const !== undefined || (schema.enum?.length === 1 && t.preset !== "department")) continue;
+        if (schema.const !== undefined || (schema.enum?.length === 1 && !nativeMarketplace.supports(grantSystem(t)))) continue;
         list.push({ name, type: schema.type, schema, group, field: name,
           required: schema.default === undefined && (group === "path" || spec.required?.includes(name)) });
       }
@@ -1055,6 +1067,7 @@ const connectorHub = (() => {
         <b translate="no">${esc(t.name)}</b><code class="hub-origin">GET ${esc(t.url)}</code>
         <p>${ui("将向以上地址发送一次真实查询。请使用获准的测试数据，确认接口只读后再发送。验证仅展示状态，不保留查询内容。",
           "Sends a real request. Use authorized test data and verify that the operation is read-only. Only status is shown. ForgeMind saves no query data.")}</p>
+        ${nativeMarketplace.hint(t) ? "<p class='native-guide'>"+nativeMarketplace.hint(t)+"</p>" : ""}
         ${lookupFields(t).map(inputFields.control).join("")}
         <div id="hubCheckResult" role="status"></div>
       </div>`,
@@ -1065,6 +1078,7 @@ const connectorHub = (() => {
   async function checkLookup(t) {
     const input = lookupInput(t);
     const output = $("hubCheckResult");
+    output.replaceChildren();
     q("#dialog .dialogError")?.remove();
     const controls = all("#dialog input,#dialog select,#dialog textarea,#dialog button");
     controls.forEach((el) => { el.disabled = true; });
@@ -1079,14 +1093,34 @@ const connectorHub = (() => {
     }
     if (!output.isConnected || !$("dialog").open || !$("hubResults")) return;
     const check = { ...result, time: date(result.checked_at) };
+    t.last_probe = result;
     checks.set(t.id, check);
+    if ($("nativeMarket")) $("nativeMarket").outerHTML = nativeMarketplace.cards(presets(),available);
     refreshRows();
     const fields = check.declared_fields && check.http_status === 200
       ? ui(` · 匹配 ${check.matched_fields}/${check.declared_fields} 个声明字段`, ` · Matched ${check.matched_fields}/${check.declared_fields} declared fields`) : "";
     output.innerHTML = probeSummary(check) + `<small> · ${check.ms} ms${fields}</small><p>${diagnosis(check)}</p>`;
+    if (nativeMarketplace.supports(grantSystem(t)) && nativeMarketplace.checked(t)) {
+      output.innerHTML += `<div class="hub-actions">${btn(ui("继续选操作","Select more"),"plus","nativePick:"+t.id,"border")}${nativeMarketplace.design(t)}</div>`;
+    }
   }
   async function action(action, id) {
-    if (admin() && action.startsWith("gw")) {
+    if (admin() && ["nativeDesign","nativePick"].includes(action)) {
+      const t = registeredTool(id);
+      if (!t || !nativeMarketplace.supports(grantSystem(t)) || !available(t) ||
+          (read(t) && !nativeMarketplace.checked(t))) throw Error(ui("请重新检查授权和查询结果。","Check authorization and verify this lookup."));
+      if (action === "nativeDesign") {
+        if (!read(t)) throw Error(ui("请选择已验证的查询。","Select a verified lookup."));
+        await designerAction.openWithTools([id]);
+      } else {
+        const issue = !selection.has(id) && selectionIssue([...chosen(),t]);
+        if (issue) throw Error(issue);
+        selection.add(id);
+        $("dialog").close();
+        refreshRows();
+        notify(ui("已加入所选操作，可以继续选择其他系统。","Selected. You can add another system."));
+      }
+    } else if (admin() && action.startsWith("gw")) {
       await enterpriseGateway.action(action, id);
     } else if (admin() && action === "erpGateway") {
       showDialog(ui("接入自定义接口", "Connect a custom API"),

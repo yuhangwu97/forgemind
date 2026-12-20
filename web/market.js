@@ -31,9 +31,9 @@ const appMarket = (() => {
   async function load() {
     const [catalog, service, apps, updated] = await Promise.all([
       api("/market"), api("/dsh/state").catch(() => null), api("/apps"),
-      state.me.team ? api("/state") : null, scenarioStudio.load(),
+      api("/state"), scenarioStudio.load(),
     ]);
-    releases = updated?.flows || state.flows;
+    releases = updated.flows;
     published = apps;
     dshStudio.rememberCatalog(service);
     if (service?.connected) businessInbox.setBusiness(service.business);
@@ -112,6 +112,7 @@ const appMarket = (() => {
     return `<div class="page" id="app-market" translate="no">
       ${launchpad()}
       ${releaseDesk.shelf(releases)}
+      ${applicationStudio.shelf(releases)}
       ${publishedApps()}
       <details id="market-templates" ${expanded ? "open" : ""}>
       <summary>${I("chevron-right","chev")}${ui("更多模板与库存应用","More templates & inventory")}
@@ -136,6 +137,7 @@ const appMarket = (() => {
   }
   function bind() {
     scenarioStudio.bind(published);
+    applicationStudio.bindShelf();
     $("market-templates").ontoggle = (event) => { expanded = event.currentTarget.open; };
     appLibrary.mount($("published-apps"),published,(path,method,body)=>api("/"+path,method,body));
     $("market-query").oninput = (e) => {

@@ -111,6 +111,8 @@ const businessInbox = (() => {
       return (indexOf(run) + 1) + "/" + totalOf(run) + " · " + run.stage_label + progress;
     }
     const delivery = run.delivery?.status || run.delivery_status;
+    if (delivery === "overdue") return t("后续办理已超期","Overdue");
+    if (delivery === "confirm") return t("待经办人办结","Awaiting completion");
     if (delivery === "check") return t("后续执行待核对", "Check follow-up");
     if (delivery === "running" || delivery === "pending") return t("后续执行中", "Following up");
     if (delivery === "done") return t("已取得全部回执", "All receipts in");
@@ -121,7 +123,7 @@ const businessInbox = (() => {
     const todo = !!(run.can_decide || run.can_cancel || run.can_recover);
     const fields = inputFields.summary(run.question);
     const summary = run.question_summary || (fields ? fields.map(([k, v]) => k + " " + v).join(" · ") : run.question);
-    const next = run.delivery_status === "check" ? t("请管理员在自动执行记录中查原单","Ask the admin to check action history") :
+    const next = ["overdue","confirm"].includes(run.delivery_status) ? t("到自动执行记录核实办理进度","Check action history") : run.delivery_status === "check" ? t("请管理员在自动执行记录中查原单","Ask the admin to check action history") :
       run.external_reference || (run.return_note
       ? run.revision_id ? t("查看新申请", "See new request") + " #" + run.revision_id : t("等待申请人修改", "Awaiting changes")
       : run.can_cancel ? t("审批人不可用", "Reviewer unavailable") : run.can_recover ? t("先查原单，勿重发", "Verify before retrying")
@@ -133,7 +135,7 @@ const businessInbox = (() => {
     return {
       type: "workflow", id: run.id, todo, active: !!run.can_recover || ["waiting", "processing"].includes(run.status),
       waiting: run.status === "waiting", reviewerUnavailable: run.can_cancel,
-      reconcile: run.can_recover, exception: run.delivery_status === "check" || !run.external_reference && (run.status === "failed" || accepted(run)),
+      reconcile: run.can_recover, exception: ["check","overdue"].includes(run.delivery_status) || !run.external_reference && (run.status === "failed" || accepted(run)),
       title: run.name, label: t("工作流", "Workflow"), number: "#" + run.id,
       summary, owner: run.owner, created: run.created, status: workflowStatus(run), next,
       failed: !run.external_reference && run.status === "failed", search: [run.reviewer, run.question,
@@ -249,8 +251,8 @@ const businessInbox = (() => {
       const check = element(consent,"input","");
       check.type = "checkbox";
       check.name = "confirm_delivery";
-      element(consent,"span","",t("我已核对主单和 "+run.approval.delivery.steps.length+" 项自动操作的目标与内容，同意终审建单成功后按顺序执行。",
-        "I verified the main request and all "+run.approval.delivery.steps.length+" actions. Run them in order after confirmed creation."));
+      element(consent,"span","",t("我已核对主单和 "+run.approval.delivery.steps.length+" 项自动操作的目标与内容，同意按下方并行分组与办结条件执行。",
+        "I verified the main request and all "+run.approval.delivery.steps.length+" actions. Follow the listed grouping and completion rules."));
       (note.closest(".field") || root.querySelector('label[for="note"]')).before(consent);
     }
     if (!run.can_return && !run.transfer_targets?.length) return;
@@ -410,6 +412,18 @@ const businessInbox = (() => {
   // value supplied by a tool or an applicant, including JSON and URLs.
   function writePanel(run, detailed = false) {
     const a = run.approval, tool = a?.tool, receipt = a?.write_receipt;
+    if (!tool && run.flow?.workspace?.internal && run.flow.form) {
+      const panel = document.createElement("section");
+      panel.className="fm-write";
+      element(panel,"b","",t("内部审批申请","Internal request"));
+      const values = element(panel,"dl","write-values");
+      for (const [k,v] of inputFields.summary(run.question,run.flow.form)||[]) {
+        element(values,"dt","",k);
+        element(values,"dd","",v).style.whiteSpace="pre-wrap";
+      }
+      element(panel,"small","",t("仅记录审核结果，不向外部系统发送数据。","Internal review only. No external writes."));
+      return panel;
+    }
     if (!tool || tool.mcp_tool || tool.method === "GET" ||
         /^https:\/\/(practice|dsh)\.forgemind\.invalid\//.test(tool.url)) return null;
     if (!receipt && run.status === "succeeded") return null; // Older runs have no separate receipt.
@@ -491,7 +505,13 @@ const businessInbox = (() => {
         const progress = run.delivery?.steps?.[i];
         const line = element(plan,"div","");
         element(line,"b","", (i+1)+" · "+step.name);
+        const rules = [step.parallel && t("与上一项同时启动","Starts with previous"),
+          step.confirm && t("须确认办结","Completion required"),
+          step.timeout_minutes && t(step.timeout_minutes+" 分钟时限",step.timeout_minutes+" min deadline")].filter(Boolean);
+        if (rules.length) element(line,"div","",rules.join(" · "));
         element(line,"div","",step.instruction);
+        if (progress && ["confirm","overdue"].includes(progress.status))
+          element(line,"div",progress.status==="overdue"?"error":"",progress.status==="overdue"?t("已超期","Overdue"):t("待办结","Awaiting completion"));
         element(line,"small","",step.url);
         if (progress) element(line,"div",progress.status === "check" ? "error" : "",
           progress.reference || ({running:t("执行中","Running"),check:t("请核对原单","Check destination"),pending:t("未开始","Pending")})[progress.status]);

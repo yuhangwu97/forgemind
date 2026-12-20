@@ -15,7 +15,7 @@ if (en) {
   document.title = "ForgeMind · Self-hosted AI workflow studio";
   for (const item of document.querySelectorAll("[data-en]")) item.textContent = item.dataset.en;
   for (const item of document.querySelectorAll("[data-doc]")) item.href = guide;
-  document.querySelector(".screen img").alt = "Design a conditional route field for a travel expense form in the Chinese workspace";
+  document.querySelector(".screen img").alt = "Set up account and laptop tasks in parallel before scheduling onboarding training";
   $("language").textContent = "中文";
   $("language").lang = $("language").hreflang = "zh-CN";
 }

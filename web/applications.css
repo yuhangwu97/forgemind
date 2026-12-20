@@ -1,0 +1,106 @@
+/* One layout editor for connected and internal apps. */
+.as-shelf small, #as-app small, #as-start small, #as-layout small, #as-stages .sc-help, #as-hint {
+  color:var(--muted);font-weight:400;font-size:13px;line-height:1.65
+}
+.as-shelf h2 small {margin-left:6px}
+.as-shelf #as-search {max-width:43%;width:230px}
+.as-catalog {margin-top:12px;border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:305px}
+.as-entry {display:flex;align-items:center;gap:16px;padding:11px 16px}
+.as-entry[hidden],.as-records [hidden] {display:none}
+.as-entry+.as-entry {border-top:1px solid var(--line)}
+.as-entry small,.as-step small {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.as-icon,.as-step>span {display:grid;place-items:center;flex:none;width:34px;height:34px;background:var(--wash);color:var(--blue);border-radius:10px}
+.as-entry .grow,.as-step div {min-width:0;overflow-wrap:anywhere}
+.as-link {text-decoration:none;color:var(--blue);font-size:14px;font-weight:500;white-space:nowrap}
+#dialog:has(:is(#as-app,#as-start,#as-stages)) {width:min(620px,96vw)}
+#dialog:has(#as-layout) {width:min(1080px,96vw)}
+#dialog:has([id^="as-"]) .panelfoot {flex-wrap:wrap}
+#as-start textarea,#as-stages textarea {width:100%;resize:vertical;padding:12px;line-height:1.55}
+#as-start .spread,#as-layout .spread {margin:10px 0}
+#as-start select,#as-layout select {width:auto}
+.as-rule, .as-step,.as-audit,.as-check {border:1px solid var(--line);padding:14px;border-radius:12px;margin:12px 0;overflow-wrap:anywhere}
+.as-rule .field {margin:12px 0}
+.as-tools {display:flex;flex-wrap:wrap;gap:9px;align-items:center}
+.as-required {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 10px;font-size:14px;border-top:1px solid var(--line)}
+label.as-required {cursor:pointer}
+label.as-required:hover {background:var(--wash)}
+.as-required input {width:16px;height:16px;flex:none;margin:0 6px;accent-color:var(--blue)}
+#as-request[hidden] {display:none}
+#as-proposal>.as-rule {margin:0;border:0;padding:0}
+#as-start h3,#as-app h3 {font-size:19px;overflow-wrap:anywhere;margin:0}
+#as-start p,#as-app p,#as-layout p,.as-check p {font-size:14px;line-height:1.65;margin:9px 0;color:var(--text)}
+.as-step {display:flex;width:100%;margin:9px 0;padding:12px;align-items:center;gap:12px;text-align:left;height:auto}
+.as-step>div {flex:1}
+.as-step:hover {border-color:var(--blue);background:var(--rail)}
+.as-tools {margin-top:14px}
+#as-stages #sc-stages {margin:18px 0}
+#as-stages .sc-stage {display:flex}
+.as-split {display:grid;grid-template-columns:minmax(310px,2fr) minmax(0,3fr);gap:20px;min-height:380px}
+.as-preview {border-radius:12px;background:var(--rail);padding:10px 20px;color:var(--text)}
+.as-table {overflow:auto;max-width:100%}
+.as-preview .as-table {margin:12px 0 28px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.as-table table {width:100%;border-collapse:collapse;white-space:nowrap;text-align:left}
+.as-table :is(td,th){padding:14px 18px;font-size:14px;border-bottom:1px solid var(--line);max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.as-table th {font-weight:600;font-size:13px;background:var(--wash);color:var(--muted)}
+.as-tabs {display:flex;gap:4px;margin-top:8px}
+.as-tabs button {padding:0 10px}
+.as-tabs [aria-pressed="true"] {color:var(--blue);background:var(--wash)}
+#as-hint {margin:10px 0}
+#as-options {max-height:42vh;overflow:auto}
+.as-option {display:flex;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);min-height:46px;gap:4px}
+.as-option[draggable="true"] {cursor:grab}
+.as-option label,.as-check label {display:flex;align-items:center;gap:9px;flex:1;overflow-wrap:anywhere}
+.as-option input,.as-check input {height:16px;width:16px;flex:none;accent-color:var(--blue)}
+.as-option button {height:29px;width:29px;padding:0;border:1px solid var(--line)}
+.as-preview dl,.as-records dl {display:grid;grid-template-columns:minmax(90px,30%) minmax(0,1fr);gap:14px 20px;font-size:14px;overflow-wrap:anywhere}
+.as-preview dt,.as-records dt {color:var(--muted);font-weight:600}
+.as-preview dd,.as-records dd {margin:0;white-space:pre-wrap}
+
+/* Published record list has no dependency on the editor shell. */
+.as-records {--line:#e1e7f1;--muted:#617088;--blue:#294dd8;--wash:#f4f7ff;background:#f5f7fb;
+  color:#1b2742;font:15px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;margin:0}
+.as-records * {box-sizing:border-box}
+.as-records a {text-decoration:none;color:var(--blue);font-weight:600}
+.as-records header,.as-bar {display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}
+.as-records header {background:white;padding:0 max(5%,calc((100vw - 1170px) / 2));height:68px;border-bottom:1px solid var(--line)}
+.as-records .as-brand {display:flex;align-items:center;gap:9px;color:#152542;font-size:21px;letter-spacing:-.7px;font-weight:700}
+.as-brand svg {width:31px}
+.as-records main {max-width:1170px;width:90%;margin:48px auto}
+.as-records h1 {font-size:28px;margin:6px 0;overflow-wrap:anywhere}
+.as-records #version {font-size:14px;color:var(--blue);font-weight:600}
+.as-records :is(small,p,#count,#scope) {font-size:13px;color:var(--muted)}
+.as-records section {border-radius:15px;background:white;border:1px solid var(--line);margin:20px 0;padding-bottom:3px;overflow:hidden;box-shadow:0 5px 28px #0e265007}
+.as-records :is(button,input,select,.as-primary){font:inherit;font-size:14px;border:1px solid #d7dfea;background:white;border-radius:8px;color:inherit;min-height:38px;padding:7px 14px;max-width:100%}
+.as-records button,.as-records select {cursor:pointer}
+.as-records button:hover,.as-records tbody tr:hover {background:var(--wash)}
+.as-records .as-primary {background:var(--blue);color:white;border-color:var(--blue)}
+.as-records .as-bar.as-filters {justify-content:flex-start;padding:19px}
+.as-filters #query {width:280px}
+.as-filters #count {margin-left:auto}
+.as-filters label {display:flex;align-items:center;gap:6px;font-size:14px}
+.as-records tbody tr {cursor:pointer}
+.as-records .as-number {border:none;font-weight:600;background:none;color:var(--blue);padding:0;min-height:auto}
+.as-records #pager {padding:10px 18px}
+.as-records button:disabled {opacity:.45}
+.as-records .as-none {text-align:center;padding:55px 10px}
+.as-state {display:inline-block;border-radius:6px;font-size:13px;color:#274fc5;background:#eef3ff;padding:4px 9px}
+.as-state.done {background:#e3f7ed;color:#067051}
+.as-state.confirm,.as-state.returned {background:#fff5de;color:#905505}
+.as-state.failed,.as-state.overdue,.as-state.check,.as-state.rejected {background:#ffedeb;color:#aa3730}
+.as-records dialog {position:fixed;inset:0 0 0 auto;margin:0;width:min(510px,100vw);height:100dvh;max-height:100dvh;max-width:none;border:none;color:inherit;padding:0 26px 40px;overflow-wrap:anywhere;box-shadow:-8px 0 50px #13244718}
+.as-records dialog::backdrop {background:#15213d57}
+.as-records dialog>.as-bar {position:sticky;top:0;padding:18px 0;border-bottom:1px solid var(--line);background:white;z-index:1}
+.as-records #content {padding-top:20px}
+.as-records dl {padding:21px 0;border-block:1px solid var(--line);margin:20px 0}
+.as-records .as-receipt {display:grid;grid-template-columns:1fr auto;gap:4px 8px;margin-bottom:14px}
+.as-receipt small {grid-column:1/-1}
+@media(max-width:760px) {
+  .as-split {grid-template-columns:minmax(0,1fr)}
+  .as-entry {padding:10px;gap:6px;flex-wrap:wrap}
+  .as-entry .grow {flex-basis:70%}
+  .as-entry .as-icon {display:none}
+  .as-records main {margin:26px auto}
+  .as-filters #query {width:100%}
+  #dialog:has(#as-layout) .scroll {padding:12px}
+  .as-preview {padding:8px 12px}
+}

@@ -133,11 +133,11 @@ function toolsPage() {
 function tokenInput(tool) {
   return field(
     tool?.preset === "instance" ? ui("钉钉应用令牌", "DingTalk app access token")
-      : tool?.preset === "department" ? ui("企业微信应用令牌", "WeCom access token")
-      : ["approval", "task", "create_task"].includes(tool?.preset) ? ui("飞书租户令牌", "Feishu tenant access token")
+      : ["department","wecom_member"].includes(tool?.preset) ? ui("企业微信应用令牌", "WeCom access token")
+      : ["approval", "task", "create_task", "feishu_department"].includes(tool?.preset) ? ui("飞书租户令牌", "Feishu tenant access token")
       : "Bearer 令牌",
     '<input type="password" id="toolToken" autocomplete="new-password" spellcheck="false" placeholder="只填写令牌本身">',
-    tool?.preset === "department"
+    ["department","wecom_member"].includes(tool?.preset)
       ? ui("仅在发往企业微信官方地址的查询串中加入此令牌，重启后需重新设置。", "Sent as a query parameter to WeCom only. Set again after restart.")
       : "令牌仅保存在运行时内存中，重启后需要重新设置。",
   );

@@ -199,7 +199,10 @@ pub(crate) fn list(db: &Connection, viewer: &Identity, detailed: bool) -> Result
       f.owner IS NOT NULL, r.created,r.id,json_extract(r.data,'$.status'),
       json_extract(r.data,'$.approval.return_note'),json_extract(r.data,'$.approval.revision_id'),
       json_extract(r.data,'$.approval.external_reference'),json_extract(r.data,'$.approval.write_receipt.http_status'),
-      json_extract(w.published,'$.handoff_only') IS 1, json_type(r.data,'$.approval') IS 'object'
+      json_extract(w.published,'$.handoff_only') IS 1, json_type(r.data,'$.approval') IS 'object',
+      json_type(w.published,'$.flow.workspace') IS 'object',
+      CASE WHEN json_extract(r.data,'$.delivery.status')='confirm' AND json_extract(r.data,'$.delivery.due_at')<=unixepoch()
+        THEN 'overdue' ELSE json_extract(r.data,'$.delivery.status') END
       FROM workflows w LEFT JOIN favorites f ON f.workflow=w.id AND f.owner=?1
       LEFT JOIN runs r ON r.id=(SELECT id FROM runs WHERE owner=?1 AND source='api' AND workflow=w.id
         AND (json_extract(data,'$.release')=json_extract(w.published,'$.release')) ORDER BY id DESC LIMIT 1)
@@ -220,7 +223,10 @@ pub(crate) fn list(db: &Connection, viewer: &Identity, detailed: bool) -> Result
             if r.get::<_, bool>(12)? {
                 item["run"] = json!(r.get::<_, Option<i64>>(5)?);
             }
-            let status = if r.get::<_, Option<String>>(9)?.is_some() {
+            item["has_workspace"] = json!(r.get::<_, bool>(13)?);
+            let status = if let Some(phase) = r.get::<_, Option<String>>(14)? {
+                Some(phase)
+            } else if r.get::<_, Option<String>>(9)?.is_some() {
                 Some("reconciled".to_owned())
             } else if r.get::<_, Option<i64>>(10)? == Some(202) {
                 Some("accepted".to_owned())
@@ -302,6 +308,7 @@ pub(crate) fn handoff(
     let row=db.query_row("SELECT r.workflow,json_extract(w.published,'$.handoff'),json_extract(r.data,'$.structured_output'),l.child
         FROM runs r JOIN workflows w ON w.id=r.workflow LEFT JOIN request_links l ON l.previous=r.id
         WHERE r.id=? AND r.owner=? AND r.source='api' AND json_extract(r.data,'$.status')='succeeded'
+        AND coalesce(json_extract(r.data,'$.delivery.status'),'done')='done'
         AND json_extract(r.data,'$.approval.decision')=1 AND json_extract(r.data,'$.approval.write_receipt.http_status') IS NOT 202
         AND json_extract(w.published,'$.release')=json_extract(r.data,'$.release')",
         params![previous,viewer.name],|r| Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<i64>>(3)?))).optional()?;

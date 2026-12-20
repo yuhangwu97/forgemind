@@ -152,7 +152,11 @@
       .actions button { font-size: 13px; color: var(--muted) }
       .actions svg { width: 16px }
       .actions .progress, #myRequests, #mode { color: var(--blue); background: var(--wash); }
-      #requestBar { justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--line) }
+      #requestBar { flex-wrap: wrap; padding: 10px 0; border-bottom: 1px solid var(--line) }
+      #requestHint { margin-right: auto }
+      #records { color: var(--blue); font-size: 14px; text-decoration: none; padding: 5px 8px; border-radius: 8px }
+      #records:hover { background: var(--wash) }
+      @media (max-width: 420px) { #requestBar { gap: 3px } }
       #requestList { overflow-y: auto; max-height: 58dvh; margin-top: 10px }
       #requestList button { display: grid; text-align: left; justify-content: stretch; width: 100%;
         border-bottom: 1px solid var(--line); padding: 12px; gap: 4px }
@@ -307,6 +311,7 @@
     <main>
       <nav id="requestBar" class="row" hidden>
         <small id="requestHint"></small>
+        <a id="records" hidden></a>
         <button id="myRequests" type="button"></button>
       </nav>
       <nav class="row" id="sessions" aria-label="会话">

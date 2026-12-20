@@ -2,6 +2,7 @@
 //! No field in the original application is implicitly forwarded to another system.
 mod journal;
 mod recovery;
+mod tickets;
 
 use crate::{
     App, Flow, Reply,
@@ -23,6 +24,27 @@ use std::collections::{HashMap, HashSet};
 
 pub(crate) use journal::{attach, execute, public_progress, recover};
 
+// The earliest outstanding deadline lives in the journal. A read needs no
+// timer, process-local clock state, or database write to expose expiry.
+pub(crate) const STATUS_SQL: &str = "CASE
+  WHEN json_extract(data,'$.delivery.status')='confirm'
+   AND json_extract(data,'$.delivery.due_at')<=unixepoch() THEN 'overdue'
+  ELSE json_extract(data,'$.delivery.status') END";
+
+// Only for a response copy of a run. The persisted state stays at
+// "confirm" until someone records evidence for this particular task.
+pub(crate) fn refresh_status(data: &mut Value) {
+    if let Some(record) = data.get_mut("delivery").filter(|v| v.is_object()) {
+        let time = journal::now();
+        record["status"] = journal::displayed(record, time);
+        if let Some(steps) = record["steps"].as_array_mut() {
+            for step in steps.iter_mut().filter(|step| step.is_object()) {
+                step["status"] = journal::displayed(step, time);
+            }
+        }
+    }
+}
+
 pub(crate) type Plan = Vec<Step>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -30,6 +52,21 @@ pub(crate) type Plan = Vec<Step>;
 pub(crate) struct Step {
     tool_id: String,
     instruction: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    parallel: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    confirm: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timeout_minutes: Option<u32>,
+}
+
+impl Step {
+    fn target(&self, name: &str, url: &str) -> Value {
+        let mut target = json!(self);
+        target["name"] = json!(name);
+        target["url"] = json!(url);
+        target
+    }
 }
 
 pub(crate) fn routes() -> Router<App> {
@@ -38,6 +75,8 @@ pub(crate) fn routes() -> Router<App> {
         .route("/api/delivery", get(recovery::list))
         .route("/api/delivery/{id}/lookup", get(recovery::lookup))
         .route("/api/delivery/{id}/resolve", post(recovery::resolve))
+        .route("/api/delivery/{id}/ticket", post(tickets::issue))
+        .route("/api/delivery/{id}/complete", post(tickets::complete))
 }
 
 pub(crate) fn validate(flow: &Flow) -> Result<()> {
@@ -45,8 +84,8 @@ pub(crate) fn validate(flow: &Flow) -> Result<()> {
         return Ok(());
     };
     ensure!(
-        (1..=3).contains(&plan.len()),
-        "请选择一至三项审批后操作，或移除自动执行计划"
+        (1..=6).contains(&plan.len()),
+        "请选择一至六项审批后操作，或移除自动执行计划"
     );
     let graph = flow.graph.as_ref().context("自动执行需要业务审批流程")?;
     let primary = graph
@@ -59,7 +98,22 @@ pub(crate) fn validate(flow: &Flow) -> Result<()> {
         "建单后只允许直接返回结果，或原样返回单号和状态。请移除额外的结果处理后再设置自动执行。"
     );
     let mut used: HashSet<&str> = graph.bindings().map(|(id, _)| id).collect();
+    let mut width = 0;
     for item in plan {
+        if item.parallel {
+            ensure!(
+                (1..3).contains(&width),
+                "第一项不能与上一项同时开始，每组最多同时办理三项"
+            );
+            width += 1;
+        } else {
+            width = 1;
+        }
+        ensure!(
+            item.timeout_minutes
+                .is_none_or(|m| item.confirm && (1..=43200).contains(&m)),
+            "只有需要确认办结的任务可以设时限，范围为 1 分钟至 30 天"
+        );
         ensure!(
             item.tool_id.len() == 32
                 && item.tool_id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -365,7 +419,7 @@ fn session_id() -> Result<&'static str> {
 }
 
 // Preserve these epochs independently of the optional post-approval plan.
-// Gateway-only workflows need the same protection against account changes.
+// Gateway and native enterprise workflows also pin identity when there is no downstream plan.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Grants {
     session: String,
@@ -390,20 +444,21 @@ impl Grants {
             .chain(flow.delivery.iter().flatten().map(|s| s.tool_id.as_str()))
             .collect();
         let mut stmt = db.prepare(
-            "SELECT t.id,t.requires_token,g.tool IS NOT NULL
+            "SELECT t.id,t.requires_token,(g.tool IS NOT NULL OR t.preset IN (
+                'feishu_department','wecom_member','department','approval','instance','task','create_task'))
              FROM http_tools t LEFT JOIN tool_gateway_bindings g ON t.id=g.tool
              WHERE t.id IN (SELECT value FROM json_each(?))",
         )?;
         let mut rows = stmt.query([serde_json::to_string(&ids)?])?;
-        let mut gateway = false;
+        let mut enterprise = false;
         let mut guarded = vec![];
         while let Some(row) = rows.next()? {
-            gateway |= row.get::<_, bool>(2)?;
+            enterprise |= row.get::<_, bool>(2)?;
             if row.get::<_, bool>(1)? {
                 guarded.push(row.get::<_, String>(0)?);
             }
         }
-        if !gateway && (flow.delivery.is_none() || Profile::load(db, flow)?.sandbox) {
+        if !enterprise && (flow.delivery.is_none() || Profile::load(db, flow)?.sandbox) {
             return Ok(None);
         }
         let mut revisions = HashMap::new();
@@ -454,7 +509,7 @@ fn preview(db: &Connection, flow: &Flow, input: &str) -> Result<Value> {
     let mut steps = vec![];
     for (tool, step) in targets.iter().zip(flow.delivery.iter().flatten()) {
         validate_argument(tool, "source_id", source, "原单编号")?;
-        steps.push(json!({"tool_id":tool.id,"name":tool.name,"url":tool.url,"instruction":step.instruction}));
+        steps.push(step.target(&tool.name, &tool.url));
     }
     Ok(
         json!({"source_field":profile.source_field,"source_id":source,
@@ -473,13 +528,22 @@ pub(crate) async fn preflight(
     let input = input.to_owned();
     let grants = grants.cloned();
     app.db(move |db| {
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(if flow.delivery.is_some() {
+            rusqlite::TransactionBehavior::Immediate
+        } else {
+            rusqlite::TransactionBehavior::Deferred
+        })?;
         Grants::check(&tx, &flow, &keys, grants.as_ref())?;
         if flow.delivery.is_none() {
             return Ok(None);
         }
         authorized(&tx, &flow, &keys)?;
-        Ok(Some(preview(&tx, &flow, &input)?))
+        let mut plan = preview(&tx, &flow, &input)?;
+        if plan["sandbox"] == true {
+            plan["sandbox_binding"] = json!(tickets::sandbox_grant(&tx, &flow, &keys, true)?);
+        }
+        tx.commit()?;
+        Ok(Some(plan))
     })
     .await
 }
@@ -495,8 +559,13 @@ pub(crate) fn verify_decision(
     Grants::check(db, flow, keys, grants)?;
     if flow.delivery.is_some() {
         authorized(db, flow, keys)?;
+        let mut current = preview(db, flow, input)?;
+        // Earlier serial approvals predate the durable sandbox identity.
+        if current["sandbox"] == true && plan.is_some_and(|p| p.get("sandbox_binding").is_some()) {
+            current["sandbox_binding"] = json!(tickets::sandbox_grant(db, flow, keys, false)?);
+        }
         ensure!(
-            plan == Some(&preview(db, flow, input)?),
+            plan == Some(&current),
             "审批后的操作与原申请不一致，请核对原单"
         );
     } else {

@@ -190,6 +190,7 @@ fn permitted(role: &str, method: &Method, path: &str) -> bool {
                     | "/api/scenarios"
                     | "/api/scenarios/preview"
                     | "/api/scenarios/interpret"
+                    | "/api/applications/plan"
                     | "/api/scenarios/create"
                     | "/api/designer/preview"
                     | "/api/designer/advice"
@@ -249,7 +250,14 @@ pub async fn check(State(access): State<Access>, req: Request, next: Next) -> Re
         .get::<MatchedPath>()
         .map(|v| v.as_str())
         .unwrap_or("");
-    if access.root.is_none() || !matches!(path, "/" | "/app/{id}") && !path.starts_with("/api/") {
+    // External job acknowledgements authenticate a single step with a
+    // short-lived ticket. They never inherit the browser's workspace session.
+    if req.method() == Method::POST && path == "/api/delivery/{id}/complete" {
+        return next.run(req).await;
+    }
+    if access.root.is_none()
+        || !matches!(path, "/" | "/app/{id}" | "/app/{id}/records") && !path.starts_with("/api/")
+    {
         return next.run(req).await;
     }
     let sid = cookie(req.headers());
@@ -296,7 +304,7 @@ pub async fn check(State(access): State<Access>, req: Request, next: Next) -> Re
     } else {
         None
     };
-    let ui = matches!(path, "/" | "/app/{id}");
+    let ui = matches!(path, "/" | "/app/{id}" | "/app/{id}/records");
     let Some(identity) = identity else {
         if ui {
             return Html(include_str!("../web/login.html")).into_response();
@@ -339,7 +347,10 @@ pub async fn check(State(access): State<Access>, req: Request, next: Next) -> Re
     }
     // Cover every nested published endpoint, including conversations,
     // individual receipts and calls from API/MCP clients.
-    if identity.role != "admin" && (path.starts_with("/api/published/") || path == "/app/{id}") {
+    if identity.role != "admin"
+        && (path.starts_with("/api/published/")
+            || matches!(path, "/app/{id}" | "/app/{id}/records"))
+    {
         let id = req
             .uri()
             .path()

@@ -14,13 +14,22 @@
 
 [Try the contract check →](https://yuhangwu97.github.io/forgemind/?lang=en#demo) The demo runs entirely in your browser with sample data. No account, install or model key required.
 
+## Build an app for your team
+
+**Start with an [internal request](docs/applications.md).** In the business workspace, choose **New internal app** and try the supplies example. Use local suggestions to draft a form, add priced items and evidence references, and choose reviewers. Preview the totals before you publish. Approval produces an internal receipt. Purchasing remains a separate step.
+
+**Choose who sees each field.** In [Records and detail](docs/team.md#台账权限与历史进度), select list columns and arrange the details. By default, applicants can browse their own records and administrators can browse all records. An administrator can approve sharing selected fields with colleagues in the same department. Item lists and evidence references are excluded from department sharing. After a new release, applicants who still have access can check the progress of earlier requests in read-only mode.
+
+**Connect a business system.** In the [connector marketplace](docs/connectors.md#免写接口的六个预置连接器), an administrator can authorize Feishu, DingTalk or WeCom and verify a read operation. Start a workflow from the verified query. For example, look up a department in Feishu or check an approval in DingTalk.
+
 ## Take an expense claim from form to finance
 
 On a Mac with Node.js 24.9 or newer, open `启动三场景演练.command` from the Apple Silicon preview or a source checkout with the Rust toolchain. The [local walkthrough](docs/department-services.md) covers expenses, customer service and onboarding. The sandbox writes to a local ledger and a separate task service. It never contacts customers, pays invoices or provisions accounts. The linked setup guides are in Chinese.
 
 1. **[Design the form](docs/forms.md).** Group the invoice and cost center fields. Ask for a route only when someone drove. Preview the form on desktop and mobile. Review-only answers stay in the application record and are excluded from connector requests.
-2. **[Set up actions after approval](docs/delivery.md).** Choose one to three tasks and their order, then publish the version for your team. Once all reviewers approve and the expense system returns a claim ID, ForgeMind can create a posting task followed by an archive task. Each receipt confirms task creation. Finance still completes the work.
-3. **[Resolve an interruption](docs/delivery.md#回执不明确时怎样处理).** Open **Action history** and check the stopped step in the destination system. Record an existing receipt or, when eligible, retry just that step with the original request ID after confirming that nothing was written or is in flight.
+2. **[Set up actions after approval](docs/delivery.md).** Add a posting task, require confirmation of completion, then put archiving in the next group. Test the flow in the sandbox before publishing. Once reviewers approve and the expense system returns a claim ID, ForgeMind creates the posting task. Archiving waits for confirmation from finance, even after the deadline. You can schedule up to six tasks, with up to three in parallel per group.
+3. **[Follow up across days](docs/delivery.md#如何跨天跟进).** Check which tasks need confirmation and which are overdue. An administrator can record evidence of completion, or a trusted system can [confirm a single task](docs/delivery.md#用外部系统确认一项办结).
+4. **[Resolve an interruption](docs/delivery.md#回执不明确时怎样处理).** Open **Action history** and check the stopped step in the destination system. Record an existing receipt or, when eligible, retry just that step with the original request ID after confirming that nothing was written or is in flight.
 
 **Connecting your own systems?** An administrator can [connect a compatible gateway](docs/connectors.md#按场景接入业务网关) and verify the two lookups for the selected app. Use the [business gateway contract](examples/department-gateway.yaml) for lookups and the main record, then authorize the [task endpoints](examples/operations-gateway.yaml) separately. The examples point to local services. Use approved HTTPS endpoints and validate writes in an isolated environment before release. Studio trial runs can write to the connected systems after approval.
 

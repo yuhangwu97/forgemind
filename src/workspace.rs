@@ -57,6 +57,7 @@ fn workflows(db: &Connection, admin: bool, who: &str) -> Result<Vec<Value>> {
         }
         if let Some(raw) = row.get::<_, Option<String>>(9)? {
             let live: Flow = serde_json::from_str(&raw)?;
+            entry["has_live_records"] = json!(live.workspace.is_some());
             if live.graph.as_ref().is_some_and(|g| {
                 g.nodes
                     .iter()

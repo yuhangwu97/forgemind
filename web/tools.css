@@ -719,3 +719,111 @@ dialog:has(#gatewaySetup) {
   .gw-progress { font-size: 12px; gap: 6px; }
   .gw-tabs button { padding: 0 7px; }
 }
+
+/* Native operations share the existing grant and probe dialogs. */
+#nativeMarket {
+  margin-bottom: 14px;
+}
+.native-title, .native-head, .native-ops, .native-bound {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.native-title {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: 9px;
+}
+.native-title small, .native-head small, .native-ops, .native-guide, .native-bound small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.native-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.native-cards .native-card {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  align-items: start;
+  justify-content: stretch;
+  text-align: left;
+  gap: 9px;
+  padding: 13px 14px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  border-radius: 12px;
+  border: 1px solid var(--stroke);
+}
+.native-cards .native-card:hover {
+  background: var(--wash);
+  border-color: var(--blue);
+}
+.native-head {
+  flex-wrap: wrap;
+}
+.native-head > .i {
+  background: var(--wash);
+  border-radius: 8px;
+  width: 29px;
+  height: 29px;
+  padding: 6px;
+}
+.native-head small {
+  margin-left: auto;
+  font-size: 12px;
+}
+.native-case {
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 500;
+}
+.native-ops {
+  font-size: 12px;
+  justify-content: space-between;
+}
+.native-examples {
+  margin: 0 0 12px;
+}
+.native-examples summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--blue);
+}
+.native-examples .preset-cards {
+  margin-top: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.native-bound {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 0 12px 10px;
+  background: var(--sub);
+}
+.native-bound + .tool-check {
+  border-top: 1px solid var(--line);
+}
+.native-guide {
+  margin: 6px 0 12px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+#hubCheckResult .hub-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+@media (max-width: 840px) {
+  .native-cards, .native-examples .preset-cards {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .native-cards .native-card {
+    padding: 10px 12px;
+    gap: 4px;
+  }
+  .native-bound .hub-actions {
+    flex-wrap: wrap;
+  }
+}

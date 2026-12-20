@@ -292,12 +292,13 @@ fn operations(
     // Completed receipts follow the selected reporting interval. Unresolved
     // operations must stay visible even if the original request is older.
     metrics["delivery"] = db.query_row(
-        "SELECT count(*) FILTER (WHERE created BETWEEN ?3 AND ?4 AND json_extract(data,'$.delivery.status')='done'),
+        &format!("SELECT count(*) FILTER (WHERE created BETWEEN ?3 AND ?4 AND json_extract(data,'$.delivery.status')='done'),
                 count(*) FILTER (WHERE json_extract(data,'$.delivery.status')='check'),
-                count(*) FILTER (WHERE json_extract(data,'$.delivery.status') IN ('running','pending'))
+                count(*) FILTER (WHERE json_extract(data,'$.delivery.status') IN ('running','pending')),
+                count(*) FILTER (WHERE {delivery}='confirm'),count(*) FILTER (WHERE {delivery}='overdue')
          FROM runs WHERE (?1 IS NULL OR owner=?1) AND (?2 IS NULL OR workflow=?2)
-          AND json_type(data,'$.delivery')='object'",params![owner,workflow,start,now],
-        |r|Ok(json!({"done":r.get::<_,i64>(0)?,"check":r.get::<_,i64>(1)?,"active":r.get::<_,i64>(2)?})))?;
+          AND json_type(data,'$.delivery')='object'",delivery=crate::delivery::STATUS_SQL),params![owner,workflow,start,now],
+        |r|Ok(json!({"done":r.get::<_,i64>(0)?,"check":r.get::<_,i64>(1)?,"active":r.get::<_,i64>(2)?,"confirm":r.get::<_,i64>(3)?,"overdue":r.get::<_,i64>(4)?})))?;
     metrics["open"] = groups;
     metrics["bottlenecks"] = Value::Array(value::bottlenecks(db, owner, workflow, start, now)?);
     Ok(metrics)

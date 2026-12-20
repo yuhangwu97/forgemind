@@ -57,7 +57,7 @@ fn guard_source(db: &rusqlite::Connection, workflow: i64, raw: &str) -> anyhow::
          WHERE source='api' AND json_extract(data,'$.approval.tool.id')=json_extract(?1,'$.approval.tool.id')
          AND (json_extract(data,'$.status')='processing'
               OR (json_extract(data,'$.status')='waiting' AND {})
-              OR json_extract(data,'$.delivery.status') IN ('pending','running','check')
+              OR json_extract(data,'$.delivery.status') IN ('pending','running','check','confirm','overdue')
               OR (json_extract(data,'$.approval.external_reference') IS NULL AND
                 (json_extract(data,'$.approval.write_receipt.http_status')=202 OR
                  (json_extract(data,'$.status')='failed' AND json_type(data,'$.approval.write_receipt')='object'))))
@@ -249,6 +249,9 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
                 params![id, version, source, raw, owner],
             )?;
             let rid = tx.last_insert_rowid();
+            if live && let Some(view) = &run.flow.workspace {
+                crate::applications::capture(&tx, view, rid, &owner)?;
+            }
             if let Some(original) = q.revision_of {
                 tx.execute("UPDATE runs SET data=json_set(data,'$.approval.revision_id',?) WHERE id=?",
                     params![rid, original])?;

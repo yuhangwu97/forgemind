@@ -619,8 +619,10 @@ pub async fn set_token(
     if !tool.requires_token {
         return Err(anyhow!("此工具未启用 Bearer 鉴权").into());
     }
-    if tool.preset == "department"
-        && !input.token.is_empty()
+    if matches!(
+        tool.preset.as_str(),
+        "department" | "wecom_member" | "feishu_department"
+    ) && !input.token.is_empty()
         && tool
             .request_schema
             .as_ref()
@@ -724,7 +726,7 @@ impl WriteReceipt {
 
 fn prepare(tool: &Tool, input: &str) -> Result<Request> {
     ensure!(input.len() <= MAX_INPUT, "工具输入超过 32 KiB");
-    if tool.preset == "department" {
+    if wecom::matches(tool) {
         return wecom::prepare(tool, input);
     }
     let method = match tool.method.as_str() {
@@ -736,6 +738,17 @@ fn prepare(tool: &Tool, input: &str) -> Result<Request> {
     };
     if let Some(schema) = &tool.request_schema {
         ensure!(tool.mcp_tool.is_empty(), "MCP 不支持 HTTP 参数映射");
+        if tool.preset == "feishu_department" {
+            // Require an explicit selection even for a one-department grant.
+            let args: Value = serde_json::from_str(input)
+                .map_err(|_| anyhow!("请填写已授权的飞书开放部门编号"))?;
+            ensure!(
+                args.get("open_department_id")
+                    .or_else(|| args.pointer("/path/open_department_id"))
+                    .is_some_and(Value::is_string),
+                "请从已授权的飞书部门清单选择一项"
+            );
+        }
         let (url, mut body) = parameters::build(schema, &tool.url, &tool.method, input)?;
         if tool.preset == "create_task" {
             body = Some(presets::task_body(body.as_deref())?);
@@ -782,6 +795,13 @@ fn prepare(tool: &Tool, input: &str) -> Result<Request> {
 /// and the idempotency key are added as headers only when sending.
 pub fn preview(tool: &Tool, input: &str) -> Result<String> {
     let req = prepare(tool, input)?;
+    if tool.preset == "wecom_member" {
+        let (account, department) = wecom::member_input(tool, &req.url)?;
+        let mut url = req.url;
+        url.set_query(None);
+        url.query_pairs_mut().append_pair("userid", &account);
+        return Ok(format!("GET {url}\n本机核对主部门编号 {department}"));
+    }
     if crate::dsh::matches(tool) && tool.method == "POST" {
         let target = req.url.path().trim_start_matches("/apps/");
         return Ok(format!(
@@ -864,9 +884,10 @@ async fn response_body(
     token: Option<&str>,
     write: bool,
 ) -> Result<String> {
+    let url = response.url().clone();
     let data = read_bytes(response).await?;
     if !tool.preset.is_empty() {
-        return presets::project(tool, &data, token).map(|result| result.to_string());
+        return presets::project(tool, &data, token, &url).map(|result| result.to_string());
     }
     let pointer = tool.result_pointer.as_str();
     if write && let Ok(body) = serde_json::from_slice::<Value>(&data) {
@@ -981,10 +1002,7 @@ async fn http_response(
     token: Option<&str>,
     receipt: Option<&WriteReceipt>,
 ) -> Result<reqwest::Response> {
-    ensure!(
-        tool.preset != "department",
-        "企业微信部门查询须使用专属授权"
-    );
+    ensure!(!wecom::matches(tool), "企业微信查询须使用专属授权");
     if !tool.preset.is_empty() {
         presets::check_target(tool, &req)?;
         if tool.preset == "create_task" {
@@ -1130,11 +1148,15 @@ pub(crate) async fn invoke_approved(
             "连接授权已变更，已停止请求，请核对系统与授权后重新审批"
         );
     }
-    if tool.preset == "department" {
-        ensure!(receipt.is_none(), "部门查询不能作为写入操作");
+    if wecom::matches(&tool) {
+        ensure!(receipt.is_none(), "企业微信查询不能作为写入操作");
         let result = wecom::lookup(app, &tool, prepare(&tool, input)?, token.as_deref()).await?;
-        return result.department.map(|v| v.to_string()).ok_or_else(|| {
-            anyhow!("未查到可用部门，请核对企业微信应用令牌、部门可见范围、名称权限和服务状态")
+        return result.record.map(|v| v.to_string()).ok_or_else(|| {
+            if tool.preset == "wecom_member" {
+                anyhow!("成员状态不可用，请核对成员账号、主部门编号和应用通讯录权限")
+            } else {
+                anyhow!("未查到可用部门，请核对企业微信应用令牌、部门可见范围、名称权限和服务状态")
+            }
         });
     }
     let result = if let Some(receipt) = receipt {
@@ -1168,6 +1190,15 @@ pub(crate) async fn invoke_approved(
     } else {
         send(&tool, input, run_id, token.as_deref()).await
     };
+    if result.is_ok() && tool.preset == "feishu_department" {
+        let used = token
+            .as_deref()
+            .ok_or_else(|| anyhow!("缺少飞书部门授权"))?;
+        ensure!(
+            connection::active(app, id, used).await,
+            "飞书授权已变更，已丢弃返回结果"
+        );
+    }
     if result.as_ref().is_err_and(|e| e.is::<AccessRejected>()) {
         connection::expire(app, id, token.as_deref()).await;
     }

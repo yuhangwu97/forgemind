@@ -42,9 +42,10 @@ const scenarioStudio = (() => {
     return `<div class="sc-intro">
       <div class="spread"><h2>${ui("搭建业务应用","Build a business app")}</h2>
       <div class="flex sc-main-actions">
+      ${btn(ui("新建内部应用","New internal app"), "plus", "studio:new", "primary")}
       ${btn(ui("自动执行记录","Action history"), "activity", "delivery:board", "border")}
       ${hasBoard() ? btn(ui("跟进业务办理","Track fulfillment"), "list-tree","case-board","border") : ""}</div></div>
-      <label for="sc-brief">${ui("描述客户服务、费用报销或员工入职的办理要求，也可以直接选用下方场景。","Describe a service, expense or onboarding process, or choose a starting point below.")}</label>
+      <label for="sc-brief">${ui("描述你想办的事。内部申请可直接生成表单和台账，客服、报销和入职可连接业务系统。","Describe a request for a form and records. Connect business systems for service, expenses or onboarding.")}</label>
       <div class="sc-request">
         <input id="sc-brief" value="${esc(brief)}" maxlength="1000" autocomplete="off" placeholder="${esc(example)}">
         <label>${select("sc-mode", [["local",ui("本地规则","Local rules")],["ai",ui("AI 顾问","AI advisor")]], "local")}</label>
@@ -99,12 +100,13 @@ const scenarioStudio = (() => {
     controls.inert = true;
     try {
       const proposal = await api("/scenarios/interpret","POST", {
-        requirement, mode, expected_provider: mode === "ai" ? state.provider : undefined,
+        requirement, mode, offer_internal: !again, expected_provider: mode === "ai" ? state.provider : undefined,
       });
       if (!input.isConnected || (again && !$("dialog").open)) return;
       brief = requirement;
       $("sc-brief").value = brief;
       result.textContent = "";
+      if (proposal.internal) return applicationStudio.fromBrief(mode);
       begin(proposal.scenario, proposal);
     } catch (e) {
       result.textContent = e.message;
@@ -224,7 +226,7 @@ const scenarioStudio = (() => {
         ${list(item.rules)}</div>
       <div id="sc-stages">${stageFields(s)}</div>`;
   }
-  const reviewerNames = () => [...new Set(["admin", ...catalog.reviewers.map(row => row.name)])];
+  const reviewerNames = () => [...new Set(["admin", ...(catalog?.reviewers?.map(row => row.name) || state.reviewers || [])])];
   function stageFields(s) {
     const team = state.me.team;
     const people = reviewerNames();
@@ -419,6 +421,7 @@ const scenarioStudio = (() => {
       return `<section>
         <div class="spread"><b>${esc(app.name)} · v${app.version}</b>${tag(scope+" · "+stageStatus(app), !!app.published)}</div>
         <div class="sc-controls-row">
+          ${btn(ui("设计应用","Design app"),"layers","studio:open:"+id,"primary")}
           ${button(ui("设计表单","Design form"),"file-text","form:"+id,"blue")}
           ${btn(ui("审批后执行","After approval"),"list-tree","delivery:plan:"+id,"blue")}
           ${btn(ui("编辑流程","Edit flow"),"workflow","pick:"+id)}
@@ -444,7 +447,7 @@ const scenarioStudio = (() => {
     const id = Number(result.workflowId);
     brief = "";
     if (tab === 13) {
-      await load();
+      await appMarket.load();
       pages();
     }
     if (!view.isConnected || !$("dialog").open || s !== session) {
@@ -457,6 +460,7 @@ const scenarioStudio = (() => {
     showDialog(ui("草稿已保存","Draft saved"), `<div id="sc-saved" translate="no">
       <h3>${esc(s.name)}　${tag(ui("尚未发布","Unpublished"))}</h3>
       <p>${message}</p><div class="sc-next">
+      ${btn(ui("设计应用","Design app"),"layers","studio:open:"+id,"primary")}
       ${button(ui("设计申请表","Design form"),"file-text","form:"+id,"border")}
       ${btn(ui("设置审批后执行","Set up follow-up"),"list-tree","delivery:plan:"+id,"border")}</div><small>${ui("返回业务工作台，点场景上的「管理」可继续试跑和发布。","Use Manage on this scenario in the workspace to run or publish later.")}</small>
       </div>`, btn(ui("查看流程","Edit flow"),"workflow","pick:"+id,"border") +
@@ -533,6 +537,7 @@ const scenarioStudio = (() => {
     }
     if (key === "try" || key === "publish") return openDraft(Number(value), key === "try");
     const s = session;
+    if (s && $("as-stages") && ["add","delete"].includes(key)) return changeStages(key,Number(value));
     if (!s || !$("sc-setup")) return;
     switch (key) {
       case "live":
@@ -558,5 +563,11 @@ const scenarioStudio = (() => {
       case "save": return save(s);
     }
   }
-  return { load, home, bind, action, useGateway };
+  function editStages(stages) {
+    session={ stages:structuredClone(stages?.length ? stages : [{label:ui("主管审批","Manager review")}]) };
+    $("sc-stages").innerHTML=stageFields(session);
+    bindStages();
+  }
+  const origin=id=>catalog?.items.find(item=>item.installed.some(a=>a.id===id))?.id;
+  return { load, home, bind, action, useGateway, editStages,readStages,stageIssue,origin };
 })();

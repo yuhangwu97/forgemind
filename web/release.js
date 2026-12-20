@@ -32,7 +32,7 @@ const releaseDesk=(()=>{
     const ids=new Set(nodes.flatMap(n=>n.tool_ids||[n.tool_id]).filter(Boolean));
     for (const step of w.flow.delivery || []) ids.add(step.tool_id);
     const bound=[...ids].map(id=>registeredTool(id));
-    const trial={check:ui("后续操作待核对","Verify follow-up"),succeeded:ui("已完成","Completed"),failed:ui("失败","Failed"),waiting:ui("待审批","Awaiting approval"),
+    const trial={confirm:ui("等待经办人办结","Awaiting completion"),overdue:ui("后续操作超期","Overdue"),check:ui("后续操作待核对","Verify follow-up"),succeeded:ui("已完成","Completed"),failed:ui("失败","Failed"),waiting:ui("待审批","Awaiting approval"),
       rejected:ui("未通过","Declined"),processing:ui("处理中","Processing")}[r.trial]||ui("暂无记录","Not run yet");
     const affected=[r.in_flight&&ui(r.in_flight+" 份在途申请",r.in_flight+" open requests"),
       r.linked&&ui(r.linked+" 个上游入口",r.linked+" upstream apps"),
@@ -50,8 +50,8 @@ const releaseDesk=(()=>{
     const stages=nodes.find(n=>n.kind==="approval")?.stages||[];
     return '<div class="release-check">'+(request?'<p><b>'+esc(request.author)+' · '+ui("申请发布","Release request")+'</b><br>'+esc(request.note)+'</p>':"")+
       '<strong>'+ui("发布前核对","Preflight")+'</strong><div>'+ui("本版最近试运行 · ","Last trial · ")+trial+"</div>"+
-      (stages.length?'<div>'+stages.map(s=>esc(s.label)+(s.reviewers?.length?ui("（会签）"," (joint)"):"")).join(" → ")+'</div>':"")+
-      (detail?'<div class="release-ops">'+detail+"</div>":"")+deliveryDesk.releaseSummary(w)+impacts+history(w)+"</div>";
+      (stages.length?'<div>'+stages.map(s=>esc(s.label)+(state.me.team?" · "+esc(s.reviewers?.length?ui("会签 ","Joint ")+s.reviewers.join(" / "):s.reviewer==="@manager"?ui("直属主管","Line manager"):s.reviewer||ui("任一审批员","Any reviewer")):"")).join(" → ")+'</div>':"")+
+      (detail?'<div class="release-ops">'+detail+"</div>":"")+deliveryDesk.releaseSummary(w)+applicationStudio.preflight(w)+impacts+history(w)+"</div>";
   }
   function success(w){
     const link="/app/"+w.id;
