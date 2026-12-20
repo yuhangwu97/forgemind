@@ -126,7 +126,7 @@ window.connectorAction = (() => {
           esc(data.base_url) +
           "</code></p>"
         : "") +
-      '<p class="sm">请逐项核对地址和参数。勾选后可以修改工具设置，令牌需在导入后单独配置。</p>' +
+      '<p class="sm">请逐项核对地址和参数。勾选后可以修改工具设置，导入后可为同一系统的操作批量设置令牌。</p>' +
       data.operations.map(operationRow).join("");
     stage(
       "connectorChoices",
@@ -231,6 +231,7 @@ window.connectorAction = (() => {
       };
     });
     const saved = await request("导入中…", "/tools/import", { tools: batch });
+    connectorHub.resetFilter();
     $("dialog").close();
     await navigate(6);
     notify(
@@ -347,6 +348,7 @@ window.connectorAction = (() => {
       throw Error("请填写工具名称和参数名或 JSON 模板。");
     if (token) reg.token = token;
     await request("注册中…", "/tools", reg);
+    connectorHub.resetFilter();
     $("dialog").close();
     await navigate(6);
     notify(
@@ -412,8 +414,399 @@ window.connectorAction = (() => {
         await saveMcp();
         break;
       default:
-        return false;
+        return connectorHub.action(key, id);
     }
     return true;
   };
+})();
+
+// Labels are for people. Grants and workflow bindings always use immutable
+// operation IDs, and the server rechecks every target independently.
+const connectorHub = (() => {
+  const admin = () => state.me.role === "admin";
+  const available = (t) => !t.requires_token || t.has_token;
+  const read = (t) => t.method === "GET";
+  const demo = (t) => orderPractice.isDemo(t) || !!dshTool(t)?.scenario;
+  const reserved = (t) => demo(t) || !!dshTool(t);
+  const origin = (t) => new URL(t.url).origin;
+  const key = (t) => dshTool(t)?.scenario ? "dsh-demo" : origin(t);
+  const canProbe = (t) => !reserved(t) && read(t) && !t.mcp_tool;
+  const checks = new Map();
+  let selection = new Set(), previousScope, term = "", filter = "";
+  const resetFilter = () => { term = ""; filter = ""; };
+
+  function systemName(t) {
+    if (orderPractice.isDemo(t)) return ui("订单演练", "Order practice");
+    if (dshTool(t)) return demo(t) ? ui("DSH 库存演练", "DSH practice") : ui("DSH 应用", "DSH apps");
+    return t.system_name || new URL(t.url).host;
+  }
+  function group(list) {
+    const groups = new Map();
+    for (const t of list) {
+      const k = key(t);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(t);
+    }
+    return [...groups.values()].sort(([a], [b]) => Number(demo(a)) - Number(demo(b)));
+  }
+  const chosen = () => [...selection].map(registeredTool).filter(Boolean);
+  function render() {
+    const scope = designerAction.connectionScope();
+    if (scope !== previousScope || !$("connectionCatalog")) {
+      selection = new Set(scope || []);
+      previousScope = scope;
+      resetFilter();
+    }
+    for (const t of [...selection]) if (!registeredTool(t)) selection.delete(t);
+    // A refresh may have changed the token even when has_token stayed true.
+    checks.clear();
+    const choices = [
+      ["", ui("全部操作", "All actions")], ["read", ui("查询", "Lookups")],
+      ["write", ui("审批后写入", "Reviewed writes")],
+      ["missing", ui("待授权", "Token needed")],
+      ["failed", ui("验证未通过", "Check failed")],
+      ["chosen", ui("已勾选", "Selected")], ["demo", ui("本地模拟", "Simulations")],
+    ];
+    if (filter === "failed") filter = "";
+    const placeholder = ui("搜索系统、操作或用途", "Search systems and actions");
+    return `<section id="connectionCatalog">
+      <div id="hubSelection" class="spread" aria-live="polite">${summary()}</div>
+      ${tools.length ? `<div class="hub-filter flex">
+        <label class="grow">${I("search", "muted")}<input id="hubSearch" type="search" autocomplete="off"
+          placeholder="${placeholder}" aria-label="${placeholder}" value="${esc(term)}"></label>
+        <label>${select("hubFilter", choices, filter).replace("<select ", '<select aria-label="' + ui("筛选操作", "Filter actions") + '" ')}</label>
+      </div>` : ""}
+      <div id="hubResults">${results()}</div>
+    </section>`;
+  }
+  function summary() {
+    const list = chosen();
+    const systems = group(list);
+    const missing = list.filter((t) => !available(t));
+    const live = tools.filter((t) => !demo(t));
+    const scope = list.length
+      ? ui(`已选 ${systems.length} 个系统的 ${list.length} 个操作`, `Selected ${list.length} actions from ${systems.length} systems`)
+      : live.length ? ui(`${group(live).length} 个系统 · ${live.length} 个业务操作`, `${group(live).length} systems · ${live.length} actions`)
+      : ui("接入第一个业务系统", "Connect your first system");
+    const hint = missing.length ? ui("请先为已选操作设置令牌，或移除待授权操作。", "Configure a token or remove unavailable actions.")
+      : list.length ? list.map((t) => t.name).join(" · ")
+      : live.length ? ui("可选多项查询和一项写入。设计时不会调用业务系统。", "Choose lookups and one write. Designing makes no business calls.")
+      : admin() ? ui("导入接口文档或登记一个操作，接入后即可选择。", "Import an API or register one action to get started.")
+      : ui("管理员接入系统后，你就可以在这里选择操作。", "Ask your admin to connect a system.");
+    return `<div class="grow"><b>${scope}</b><p translate="no" class="sm ${missing.length ? "error" : ""}">${esc(hint)}</p></div>
+      <div class="hub-actions">
+        ${list.length ? btn(ui("清空选择", "Clear"), "", "hubReset") : ""}
+        ${list.length
+          ? btn(ui("用所选操作设计", "Design with selection"), "spark", "hubDesign", "primary")
+          : designerAction.connecting()
+            ? btn(ui("继续设计", "Resume design"), "spark", "hubResume", "primary")
+            : btn(ui("描述需求", "Describe a task"), "spark", "designer", "primary")}
+      </div>`;
+  }
+  function matches(t) {
+    const search = [systemName(t), t.name, t.url, t.description, t.mcp_tool].join(" ").toLowerCase();
+    if (!search.includes(term.trim().toLowerCase())) return false;
+    switch (filter) {
+      case "read": return read(t);
+      case "write": return !read(t);
+      case "missing": return !available(t);
+      case "failed": return checks.get(t.id)?.ok === false;
+      case "chosen": return selection.has(t.id);
+      case "demo": return demo(t);
+      default: return true;
+    }
+  }
+  function results() {
+    if (!tools.length) return "";
+    const items = group(tools).map((system) => {
+      const rows = system.filter(matches);
+      if (!rows.length) return "";
+      const t = system[0];
+      const editable = admin() && !reserved(t);
+      const tokens = system.filter((op) => op.requires_token);
+      const needs = tokens.filter((op) => !available(op)).length;
+      const source = reserved(t) ? "" : `<code>${esc(origin(t))}</code>`;
+      return `<section class="hub-group">
+        <header class="spread">
+          <div class="grow">
+            <strong translate="no">${esc(systemName(t))}</strong>
+            ${demo(t) ? tag(ui("本地模拟", "Simulation")) : ""}
+            ${needs ? `<small class="error">${ui(`${needs} 项待授权`, `${needs} need tokens`)}</small>` : ""}
+            ${source}
+          </div>
+          ${editable ? `<div class="hub-actions">
+            ${btn(ui("系统名称", "Name system"), "", "hubName:" + t.id)}
+            ${tokens.length > 1 ? btn(ui("批量授权", "Manage access"), "", "hubGrant:" + t.id, "blue") : ""}
+          </div>` : ""}
+        </header>
+        ${rows.sort((a,b) => Number(read(b)) - Number(read(a))).map(row).join("")}
+      </section>`;
+    }).join("");
+    return items || `<div class="empty">${ui("没有匹配的操作。", "No matching actions.")}
+      ${btn(ui("查看全部", "Show all"), "", "hubAll", "blue")}</div>`;
+  }
+  function fieldHint(t) {
+    if (reserved(t)) return "";
+    const incoming = t.request_schema
+      ? Object.values(t.request_schema).flatMap((spec) => Object.keys(spec.properties || {}))
+      : t.input_field ? [t.input_field] : [];
+    const outgoing = (t.output_fields || [])
+      .filter((path) => !t.result_pointer || path === t.result_pointer || path.startsWith(t.result_pointer + "/"))
+      .map((path) => path.split("/").pop().replaceAll("~1", "/").replaceAll("~0", "~"));
+    function names(fields) {
+      const unique = [...new Set(fields)];
+      return unique.slice(0, 4).map((name) => inputFields.label({ name })).join(ui("、", ", ")) +
+        (unique.length > 4 ? ui("等", "…") : "");
+    }
+    const hint = [incoming.length ? ui("输入 ", "Input ") + names(incoming) : "",
+      outgoing.length ? ui("返回 ", "Returns ") + names(outgoing) : ""].filter(Boolean).join(" · ");
+    return hint ? `<small translate="no">${esc(hint)}</small>` : "";
+  }
+  function row(t) {
+    const granted = available(t);
+    const check = checks.get(t.id);
+    const badge = read(t) ? ui("查询", "Lookup") : ui("审批后写入", "Reviewed write");
+    const auth = !granted ? ui("待授权", "Token needed") : t.requires_token ? ui("已设令牌", "Token set")
+      : dshTool(t)?.appId ? ui("按申请人授权", "Requester access") : "";
+    return `<article class="hub-row">
+      <div class="hub-data">
+        <label class="hub-pick"><input type="checkbox" name="hubPick" value="${t.id}"
+          ${selection.has(t.id) ? "checked" : granted ? "" : "disabled"}>
+          <span translate="no">${esc(t.name)}</span>
+        </label>
+        ${tag((t.mcp_tool ? "MCP · " : "") + badge, read(t))}
+        ${auth ? `<small class="${granted ? "" : "error"}">${auth}</small>` : ""}
+        ${check ? probeSummary(check) : ""}
+      </div>
+      <div class="hub-actions">
+        ${admin() && t.requires_token ? btn(t.has_token ? "更新令牌" : "设置令牌", "", "toolToken:" + t.id, "blue") : ""}
+        ${admin() && canProbe(t) && granted ? btn(ui("验证查询", "Check lookup"), "activity", "hubProbe:" + t.id, "border") : ""}
+        ${!admin() && !granted ? `<small>${ui("请联系管理员授权", "Ask an admin for access")}</small>` : ""}
+      </div>
+      <div class="hub-more">
+        ${t.description ? `<p class="muted" translate="no">${esc(t.description)}</p>` : ""}
+        ${fieldHint(t)}
+        <details><summary>${ui("操作详情", "Action details")}</summary>
+          ${toolInfo(t)}<small>工具 ID　<code>${esc(t.id)}</code></small>
+          <div class="hub-actions">
+            ${granted ? btn("创建工作流", "workflow", "toolFlow:" + t.id, "border") : ""}
+            ${granted && read(t) ? btn("Agent 调用", "bot", "agentFlow:" + t.id, "border") : ""}
+            ${admin() ? btn("删除", "", "deleteTool:" + t.id, "error") : ""}
+          </div>
+        </details>
+      </div>
+    </article>`;
+  }
+  function refreshRows() {
+    $("hubSelection").innerHTML = summary();
+    $("hubResults").innerHTML = results();
+  }
+  function selectionIssue(list) {
+    if (list.some(demo) && list.some((t) => !demo(t)))
+      return ui("请分开设计本地模拟与真实业务。", "Keep simulations and live systems separate.");
+    if (list.filter((t) => !read(t)).length > 1)
+      return ui("每个流程只能选一个写入目标。请先取消原来的写入操作。", "Deselect the previous write first. Each workflow supports one write.");
+    if (list.length > 64) return ui("最多选择 64 个操作。", "Select at most 64 actions.");
+  }
+  document.addEventListener("input", (event) => {
+    const el = event.target;
+    if (el.closest("#hubProbe")) {
+      $("hubCheckResult").textContent = "";
+    } else if (el.id === "hubSearch" || el.id === "hubFilter") {
+      term = $("hubSearch").value;
+      filter = $("hubFilter").value;
+      $("hubResults").innerHTML = results();
+    } else if (el.name === "hubPick") {
+      if (el.checked) {
+        const next = registeredTool(el.value);
+        const issue = selectionIssue([...chosen(), next]);
+        if (issue) {
+          el.checked = false;
+          return notify(issue);
+        }
+        selection.add(el.value);
+      } else {
+        selection.delete(el.value);
+        if (!available(registeredTool(el.value))) el.disabled = true;
+      }
+      $("hubSelection").innerHTML = summary();
+      if (filter === "chosen") $("hubResults").innerHTML = results();
+    }
+  });
+
+  const cancel = () => btn("取消", "", "close", "border");
+  function nameDialog(t) {
+    showDialog(
+      ui("设置系统名称", "Name system"),
+      `<p class="story">${ui("团队会在以下地址的所有操作上看到这个名字。留空可恢复默认名称。", "This label applies to every action at this origin. Leave it blank to reset.")}</p>
+        <code class="hub-origin">${esc(origin(t))}</code>` +
+        field(ui("系统名称", "System name"),
+          `<input id="hubName" value="${esc(t.system_name || "")}" maxlength="48" autocomplete="off" placeholder="${ui("例如，客户管理系统", "e.g. Customer relationships")}">`),
+      cancel() + btn(ui("保存名称", "Save"), "check", "hubSaveName:" + t.id, "primary"),
+    );
+  }
+  function grantDialog(t) {
+    const targets = tools.filter((op) => key(op) === key(t) && op.requires_token);
+    showDialog(
+      ui("批量授权", "Manage access"),
+      `<div class="hub-grant">
+        <b translate="no">${esc(systemName(t))}</b><code class="hub-origin">${esc(origin(t))}</code>
+        <p>${ui("只勾选信任且共用同一令牌的操作。已设置的令牌将被替换。", "Only select trusted actions that use the same token. Existing tokens on selected actions will be replaced.")}</p>
+        <div>${targets.map((op) => `<label class="tool-check">
+          <input type="checkbox" name="hubGrant" value="${op.id}">
+          <span><b translate="no">${esc(op.name)}</b> · ${op.has_token ? ui("已设令牌", "Token set") : ui("待授权", "Token needed")}
+            <code>${esc(toolMethod(op) + " " + op.url + (op.mcp_tool ? " · " + op.mcp_tool : ""))}</code></span>
+        </label>`).join("")}</div>
+        ${tokenInput()}
+      </div>`,
+      (targets.some((op) => op.has_token) ? btn(ui("清空所选", "Revoke"), "", "hubRevoke:" + t.id, "error") : "") +
+        cancel() + btn(ui("授权所选", "Apply token"), "check", "hubSet:" + t.id, "primary"),
+    );
+  }
+  async function changeAccess(t, clear) {
+    const ids = all('input[name="hubGrant"]:checked').map((box) => box.value);
+    if (!ids.length || ids.length > 64)
+      throw Error(ui("请选择同一系统的 1 至 64 个操作。", "Select 1–64 actions at this origin."));
+    const token = clear ? "" : $("toolToken").value.trim();
+    if (!clear && !token) throw Error("请输入令牌。");
+    if (clear && !fmConfirm(ui(`确认清空所选 ${ids.length} 项的令牌？对应流程需要重新授权。`,
+        `Revoke access for ${ids.length} selected actions? Workflows using them will need authorization again.`))) return;
+    $("toolToken").value = "";
+    const result = await api("/tools/tokens", "PUT", { origin: origin(t), tool_ids: ids, token });
+    $("dialog").close();
+    resetFilter();
+    await navigate(6);
+    notify(clear ? ui(`已清空 ${result.updated} 项授权。`, `Revoked access for ${result.updated} actions.`)
+      : ui(`已为 ${result.updated} 项设置令牌。可验证查询操作。`, `Set tokens for ${result.updated} actions. Try a lookup check.`));
+  }
+
+  // HTTP GET can have path and query parameters with the same name.
+  // Use the published form controls, then restore each field's location.
+  function lookupFields(t) {
+    if (!t.request_schema) return [{ name: t.input_field, type: "string", schema: {}, required: true }];
+    const list = [];
+    for (const [group, spec] of Object.entries(t.request_schema)) {
+      for (const [name, schema] of Object.entries(spec.properties)) {
+        if (schema.const !== undefined || schema.enum?.length === 1) continue;
+        list.push({ name, type: schema.type, schema, group, field: name,
+          required: schema.default === undefined && (group === "path" || spec.required?.includes(name)) });
+      }
+    }
+    if (new Set(list.map((f) => f.name)).size !== list.length) {
+      for (const f of list) f.name = f.group + "." + f.field;
+    }
+    return list;
+  }
+  function lookupInput(t) {
+    const input_fields = lookupFields(t);
+    const raw = inputFields.questionFor({ input_fields, input_format: t.request_schema ? "json" : "text" });
+    if (!t.request_schema) return raw;
+    const values = JSON.parse(raw);
+    const groups = Object.create(null);
+    for (const { group, name, field } of input_fields) {
+      (groups[group] ??= Object.create(null))[field] = values[name];
+    }
+    if (Object.keys(t.request_schema).length === 1)
+      return JSON.stringify(Object.values(groups)[0] || {});
+    return JSON.stringify(groups);
+  }
+  function probeSummary(check) {
+    const label = check.ok ? ui("查询已验证", "Lookup verified") : ui("验证未通过", "Check failed");
+    const status = check.http_status ? ` · HTTP ${check.http_status}` : "";
+    return `<small class="${check.ok ? "ok" : "error"}">${label}${status} · ${esc(check.time)}</small>`;
+  }
+  function diagnosis(check) {
+    const status = check.http_status;
+    if (check.ok) return ui("本次查询成功。写入和其他操作需要分别确认。", "This lookup succeeded. Other actions and writes are unverified.");
+    if (status === 401 || status === 403) return ui("请检查令牌的有效期和查询权限。", "Check the token's expiry and read permissions.");
+    if (status === 404) return ui("请核对查询编号和操作地址。", "Check the record ID and endpoint.");
+    if (status === 429) return ui("对方系统限制了调用次数，请稍后再试。", "The system is rate limiting requests. Try again later.");
+    if (status >= 300 && status < 400) return ui("系统要求跳转。请改用最终地址并重新登记。", "Redirect blocked. Register the final endpoint.");
+    if (status >= 500) return ui("业务系统暂时异常，请联系维护人员。", "The system reported an error. Contact its operator.");
+    return ({
+      transport: ui("请求失败或超时，请检查地址、证书和服务状态。", "Connection failed or timed out. Check the address, certificate and service."),
+      pending: ui("系统已受理，尚未确认查询结果。", "The system accepted the request. The result is pending."),
+      business: ui("业务系统返回失败，请核对测试数据和权限。", "The system reported a business error. Check the record and permissions."),
+      format: ui("请核对返回的字段、结果路径和响应格式。", "Check the response format, fields and result pointer."),
+      html: ui("接口返回了网页，请核对地址和登录状态。", "Received a web page. Check the endpoint and authentication."),
+      response: ui("无法读取响应，请检查服务状态和响应大小。", "Check the service and response size."),
+      empty: ui("查询没有返回内容，请换一个已存在的编号。", "No data returned. Use an existing record."),
+    })[check.kind] || ui("请根据接口要求核对查询条件。", "Check the required lookup fields.");
+  }
+  function probeDialog(t) {
+    showDialog(
+      ui("验证查询", "Check lookup"),
+      `<div id="hubProbe">
+        <b translate="no">${esc(t.name)}</b><code class="hub-origin">GET ${esc(t.url)}</code>
+        <p>${ui("将向以上地址发送一次真实查询。请使用获准的测试数据，确认接口只读后再发送。验证仅展示状态，不保留查询内容。",
+          "Sends a real request. Use authorized test data and verify that the operation is read-only. Only status is shown. ForgeMind saves no query data.")}</p>
+        ${lookupFields(t).map(inputFields.control).join("")}
+        <div id="hubCheckResult" role="status"></div>
+      </div>`,
+      btn("关闭", "", "close", "border") +
+        btn(ui("发送只读查询", "Send lookup"), "activity", "hubCheck:" + t.id, "primary"),
+    );
+  }
+  async function checkLookup(t) {
+    const input = lookupInput(t);
+    const output = $("hubCheckResult");
+    q("#dialog .dialogError")?.remove();
+    const controls = all("#dialog input,#dialog select,#dialog textarea,#dialog button");
+    controls.forEach((el) => { el.disabled = true; });
+    if (checks.delete(t.id)) refreshRows();
+    output.textContent = ui("正在查询…", "Checking…");
+    let result;
+    try {
+      result = await api("/tools/" + t.id + "/probe", "POST", { input });
+    } finally {
+      controls.forEach((el) => { el.disabled = false; });
+      output.textContent = "";
+    }
+    const check = { ...result, time: new Date().toLocaleTimeString(fmLang === "en" ? "en-GB" : "zh-CN", { hour12: false }) };
+    checks.set(t.id, check);
+    refreshRows();
+    const fields = check.declared_fields && check.http_status === 200
+      ? ui(` · 匹配 ${check.matched_fields}/${check.declared_fields} 个声明字段`, ` · Matched ${check.matched_fields}/${check.declared_fields} declared fields`) : "";
+    output.innerHTML = probeSummary(check) + `<small> · ${check.ms} ms${fields}</small><p>${diagnosis(check)}</p>`;
+  }
+  async function action(action, id) {
+    if (action === "hubAll") {
+      resetFilter();
+      $("hubSearch").value = $("hubFilter").value = "";
+      refreshRows();
+    } else if (action === "hubReset") {
+      selection.clear();
+      refreshRows();
+    } else if (action === "hubResume" && designerAction.connecting()) {
+      await designerAction.openWithTools([]);
+    } else if (action === "hubDesign") {
+      const list = chosen();
+      const issue = selectionIssue(list);
+      if (issue) throw Error(issue);
+      if (!list.length || list.some((t) => !available(t)))
+        throw Error(ui("请选择已配置授权的操作。", "Choose actions with credentials configured."));
+      await designerAction.openWithTools([...selection]);
+    } else if (action.startsWith("hub")) {
+      const t = registeredTool(id);
+      if (!t || !admin() || reserved(t)) throw Error(ui("操作不可用。", "Action unavailable."));
+      switch (action) {
+        case "hubName": nameDialog(t); break;
+        case "hubSaveName":
+          await api("/tools/system", "PUT", { tool_id: id, origin: origin(t), name: $("hubName").value.trim() });
+          $("dialog").close();
+          resetFilter();
+          await navigate(6);
+          notify(ui("系统名称已保存。", "System name saved."));
+          break;
+        case "hubGrant": grantDialog(t); break;
+        case "hubSet":
+        case "hubRevoke": await changeAccess(t, action === "hubRevoke"); break;
+        case "hubProbe": probeDialog(t); break;
+        case "hubCheck": await checkLookup(t); break;
+        default: return false;
+      }
+    } else return false;
+    return true;
+  }
+  return { render, action, resetFilter };
 })();

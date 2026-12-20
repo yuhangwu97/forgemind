@@ -1,5 +1,7 @@
 //! Approval is a durable pause in a run. Claim it under a write transaction,
 //! then resume outside SQLite. A lost client connection must not cancel a write.
+mod recovery;
+mod stages;
 use crate::{
     App, Error, Flow, Reply, automation, graph::Action, missing, retrieval, runtime::Run, tools,
 };
@@ -9,9 +11,11 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
+pub(crate) use recovery::{Reconciliation, resolve};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
+pub(crate) use stages::{Review, Roster, check_reviewers};
 
 // Each live Studio instance holds a shared lock on this workspace. Only
 // when no other instance is active can an unfinished claim be classified
@@ -64,9 +68,12 @@ pub async fn waiting(State(app): State<App>) -> Reply {
     let summary = app
         .db(move |db| {
             Ok(db.query_row(
-                "SELECT count(*),max(id) FROM runs WHERE json_extract(data,'$.status')='waiting' AND (?1 IS NULL OR owner=?1)",
+                "SELECT count(*),max(id), coalesce(sum(
+                  coalesce(json_extract(data,'$.approval.stage_index'),0) +
+                  5*(coalesce(json_extract(data,'$.approval.attempt'),1)-1)),0)
+                 FROM runs WHERE json_extract(data,'$.status')='waiting' AND (?1 IS NULL OR owner=?1)",
                 [(user.role=="editor").then_some(user.name)],
-                |r| Ok(json!({"count":r.get::<_,i64>(0)?,"latest":r.get::<_,Option<i64>>(1)?})),
+                |r| Ok(json!({"count":r.get::<_,i64>(0)?,"latest":r.get::<_,Option<i64>>(1)?,"progress":r.get::<_,i64>(2)?})),
             )?)
         })
         .await?;
@@ -79,6 +86,11 @@ pub fn protected() -> bool {
 
 pub fn check_bindings(db: &Connection, flow: &Flow) -> Result<()> {
     if let Some(graph) = &flow.graph {
+        for node in &graph.nodes {
+            if let Action::Approval { prompt, .. } = &node.action {
+                check_reviewers(db, &prompt.stages, None)?;
+            }
+        }
         for (id, method) in graph.bindings() {
             let tool = tools::lookup(db, id)?;
             ensure!(
@@ -94,16 +106,27 @@ pub fn check_bindings(db: &Connection, flow: &Flow) -> Result<()> {
 // A publication has its own identity, even after re-publishing the same version.
 // Keep this key internal. Old, pre-approval run records need no migration.
 pub fn stored(run: &Run, release: &Option<String>) -> String {
+    let binding = run
+        .approval
+        .as_ref()
+        .filter(|a| run.status == "waiting" && a.review.attempt == 1)
+        .and_then(|a| a.notify.as_deref())
+        .and_then(automation::bot_binding);
+    store_with_binding(run, release, binding.as_deref())
+}
+
+// Never silently retarget the notification when the next stage opens.
+fn store_with_binding(run: &Run, release: &Option<String>, binding: Option<&str>) -> String {
     let mut data = json!(run);
     if run.approval.is_some() && release.is_some() {
         data["release"] = json!(release);
     }
     if run.status == "waiting"
-        && let Some(bot) = run.approval.as_ref().and_then(|a| a.notify.as_deref())
+        && let Some(target) = binding
     {
         // Internal only. record() strips this field and published receipts
         // never expose the workflow, pending approval or delivery metadata.
-        data["notify_binding"] = json!(automation::bot_binding(bot));
+        data["notify_binding"] = json!(target);
     }
     data.to_string()
 }
@@ -131,6 +154,15 @@ pub fn receipt(result: &Value) -> Value {
         "hits":if complete { result["hits"].clone() } else { json!([]) }});
     if complete && result["structured_output"].is_object() {
         public["structured_output"] = result["structured_output"].clone();
+    }
+    if let Ok(review) = Review::deserialize(&result["approval"]) {
+        review.progress(&mut public);
+        if complete
+            && review.external_reference.is_none()
+            && result["approval"]["write_receipt"]["http_status"] == 202
+        {
+            public["accepted"] = json!(true);
+        }
     }
     public
 }
@@ -161,6 +193,8 @@ pub async fn status(State(app): State<App>, Path((flow, id)): Path<(i64, i64)>) 
 #[serde(deny_unknown_fields)]
 pub struct Decision {
     approve: bool,
+    stage_index: Option<usize>,
+    attempt: Option<u32>,
     #[serde(default)]
     note: String,
     credential: Option<String>,
@@ -196,6 +230,10 @@ fn ready(
 // configuration never blocks the approved workflow or falls back to a new bot.
 fn claim_notice(run: &mut Run, binding: Option<&str>) -> Result<Option<String>> {
     let approval = run.approval.as_mut().context("缺少审批记录")?;
+    if approval.review.attempt > 1 {
+        // Recovery preserves the original delivery result, even when unknown.
+        return Ok(None);
+    }
     let Some(bot) = &approval.notify else {
         return Ok(None);
     };
@@ -221,18 +259,54 @@ fn claim_notice(run: &mut Run, binding: Option<&str>) -> Result<Option<String>> 
     Ok((status == "sending").then(|| bot.clone()))
 }
 
+// Keep the applicability rule identical for queue hints and actual claims.
+pub(crate) const CURRENT: &str = "EXISTS(SELECT 1 FROM workflows w WHERE w.id=runs.workflow
+    AND CASE WHEN runs.source='api'
+        THEN json_extract(w.published,'$.release')=json_extract(runs.data,'$.release')
+        ELSE w.version=runs.version END)";
+
+struct Snapshot {
+    run: Run,
+    release: Option<String>,
+    binding: Option<String>,
+    valid: bool,
+    owner: String,
+    reviewer: Option<String>,
+}
+
+fn load(db: &Connection, id: i64) -> Result<Option<Snapshot>> {
+    let Some((raw,valid,owner,reviewer)) = db.query_row(
+        &format!("SELECT data,{CURRENT},owner,reviewer FROM runs WHERE id=? AND json_type(data,'$.approval')='object'"),
+        [id], |r| Ok((r.get::<_,String>(0)?, r.get(1)?,r.get(2)?,r.get(3)?))
+    ).optional()? else {return Ok(None)};
+    let data: Value = serde_json::from_str(&raw)?;
+    Ok(Some(Snapshot {
+        release: data["release"].as_str().map(str::to_owned),
+        binding: data["notify_binding"].as_str().map(str::to_owned),
+        run: serde_json::from_value(data)?,
+        valid,
+        owner,
+        reviewer,
+    }))
+}
+
+fn authorize(credential: Option<&str>) -> Result<(), Error> {
+    // Local single-user by default. Never persist the optional reviewer token.
+    if protected()
+        && !std::env::var("FORGEMIND_APPROVER_TOKEN")
+            .is_ok_and(|secret| !secret.is_empty() && credential == Some(secret.as_str()))
+    {
+        return Err(Error(StatusCode::FORBIDDEN, "请输入正确的审批口令".into()));
+    }
+    Ok(())
+}
+
 pub async fn decision(
     State(app): State<App>,
     Path(id): Path<i64>,
     Json(input): Json<Decision>,
 ) -> Reply {
-    // Local single-user by default. Never persist the optional reviewer token.
-    if protected()
-        && !std::env::var("FORGEMIND_APPROVER_TOKEN")
-            .is_ok_and(|secret| !secret.is_empty() && input.credential.as_ref() == Some(&secret))
-    {
-        return Err(Error(StatusCode::FORBIDDEN, "请输入正确的审批口令".into()));
-    }
+    authorize(input.credential.as_deref())?;
     let note = input.note.trim().to_string();
     if note.chars().count() > 2000 {
         return Err(anyhow!("审批备注不能超过 2000 字").into());
@@ -249,7 +323,7 @@ pub async fn decision(
         None
     };
     // Once the transaction commits, finish even if a browser tab is closed.
-    let reviewer = crate::auth::principal();
+    let user = crate::auth::current();
     let account_app = app.clone();
     tokio::spawn(async move {
         let _slot = slot;
@@ -257,21 +331,36 @@ pub async fn decision(
         let keys = app.tool_keys.clone().read_owned().await;
         let claimed = app.db(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let Some((raw,valid)) = tx.query_row(
-                "SELECT r.data,coalesce(CASE WHEN r.source='api'
-                   THEN json_extract(w.published,'$.release')=json_extract(r.data,'$.release')
-                   ELSE w.version=r.version END,0)
-                 FROM runs r LEFT JOIN workflows w ON w.id=r.workflow
-                 WHERE r.id=? AND json_extract(r.data,'$.status')='waiting'",
-                [id], |r| Ok((r.get::<_,String>(0)?, r.get::<_,bool>(1)?))
-            ).optional()? else { return Ok(None) };
-            let mut data:Value = serde_json::from_str(&raw)?;
-            let release = data.as_object_mut().and_then(|d|d.remove("release")).and_then(|v| v.as_str().map(String::from));
-            let binding=data.as_object_mut().and_then(|d|d.remove("notify_binding"));
-            let mut run:Run = serde_json::from_value(data)?;
+            let Some(Snapshot { mut run, release, binding, valid, owner, .. }) = load(&tx,id)?
+                .filter(|record| record.run.status == "waiting")
+                else { return Ok(Err(Error(StatusCode::CONFLICT,"这条申请已处理或不存在，请刷新列表".into()))) };
+            let a = run.approval.as_mut().context("缺少审批记录")?;
+            let review = &mut a.review;
+            if input.stage_index.map_or(review.stages.len()>1, |n| n != review.stage_index)
+                || input.attempt.unwrap_or(1) != review.attempt {
+                return Ok(Err(Error(StatusCode::CONFLICT, "审批级别或处理轮次已变化，请刷新后重新核对".into())));
+            }
+            let cancel = review.can_cancel(Roster::for_admin(&tx, &user)?.as_ref(), &owner);
+            if cancel {
+                ensure!(!approve && !note.is_empty(), "审批人配置已失效，管理员仅可填写原因并拒绝申请");
+            } else if !review.can_decide(&user,&owner) || user.team && !stages::active(&tx, &user.name)? {
+                return Ok(Err(Error(StatusCode::FORBIDDEN, "请由本级审批人员处理，申请人和同轮已审批人员不能参与".into())));
+            }
             let mut key = String::new();
             if approve {
                 ensure!(valid, "工作流已修改、撤回或重新发布。请拒绝旧申请并重新提交");
+                check_reviewers(&tx, &review.stages, Some(&owner))?;
+            }
+            review.vote(user.name.clone(), approve, note.clone(), stages::now()?);
+            if approve && !review.last() {
+                review.stage_index += 1;
+                let raw = store_with_binding(&run,&release,binding.as_deref());
+                tx.execute("UPDATE runs SET data=?,reviewer=? WHERE id=?",params![raw,user.name,id])?;
+                tx.commit()?;
+                return Ok(Ok(None));
+            }
+            if approve {
+                ensure!(review.approved(), "审批记录与流程级别不匹配，无法执行");
                 if let Some(provider) = &run.provider {
                     let selected = crate::providers::resolve(&tx, run.provider_route, default, &keys, true)?;
                     ensure!(provider == &selected.provider, "模型配置已变更，无法继续执行");
@@ -288,15 +377,12 @@ pub async fn decision(
                 approval.write_receipt = approval.tool.as_ref()
                     .and_then(|tool| tools::WriteReceipt::pending(tool, id));
             }
-            let notice=claim_notice(&mut run,binding.as_ref().and_then(Value::as_str))?;
-            tx.execute("UPDATE runs SET data=?,reviewer=? WHERE id=?",params![stored(&run,&release),reviewer,id])?;
+            let notice=claim_notice(&mut run,binding.as_deref())?;
+            tx.execute("UPDATE runs SET data=?,reviewer=? WHERE id=?",params![stored(&run,&release),user.name,id])?;
             tx.commit()?;
-            Ok(Some((run,release,notice,key)))
-        }).await?;
-        let Some((mut run,release,notice,key)) = claimed else {
-            return Err(Error(StatusCode::CONFLICT,"这条申请已处理或不存在，请刷新列表".into()))
-        };
-        if approve {
+            Ok(Ok(approve.then_some((run,release,notice,key))))
+        }).await??;
+        if let Some((mut run,release,notice,key)) = claimed {
             // Notify about approval, not business success. The two requests
             // can proceed independently. The robot never gets business data.
             if let Some(bot)=notice {
@@ -318,7 +404,7 @@ pub async fn decision(
                 Ok(())
             }).await?;
         }
-        Ok(())
+        Ok::<(),Error>(())
     }).await.context("审批任务中断，请核实外部系统，勿重复提交")??;
     // The caller's task-local identity is available on this task.
     crate::history::record(State(account_app), Path(id)).await

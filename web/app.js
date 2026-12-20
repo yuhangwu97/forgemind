@@ -675,7 +675,7 @@ function guideOptions() {
  <h3>2　选择工作流</h3><p class="empty">通过左上角切换。固定检索适合根据资料作答。自主检索额外调用支持工具的模型。原文检索直接展示片段。在编排中设置关键词、语义或混合检索，并指定允许检索的文档。</p>
  <h3>3　试用条件分支</h3><p class="empty">在「工作流 → 模板」中创建「工单分流」，分别输入“补开发票”和“修改地址”。点击节点修改规则、插入步骤或重新连线。保存版本后试运行。</p>
  <h3>4　运行与核对</h3><p class="empty">发送问题，核对回答、引用和轨迹。默认单次运行。选择「新建会话」可让模型参考之前成功的问答。</p>
- <h3>5　接入业务 API</h3><p class="empty">在「业务工具」导入 OpenAPI、连接 MCP 或手动注册接口。在画布中插入「多工具 Agent」「变量映射」或「结构化输出」。写入前请在「人工审批」核对请求，试运行也可能操作外部系统。</p>
+ <h3>5　接入业务 API</h3><p class="empty">在「连接器中心」导入 OpenAPI、连接 MCP 或手动注册接口。在画布中插入「多工具 Agent」「变量映射」或「结构化输出」。写入前请在「人工审批」核对请求，试运行也可能操作外部系统。</p>
  <h3>6　自动运行</h3><p class="empty">发布工作流后，在「自动化」绑定发布版本，选择 Webhook、按间隔或每日定时，可选群机器人通知。重新发布后请创建新的触发器。</p>
  <h3>${ui("7　排查失败与恢复版本", "7　Diagnose failures and restore versions")}</h3><p class="empty">${ui("在「运行看板」点开失败记录，选择「调试助手」查看失败节点与修复建议。通过工作流顶部的「版本」对比、复制或恢复草稿。修复和恢复都不会自动发布。", "Open a failure in Dashboard and choose Debug assistant. Use Versions in the workflow toolbar to compare, copy or restore drafts. Fixes and restores never auto-publish.")}</p>
  <small>记录会保存问题、回答、命中的原文片段与流程快照。删除资料后，已有快照仍保留，需在运行记录中单独删除。</small>`,

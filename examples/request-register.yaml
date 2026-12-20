@@ -1,0 +1,33 @@
+openapi: 3.0.3
+info:
+  title: 客户需求台账
+  version: 1.0.0
+servers:
+  - url: http://127.0.0.1:18873
+security:
+  - registerKey: []
+components:
+  securitySchemes:
+    registerKey:
+      type: http
+      scheme: bearer
+paths:
+  /requests/{request_id}:
+    get:
+      summary: 查询客户需求
+      description: 按需求编号查找客户提出的需求，返回对应项目和需求标题。
+      parameters:
+        - name: request_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 需求关联的项目和标题
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project_id: {type: string}
+                  title: {type: string}

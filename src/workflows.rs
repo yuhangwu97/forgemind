@@ -24,6 +24,7 @@ pub fn routes() -> Router<App> {
         .route("/api/flows/{id}/publish", put(publish))
         .route("/api/published", get(published))
         .route("/api/published/{id}", get(published_app))
+        .route("/api/published/{id}/requests", get(my_requests))
 }
 
 #[derive(Deserialize)]
@@ -228,6 +229,35 @@ async fn published(State(app): State<App>) -> Reply {
     Ok(Json(json!(list)))
 }
 
+// A user's applications can be reopened after leaving the form. Match the
+// exact publication and owner, just like the individual receipt endpoint.
+async fn my_requests(State(app): State<App>, Path(id): Path<i64>) -> Reply {
+    let owner = crate::auth::principal();
+    let requests = app.db(move |db| {
+        let mut query = db.prepare(
+            "SELECT r.id,r.created,r.data FROM runs r JOIN workflows w ON w.id=r.workflow
+             WHERE w.id=? AND r.source='api' AND r.owner=?
+             AND json_type(r.data,'$.approval')='object'
+             AND json_extract(w.published,'$.release')=json_extract(r.data,'$.release')
+             ORDER BY r.id DESC LIMIT 30",
+        )?;
+        let mut rows = query.query(params![id, owner])?;
+        let mut requests = Vec::new();
+        while let Some(row) = rows.next()? {
+            let run: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+            let public = crate::approvals::receipt(&run);
+            requests.push(json!({
+                "id": row.get::<_,i64>(0)?, "created": row.get::<_,i64>(1)?,
+                "question": run["question"], "status": public["status"],
+                "stage_label": public["stage_label"], "external_reference": public["external_reference"],
+                "accepted": public["accepted"],
+            }));
+        }
+        Ok(requests)
+    }).await?;
+    Ok(Json(json!(requests)))
+}
+
 async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
     let info = app
         .db(move |db| {
@@ -248,6 +278,7 @@ async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
                     notice.push_str("输入可能发送给业务接口。");
                 }
                 if r.get::<_, bool>(3)? {
+                    info["has_review"] = json!(true);
                     notice.push_str("等待审批时请勿重复提交。");
                 }
                 if !notice.is_empty() {
@@ -257,6 +288,14 @@ async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
             }).optional()? else { return Ok(None) };
             // Use the published snapshot, even while someone edits a draft.
             let flow: Flow = serde_json::from_str(&raw)?;
+            if let Some(stages) = flow.graph.as_ref().and_then(|graph| {
+                graph.nodes.iter().find_map(|node| match &node.action {
+                    crate::graph::Action::Approval { prompt, .. } => Some(&prompt.stages),
+                    _ => None,
+                })
+            }) {
+                info["review_steps"] = json!(stages.iter().map(|s| &s.label).collect::<Vec<_>>());
+            }
             if flow.graph.is_some()
                 && let Some(form) = crate::designer::published_form(&flow, &crate::tools::catalog(db)?)
             {

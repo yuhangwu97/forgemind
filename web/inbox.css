@@ -258,3 +258,37 @@
   .fm-inbox .inbox-entry button { grid-area: 4 / 2; min-height: 42px; }
   .fm-inbox .inbox-filters input { flex-basis: 100%; max-width: none; }
 }
+.review-path, .recovery {
+  margin: 14px 0; padding: 14px; border-radius: 10px;
+  border: 1px solid var(--line); font-size: 14px; line-height: 1.6;
+  overflow-wrap: anywhere; background: var(--bg); color: var(--ink);
+}
+.review-path ol { margin: 0; padding: 0; list-style: none; }
+.review-path li { display: flex; align-items: baseline; gap: 10px; color: var(--muted); }
+.review-path li + li { margin-top: 8px; }
+.review-path li > span {
+  display: grid; place-items: center; flex: none; width: 23px; height: 23px;
+  font-size: 12px; background: var(--sub, var(--wash)); border-radius: 50%;
+}
+.review-path li.current { color: var(--blue); }
+.review-path li.current > span { background: var(--blue); color: var(--bg); }
+.review-path li.passed { color: var(--ok, #13855a); }
+.review-path li small { margin-left: 10px; color: var(--muted); font-size: 13px; white-space: pre-wrap; }
+.review-path details { margin-top: 8px; color: var(--muted); }
+.review-path summary { color: var(--blue); cursor: pointer; }
+.recovery { border-color: var(--blue); }
+.recovery label { display: block; margin-top: 10px; }
+.recovery label[hidden] { display: none; }
+.recovery :is(input:not([type=checkbox]), textarea, select) {
+  display: block; width: 100%; color: var(--ink); background: var(--bg); font: inherit;
+  border: 1px solid var(--stroke, var(--line)); padding: 8px; margin: 6px 0 0; border-radius: 7px;
+}
+.recovery input[type=checkbox] {
+  display: inline; margin: 0 7px 0 0; vertical-align: middle;
+  width: 17px; height: 17px; min-height: 0; accent-color: var(--blue);
+}
+@media (max-width: 540px) {
+  .review-path li small { display: block; margin: 0; }
+  .team-shell #decision footer { gap: 6px; }
+  .team-shell #decision footer button { font-size: 14px; padding-inline: 9px; }
+}

@@ -1,6 +1,7 @@
 use crate::{
     App,
-    graph::{self, Action, Graph, Node, Variables},
+    approvals::{Reconciliation, Review},
+    graph::{self, Action, ApprovalPrompt, Graph, Node, Variables},
     model, rag,
     retrieval::{self, Mode},
     tools,
@@ -110,6 +111,10 @@ struct Event {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Approval {
+    #[serde(flatten)]
+    pub review: Review,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recoveries: Vec<Reconciliation>,
     pub node_id: String,
     pub next: String,
     pub text: String,
@@ -275,12 +280,38 @@ impl Run {
         Ok(())
     }
 
+    // Recovery resumes the original, immutable request from its approval
+    // barrier. Keep failed events, and create a new one for this attempt.
+    pub fn reopen(&mut self) -> Result<()> {
+        let a = self.approval.as_mut().context("缺少审批记录")?;
+        ensure!(
+            self.status == "failed" && a.decision == Some(true),
+            "此运行不可重开"
+        );
+        a.review.attempt += 1;
+        a.review.stage_index = 0;
+        a.decision = None;
+        a.decided_at = None;
+        a.note.clear();
+        self.status = "waiting".into();
+        self.answer.clear();
+        self.error = None;
+        self.structured_output = None;
+        self.events.push(Event {
+            node_id: Some(a.node_id.clone()),
+            step: "approval".into(),
+            ms: 0,
+            detail: "已人工核实未写入，等待重新审批".into(),
+        });
+        Ok(())
+    }
+
     async fn pause(
         &mut self,
         app: &App,
         graph: &Graph,
         node: &Node,
-        prompt: &str,
+        prompt: &ApprovalPrompt,
         notify: Option<&str>,
         frame: Frame,
     ) -> Result<()> {
@@ -305,7 +336,9 @@ impl Run {
             searched: frame.searched,
             vars: frame.vars,
             structured: frame.structured,
-            prompt: prompt.into(),
+            prompt: prompt.prompt.clone(),
+            review: Review::new(prompt.stages.clone()),
+            recoveries: Vec::new(),
             notify: notify.map(String::from),
             notification_status: notify.map(|bot| {
                 if crate::automation::bot_ready(bot) {
@@ -349,7 +382,9 @@ impl Run {
             .find(|n| n.id == a.node_id)
             .context("审批节点不存在")?;
         ensure!(
-            matches!(&node.action, Action::Approval { prompt, notify } if prompt == &a.prompt && notify == &a.notify)
+            matches!(&node.action, Action::Approval { prompt, notify }
+                if prompt.prompt == a.prompt && prompt.stages == a.review.stages && notify == &a.notify)
+                && a.review.approved()
                 && node.next == a.next,
             "审批节点与运行快照不匹配"
         );

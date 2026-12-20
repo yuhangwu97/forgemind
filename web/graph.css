@@ -198,3 +198,5 @@
   display: block;
   margin-top: 10px;
 }
+.g-review { display: flex; gap: 8px; flex-wrap: wrap; }
+.g-review .field { flex: 1 1 112px; min-width: 0; }

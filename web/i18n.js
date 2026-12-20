@@ -392,8 +392,8 @@ Object.assign(window.fmEnglish, {
   "发送问题，核对回答、引用和轨迹。默认单次运行。选择「新建会话」可让模型参考之前成功的问答。":
     "Check the answer, citations and trace. Runs are independent by default. Choose New chat to use earlier successful turns.",
   "5　接入业务 API": "5　Connect APIs",
-  "在「业务工具」导入 OpenAPI、连接 MCP 或手动注册接口。在画布中插入「多工具 Agent」「变量映射」或「结构化输出」。写入前请在「人工审批」核对请求，试运行也可能操作外部系统。":
-    "In Business tools, import OpenAPI, connect MCP or register an endpoint. Add an agent, field mapping or JSON output on the canvas. Inspect proposed writes in Human review. Test runs can call real services.",
+  "在「连接器中心」导入 OpenAPI、连接 MCP 或手动注册接口。在画布中插入「多工具 Agent」「变量映射」或「结构化输出」。写入前请在「人工审批」核对请求，试运行也可能操作外部系统。":
+    "In Connectors, import OpenAPI, connect MCP or register an endpoint. Add an agent, field mapping or JSON output on the canvas. Inspect proposed writes in Human review. Test runs can call real services.",
   "6　自动运行": "6　Automate a workflow",
   "发布工作流后，在「自动化」绑定发布版本，选择 Webhook、按间隔或每日定时，可选群机器人通知。重新发布后请创建新的触发器。":
     "Publish, then bind a webhook, interval or daily trigger in Automations. Add a group notification if needed. Create a new trigger after republishing.",

@@ -39,7 +39,7 @@ Object.assign(window.fmEnglish, {
   "令牌仅保存在运行时内存中，重启后需要重新设置。":
     "Tokens stay in memory. Set them again after restarting.",
   "需要 Bearer 令牌": "Requires a Bearer token",
-  "尚未授权，请先在工具管理中设置令牌。": "Set a token in Business tools before using this tool.",
+  "请联系管理员在连接器中心设置令牌。": "Ask an administrator to add a token in Connectors.",
   "设置令牌": "Set token",
   "更新令牌": "Update token",
   "清空令牌": "Clear token",
@@ -139,8 +139,8 @@ Object.assign(window.fmEnglish, {
   "请选择或粘贴接口文档。": "Choose or paste an API specification.",
   "文档超过 1 MiB。": "The specification exceeds 1 MiB.",
   "解析中…": "Parsing…",
-  "请逐项核对地址和参数。勾选后可以修改工具设置，令牌需在导入后单独配置。":
-    "Review each endpoint and its parameters. Select an operation to edit its settings. Set tokens separately after import.",
+  "请逐项核对地址和参数。勾选后可以修改工具设置，导入后可为同一系统的操作批量设置令牌。":
+    "Review each endpoint and its parameters. Select an operation to edit its settings. After import, set a shared token for selected actions at the same origin.",
   "导入所选工具": "Import selected tools",
   "此操作暂不支持导入。": "This operation cannot be imported yet.",
   "JSON 模板": "JSON template",

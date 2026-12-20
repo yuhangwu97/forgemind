@@ -612,7 +612,8 @@ pub(super) fn insert(
             prompt: format!(
                 "请核对并批准「{}」的请求。 / Review and approve this request.",
                 tool.name
-            ),
+            )
+            .into(),
             notify: None,
         });
     }

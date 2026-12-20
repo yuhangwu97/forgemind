@@ -10,7 +10,7 @@ const inputFields = (() => {
     id: "编号", title: "标题", name: "名称", goal: "目标", criteria: "验收条件",
     description: "说明", amount: "金额", quantity: "数量", message: "消息",
     email: "邮箱", reason: "原因", date: "日期", status: "状态", content: "内容",
-    customer_id: "客户编号", project_id: "项目编号", order_id: "订单编号",
+    request_id: "需求编号", customer_id: "客户编号", project_id: "项目编号", order_id: "订单编号",
   };
   const label = ({ name }) => ui(Object.hasOwn(labels, name) ? labels[name] : name, name);
   function optionsOf(field) {

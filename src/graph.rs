@@ -36,6 +36,69 @@ pub struct JsonField {
     pub value: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalStage {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+}
+
+// One gate keeps the frozen request and its sequence of reviews together.
+// Existing workflows serialize to the original prompt/notify shape.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalPrompt {
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<ApprovalStage>,
+}
+
+impl From<String> for ApprovalPrompt {
+    fn from(prompt: String) -> Self {
+        Self {
+            prompt,
+            stages: Vec::new(),
+        }
+    }
+}
+
+impl From<&str> for ApprovalPrompt {
+    fn from(prompt: &str) -> Self {
+        prompt.to_owned().into()
+    }
+}
+
+impl ApprovalPrompt {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.prompt.trim().is_empty() && self.prompt.chars().count() <= 2000,
+            "审批说明应为 1 到 2000 字"
+        );
+        ensure!(self.stages.len() <= 5, "一个审批节点最多设置五级审批");
+        let mut assigned = HashSet::new();
+        for stage in &self.stages {
+            ensure!(
+                (1..=48).contains(&stage.label.chars().count())
+                    && stage.label.trim() == stage.label
+                    && !stage.label.chars().any(char::is_control),
+                "审批级别名称应为 1 到 48 字，不含首尾空格或控制字符"
+            );
+            if let Some(name) = &stage.reviewer {
+                ensure!(
+                    (1..=48).contains(&name.len())
+                        && name.bytes().all(|b| b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || b"_-.".contains(&b)),
+                    "请使用有效的团队审批账号"
+                );
+                ensure!(assigned.insert(name), "不同审批级别不能指定同一账号");
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -69,7 +132,8 @@ pub enum Action {
         fields: Vec<JsonField>,
     },
     Approval {
-        prompt: String,
+        #[serde(flatten)]
+        prompt: ApprovalPrompt,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notify: Option<String>,
     },
@@ -188,10 +252,7 @@ impl Action {
                 }
             }
             Self::Approval { prompt, notify } => {
-                ensure!(
-                    !prompt.trim().is_empty() && prompt.chars().count() <= 2000,
-                    "审批说明应为 1 到 2000 字"
-                );
+                prompt.validate()?;
                 ensure!(
                     notify
                         .as_deref()

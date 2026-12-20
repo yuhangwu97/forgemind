@@ -150,15 +150,23 @@
       a = run.approval;
     if (!a) throw Error(t("审批记录不存在，请刷新。", "Approval record no longer available. Refresh the list."));
     const waiting = run.status === "waiting";
-    current = waiting ? id : null;
+    const canDecide = waiting && run.can_decide;
+    current = canDecide || run.can_recover ? run : null;
     el("reviewTitle").textContent = waiting ? t("审核请求", "Review request") : workflowStatus(run);
-    el("workflowChoices").disabled = el("workflowChoices").hidden = !waiting;
-    el("decline").hidden = el("accept").hidden = !waiting;
+    el("workflowChoices").disabled = el("workflowChoices").hidden = !canDecide;
+    el("credential").hidden = el("credential").disabled = !run.approver_protected;
+    document.querySelector('label[for="credential"]').hidden = !run.approver_protected;
+    el("decline").hidden = !canDecide;
+    el("accept").hidden = !current;
+    el("accept").textContent = run.can_recover ? t("确认核对结果", "Confirm outcome") : businessInbox.approveLabel(run);
     el("cancel").textContent = t("关闭", "Close");
     const body = el("payload");
     body.replaceChildren();
     text(body, "h3", run.flow.name + " · v" + run.version + " · #" + id).translate = false;
     text(body, "small", t("提交人", "Submitted by") + " · " + run.owner).translate = false;
+    const progress = businessInbox.progressPanel(run);
+    if (progress) body.append(progress);
+    if (waiting && !canDecide) text(body, "p", t("请等待当前审批人处理。", "Waiting for the assigned reviewer."));
     const write = writePanel(run, true);
     if (write) body.append(write);
     else {
@@ -175,15 +183,22 @@
       text(body, "p", notice.label);
       text(body, "pre", notice.text).translate = false;
     }
-    if (!waiting) {
+    if (!waiting && !a.stages?.length) {
       text(body, "h3", t("审批结果", "Review outcome"));
       text(body, "p", [run.reviewer, a.decision == null ? "" : a.decision
         ? t("已通过", "Approved") : t("已拒绝", "Rejected"), formatTime(a.decided_at)].filter(Boolean).join(" · "));
       if (a.note) text(body, "p", a.note).translate = false;
+    }
+    if (!waiting) {
       if (run.error) text(body, "pre", run.error);
       if (run.answer && !write) text(body, "pre", run.answer);
       if (run.status === "processing")
         text(body, "p", t("正在执行。请核对原单，勿重复提交。", "Processing. Check the original request before any further action."));
+    }
+    const recovery = businessInbox.recoveryPanel(run, run.approver_protected);
+    if (recovery) {
+      body.append(recovery);
+      businessInbox.bindRecovery(body);
     }
     el("decision").reset();
     el("reviewError").textContent = "";
@@ -224,32 +239,41 @@
   el("refresh").onclick = () => load().catch(error);
   el("cancel").onclick = () => el("details").close();
   el("details").oncancel = (e) => { if (el("cancel").disabled) e.preventDefault(); };
-  el("details").onclose = () => { el("credential").value = ""; };
+  el("details").onclose = () => {
+    el("credential").value = "";
+    el("payload").replaceChildren();
+    current = null;
+  };
   // Enter in the credential field must not pick the first decision button.
-  el("credential").onkeydown = (e) => { if (e.key === "Enter") e.preventDefault(); };
+  el("decision").onkeydown = (e) => {
+    if (e.key === "Enter" && e.target.tagName === "INPUT") e.preventDefault();
+  };
   el("decision").onsubmit = async (e) => {
     e.preventDefault();
     if (!e.submitter || e.submitter.disabled || e.submitter.hidden || !current) return;
     const controls = el("decision").querySelectorAll("button");
     controls.forEach((b) => (b.disabled = true));
     try {
+      const path = "runs/" + current.id;
+      const body = current.can_recover ? businessInbox.recoveryBody(current, el("payload")) : {
+        ...businessInbox.decisionKey(current), approve: e.submitter.value === "yes",
+        credential: el("credential").value, note: el("note").value,
+      };
       let result;
       try {
-        result = await call("runs/" + current + "/decision", "POST", {
-          approve: e.submitter.value === "yes",
-          credential: el("credential").value,
-          note: el("note").value,
-        });
+        result = await call(path + (current.can_recover ? "/recovery" : "/decision"), "POST", body);
       } catch (original) {
         // A lost response can hide a successful decision. Read once, never retry a write.
-        result = await call("runs/" + current).catch(() => null);
-        if (!result || result.status === "waiting") throw original;
+        result = await call(path).catch(() => null);
+        if (!businessInbox.changed(current, result)) throw original;
       }
       el("details").close();
       const notice = fmApprovalNotice(result.approval, result.id);
       const delivery = el("delivery");
       delivery.textContent = ["#" + result.id, workflowStatus(result), notice?.title,
         notice?.label].filter(Boolean).join(" · ");
+      const progress = businessInbox.progressPanel(result);
+      if (progress) delivery.append(progress);
       const write = writePanel(result);
       if (write) delivery.append(write);
       await load().catch(error);

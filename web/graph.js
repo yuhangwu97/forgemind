@@ -145,6 +145,7 @@ window.GraphCanvas = (() => {
       case "generate":
         return (entry.provider || state.provider).model;
       case "approval":
+        if (n.stages?.length) return n.stages.map((s) => s.label).join(" → ");
         return n.notify ? fmBotName(n.notify) + " · " + n.prompt : n.prompt;
       case "agent":
         if (!n.tool_ids.length) return "请先选择只读工具";
@@ -324,6 +325,32 @@ window.GraphCanvas = (() => {
         : "")
     );
   }
+  function approvalFields(n) {
+    const stages = n.stages || [];
+    const members = state.reviewers || [];
+    const choices = [[0, ui("单级 · 任一审批员", "Single · any reviewer")],
+      ...[1, 2, 3, 4, 5].map((count) => [count, ui("按顺序 · " + count + " 级", "Sequential · " + count)])];
+    return field(ui("审批方式", "Review order"), select("reviewCount", choices, stages.length),
+      state.me.team ? ui("分级后申请人不能自批，每级由不同的人处理。", "Separate reviewers, excluding the applicant.")
+        : ui("本地工作区可逐级体验。", "Local mode can review every step.")) +
+      '<div id="graphStages">' + stages.map((step, i) => {
+        const title = ui("第 " + (i + 1) + " 级", "Stage " + (i + 1));
+        const people = members.map((m) => [m, m]);
+        if (step.reviewer && !members.includes(step.reviewer))
+          people.push([step.reviewer, step.reviewer + ui("（不可用）", " (unavailable)")]);
+        return '<div class="g-review">' + field(title,
+          '<input maxlength="48" value="' + esc(step.label) + '">') +
+          (state.me.team ? field(ui("审批人", "Reviewer"),
+            select("graphReviewer" + i, [["", ui("任一审批员", "Any reviewer")], ...people], step.reviewer || "")) : "") +
+          '</div>';
+      }).join("") + '</div>';
+  }
+  function readReviewers() {
+    return all("#graphStages .g-review").map((row) => {
+      const reviewer = row.querySelector("select")?.value;
+      return { label: row.querySelector("input").value.trim(), ...(reviewer ? { reviewer } : {}) };
+    });
+  }
   function editor(flow, i) {
     const list = allNodes(flow),
       n = list[i],
@@ -339,7 +366,7 @@ window.GraphCanvas = (() => {
       body =
         '<p class="story">返回当前文本以及最近一次检索的片段。若要调整排版，可在前一个节点的连线上插入文本模板。</p>';
     if (k === "approval")
-      body = field(
+      body = '<div id="approvalFields">' + approvalFields(n) + "</div>" + field(
         "审批说明",
         `<textarea id="graphPrompt" rows="5" maxlength="2000">${esc(n.prompt)}</textarea>`,
         "运行到这里时暂停。拒绝会结束本次运行，批准后继续执行。写入工具必须紧跟此节点。",
@@ -436,6 +463,9 @@ window.GraphCanvas = (() => {
     if (n.kind === "template") n.text = $("graphText").value;
     if (n.kind === "approval") {
       n.prompt = $("graphPrompt").value;
+      const stages = readReviewers();
+      if (stages.length) n.stages = stages;
+      else delete n.stages;
       if ($("graphNotify").value) n.notify = $("graphNotify").value;
       else delete n.notify;
     }
@@ -461,6 +491,19 @@ window.GraphCanvas = (() => {
     }
   }
   document.addEventListener("input", (e) => {
+    if (e.target.id === "reviewCount") {
+      const count = +e.target.value;
+      const stages = readReviewers().slice(0, count);
+      while (stages.length < count)
+        stages.push({ label: ui("第 " + (stages.length + 1) + " 级审批", "Review " + (stages.length + 1)) });
+      $("approvalFields").innerHTML = approvalFields({ stages });
+      // The original select has been detached, so propagate one editor update.
+      const editor = q(".graph-editor");
+      read(f, +editor.dataset.editor);
+      markEdited();
+      drawGraph();
+      return;
+    }
     if (e.target.closest("#agentTools")) {
       const count = all("#agentTools input:checked").length;
       $("agentCount").textContent = count + " / 8";

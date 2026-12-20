@@ -151,6 +151,24 @@
       .actions small { flex: 1; font-size: inherit }
       .actions button { font-size: 13px; color: var(--muted) }
       .actions svg { width: 16px }
+      .actions .progress, #myRequests, #mode { color: var(--blue); background: var(--wash); }
+      #requestBar { justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--line) }
+      #requestList { overflow-y: auto; max-height: 58dvh; margin-top: 10px }
+      #requestList button { display: grid; text-align: left; justify-content: stretch; width: 100%;
+        border-bottom: 1px solid var(--line); padding: 12px; gap: 4px }
+      #requestList span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 }
+      #requestList small, #requestDialog p { color: var(--muted); font-size: 13px }
+      #requestList b { color: var(--blue); font-weight: 600 }
+      .review-steps { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; list-style: none; margin: 16px 0 }
+      #intro .review-steps { justify-content: center }
+      .review-steps li { color: var(--muted); background: var(--sub); padding: 4px 10px; border-radius: 7px; font-size: 13px }
+      .review-steps .active { color: var(--blue); background: var(--wash); font-weight: 600 }
+      .review-steps .done { color: light-dark(#12644f, #90e2cc) }
+      .review-steps .rejected { color: var(--error) }
+      .request-outcome { display: block; font-size: 15px; margin: 10px 0 6px; color: var(--blue) }
+      #requestBar small { font-size: 13px; color: var(--muted) }
+      #mode { background: none; margin: auto; display: flex; font-size: 13px }
+      #parameters code { display: none }
       footer { padding: 16px 4px calc(12px + env(safe-area-inset-bottom)) }
       form {
         background: var(--bg);
@@ -276,6 +294,10 @@
       </button>
     </header>
     <main>
+      <nav id="requestBar" class="row" hidden>
+        <small id="requestHint"></small>
+        <button id="myRequests" type="button"></button>
+      </nav>
       <nav class="row" id="sessions" aria-label="会话">
         <select id="session" aria-label="切换会话" disabled>
           <option value="">单次提问</option>
@@ -301,6 +323,7 @@
           <button id="refresh">重新加载应用</button>
         </div>
         <button type="button" hidden id="fill"></button>
+        <button type="button" hidden id="mode"></button>
         <form>
           <textarea id="question" aria-label="你的问题" placeholder="输入你的问题…" rows="2" required disabled></textarea>
           <div class="row">
@@ -324,6 +347,11 @@
         <button id="close">关闭</button>
       </div>
       <p id="excerpt"></p>
+    </dialog>
+    <dialog id="requestDialog" aria-labelledby="requestTitle">
+      <div class="row"><h2 id="requestTitle"></h2><button type="button" id="closeRequests"></button></div>
+      <p id="requestNote"></p>
+      <section id="requestList" aria-live="polite"></section>
     </dialog>
     <dialog id="formDialog" aria-labelledby="fieldTitle">
       <h2 id="fieldTitle"></h2>

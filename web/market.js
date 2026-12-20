@@ -91,15 +91,15 @@ const appMarket = (() => {
     return `<header class="market-launch">
       <div>
         <h2>${ui("创建工作流", "Create a workflow")}</h2>
-        <p>${ui("用一句话描述任务，选择业务接口。核对流程后填写参数，写入前由人审批。",
-          "Describe your task, select tools and fill in the inputs. A person reviews each write.")}</p>
+        <p>${ui("说清楚从哪里查、交给谁审批、最后要办什么。可以继续对话修改，确认后再交给团队用。",
+          "Describe the source, reviewers and action. Refine the plan together before sharing it.")}</p>
         <div class="flex">
-          ${btn(ui("描述需求", "Describe a task"), "spark", "designer", "primary")}
+          ${btn(ui("对话创建", "Design in chat"), "spark", "designer", "primary")}
           ${btn(ui("从模板开始", "Use a template"), "layers", "templates", "border")}
         </div>
       </div>
       <div class="market-shortcuts">
-        ${shortcut("nav:6", "plug", ui("连接业务系统", "Connect systems"), ui("HTTP · OpenAPI · MCP", "HTTP · OpenAPI · MCP"))}
+        ${shortcut("nav:6", "plug", ui("连接器中心", "Connectors"), ui("选择系统与操作", "Choose actions"))}
         ${first ? "" : shortcut("nav:1", "workflow", ui("继续编辑", "Resume"), esc(entry.flow.name))}
         ${shortcut("nav:11", "play", order ? ui("试跑订单", "Try an order") : ui("查看示例", "View example"),
           ui("本地示例，无需模型", "No model required"))}
@@ -108,12 +108,22 @@ const appMarket = (() => {
     </header>`;
   }
 
+  function publishedApps() {
+    const published = state.flows.filter((flow) => flow.published);
+    if (!published.length) return "";
+    return '<section class="market-published"><h2>' + ui("团队已发布", "Published by your team") +
+      '</h2><div>' + published.map((flow) =>
+        '<a href="/app/' + flow.id + '">' + I("workflow", "blue") +
+        '<b>' + esc(flow.published_name || flow.flow.name) + '</b><small>v' + flow.published +
+        '</small>' + I("arrow-up-right") + '</a>').join("") + '</div></section>';
+  }
   function render() {
     const categories = [...new Set(items.map((i) => i.category))];
     return `<div class="page" id="app-market" translate="no">
       ${launchpad()}
+      ${publishedApps()}
       <div class="market-filter">
-        <h2>${ui("业务应用", "Business apps")}</h2>
+        <h2>${ui("业务模板", "Templates")}</h2>
         <div class="market-switch">${[false, true].map((enabled) =>
           `<button aria-pressed="${installed === enabled}" data-do="market:${enabled ? "available" : "all"}">
             ${enabled ? ui("可使用", "Available") : ui("全部", "All")}

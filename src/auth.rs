@@ -222,7 +222,10 @@ fn permitted(role: &str, method: &Method, path: &str) -> bool {
         "reviewer" => {
             matches!(
                 path,
-                "/api/runs" | "/api/approvals/waiting" | "/api/runs/{id}/decision"
+                "/api/runs"
+                    | "/api/approvals/waiting"
+                    | "/api/runs/{id}/decision"
+                    | "/api/runs/{id}/recovery"
             ) || (*method == Method::GET && path == "/api/runs/{id}")
         }
         _ => false,

@@ -235,3 +235,13 @@
   #app-market .market-filter h2 { grid-column: 1 / -1; }
   .market-switch { grid-column: 1 / -1; justify-self: start; }
 }
+.market-published { margin: 0 0 28px; }
+#app-market .market-published h2 { font-size: 18px; margin-bottom: 12px; }
+.market-published > div { display: flex; flex-wrap: wrap; gap: 10px; }
+.market-published a {
+  display: inline-flex; align-items: center; gap: 10px;
+  padding: 12px 16px; color: var(--ink); border: 1px solid var(--stroke);
+  text-decoration: none; border-radius: 10px; font-size: 14px;
+}
+.market-published a:hover { background: var(--wash); border-color: var(--blue); }
+.market-published small { color: var(--muted); }

@@ -8,6 +8,7 @@ const thread = $("thread");
 const dialog = document.querySelector("dialog");
 let app;
 let busy = false;
+let advanced = false;
 let conversation = null;
 const textFor = (cn, en) => window.fmLang === "en" ? en : cn;
 if (window.fmLang === "en") {
@@ -136,6 +137,14 @@ function controls() {
   $("counter").classList.toggle("error", length > 4000);
   input.disabled = !app;
   $("send").disabled = !app || busy || paused() || full() || !length || length > 4000;
+  const business = !!(app?.input_form && app.has_review);
+  form.hidden = $("sessions").hidden = business && !advanced;
+  $("mode").hidden = !business;
+  $("mode").disabled = busy;
+  $("mode").textContent = advanced ? textFor("收起高级输入", "Hide advanced input")
+    : textFor("高级输入与会话", "Advanced input and chats");
+  $("requestBar").hidden = !app?.has_review;
+  $("myRequests").disabled = busy;
   $("fill").hidden = !app?.input_form;
   $("fill").disabled = busy || paused() || full() || !!thread.querySelector(".progress");
   $("clear").disabled = busy || (!conversation && !thread.childElementCount && !input.value);
@@ -152,13 +161,88 @@ function controls() {
           `${conversation.count} / 40 turns · Models use up to 8 recent successful turns, capped at 6,000 characters.`);
   }
   if (app) {
-    $("privacy").textContent = (app.notice || "") + (conversation
+    $("privacy").textContent = (app.notice || "") + (business && !advanced ?
+      textFor("可从「我的申请」找回进度。", "Track updates in My requests.") : conversation
       ? textFor("会话保存在服务端。清空本页会退出会话，删除会话仍会保留运行记录。",
                 "Conversations are saved on the server. Clearing leaves this conversation. Deleting keeps run records.")
       : textFor("每次提问独立处理。新建会话可连续追问。", "Each question is independent. Start a conversation for follow-ups."));
   }
   for (const edit of thread.querySelectorAll(".edit")) edit.disabled = !app || busy;
 }
+$("mode").onclick = () => {
+  advanced = !advanced;
+  controls();
+  if (advanced) input.focus();
+};
+function reviewSteps(result) {
+  const list = element("ol", "", "review-steps");
+  const steps = app.review_steps || [];
+  for (const [i, label] of steps.entries()) {
+    const here = i === result?.stage_index;
+    const done = result && (i < result.stage_index ||
+      (here && ["processing", "succeeded", "failed"].includes(result.status)));
+    const active = here && result.status === "waiting";
+    const rejected = here && result.status === "rejected";
+    const item = element("li", (done ? "✓ " : rejected ? "× " : (i + 1) + "  ") + label,
+      done ? "done" : active ? "active" : rejected ? "rejected" : "");
+    if (active) item.setAttribute("aria-current", "step");
+    list.append(item);
+  }
+  return list;
+}
+
+function requestStatus(item) {
+  if (item.external_reference) return textFor("已核对原单", "Verified externally");
+  if (item.accepted) return textFor("已受理，待确认结果", "Accepted, awaiting confirmation");
+  return ({
+    waiting: item.stage_label || textFor("待审批", "Pending review"),
+    processing: textFor("执行中", "Processing"),
+    rejected: textFor("已拒绝", "Rejected"),
+    succeeded: textFor("已完成", "Completed"),
+    failed: textFor("执行异常，请先核对", "Check execution"),
+  })[item.status] || item.status;
+}
+
+$("myRequests").textContent = $("requestTitle").textContent = textFor("我的申请", "My requests");
+$("closeRequests").textContent = textFor("关闭", "Close");
+$("closeRequests").onclick = () => $("requestDialog").close();
+$("requestNote").textContent = textFor("当前发布中最近 30 条审批申请。打开只会查询进度。", "Last 30 requests from this release. Opening a request never sends it again.");
+$("myRequests").onclick = () => manage(async () => {
+  const list = $("requestList");
+  list.textContent = textFor("正在读取…", "Loading…");
+  $("requestDialog").showModal();
+  try {
+    const rows = await request(null, null, "/requests");
+    list.textContent = rows.length ? "" : textFor("还没有申请。", "No requests yet.");
+    for (const row of rows) {
+      const entry = button("", async () => {
+        if (list.getAttribute("aria-busy") === "true") return;
+        list.setAttribute("aria-busy", "true");
+        try {
+          const result = await request(null, row.id);
+          if (!entry.isConnected || !$("requestDialog").open) return;
+          if (result.version !== app.version) throw Error(textFor("版本已变更，请刷新。", "Reload the updated app."));
+          switchTo(null);
+          const { article, host } = appendTurn(row.question);
+          $("intro").hidden = true;
+          showReceipt(article, row.question, host, result);
+          $("requestDialog").close();
+          controls();
+        } catch (error) {
+          if (entry.isConnected) list.textContent = error.message;
+        } finally {
+          list.removeAttribute("aria-busy");
+        }
+      });
+      const summary = inputFields.summary(row.question)?.map(([, v]) => v).join(" · ") || row.question;
+      entry.append(element("b", "#" + row.id + " · " + requestStatus(row)), element("span", summary),
+        element("small", new Date(row.created * 1000).toLocaleString()));
+      list.append(entry);
+    }
+  } catch (error) {
+    list.textContent = error.message;
+  }
+});
 const chats = (suffix = "", body, method) => request(body, null, "/conversations" + suffix, method);
 
 async function refreshList() {
@@ -240,6 +324,11 @@ async function load() {
     document.title = app.name + " · ForgeMind";
     $("appName").textContent = $("title").textContent = app.name;
     $("version").textContent = "v" + app.version;
+    if (app.has_review) {
+      $("requestHint").textContent = textFor("申请与进度", "Requests and progress");
+      $("intro").querySelector(".review-steps")?.remove();
+      if (app.review_steps?.length) $("intro").append(reviewSteps(null));
+    }
     if (app.input_form) {
       $("fill").textContent = textFor("填写申请", "Fill in the form");
       document.querySelector("#intro p").textContent =
@@ -315,6 +404,10 @@ function actions(article, question, host, result) {
   if (result?.id) meta.push(textFor("运行 #", "Run #") + result.id);
   if (Number.isFinite(result?.ms)) meta.push((result.ms / 1000).toFixed(2) + textFor(" 秒", " s"));
   row.append(element("small", meta.join(" · ")));
+  if (!app || (app.input_form && app.has_review && !advanced)) {
+    article.append(row);
+    return;
+  }
   if (result?.answer) {
     const copyButton = button(textFor("复制答案", "Copy answer"), () => copy(result.answer, host, copyButton));
     copyButton.prepend(icon("copy"));
@@ -335,19 +428,31 @@ function actions(article, question, host, result) {
 
 // Poll explicitly. Refreshing the receipt must never submit the workflow again.
 function showReceipt(article, question, host, result) {
-  if (!["waiting", "processing"].includes(result.status)) {
-    if (result.error) {
-      host.className = "error";
-      host.textContent = result.error + textFor(" 请核对实际执行结果，勿重复提交。", " Check the result before you submit another request.");
-    } else {
-      renderAnswer(host, result.status === "rejected" ? { ...result, answer: localMessage(result.answer) } : result);
-    }
+  const pending = ["waiting", "processing"].includes(result.status);
+  const followUp = !result.external_reference && (result.accepted || (result.error && result.stage_count));
+  const refreshable = pending || followUp;
+  host.className = "answer";
+  host.replaceChildren();
+  if (result.external_reference) {
+    host.textContent = textFor("已人工核对，原单号 ", "Verified externally · ") + result.external_reference;
+  } else if (result.error) {
+    host.className = "error";
+    host.textContent = result.error + textFor(" 请先核对，勿重复提交。", " Check the original. Do not resend.");
+  } else if (pending) {
+    host.textContent = result.status === "waiting"
+      ? textFor("等待", "Awaiting ") + (result.stage_label || textFor("人工审批", "review")) +
+        textFor("。可稍后查看进度，无需重复提交。", ". Check back later without resubmitting.")
+      : textFor("审批已通过，正在处理。请勿重复发送。", "Approved and processing. Do not send again.");
+  } else {
+    renderAnswer(host, result.status === "rejected" ? { ...result, answer: localMessage(result.answer) } : result);
+    if (app?.has_review && result.status !== "rejected")
+      host.prepend(element("b", requestStatus(result), "request-outcome"));
+  }
+  if (app?.review_steps?.length && result.stage_count) host.prepend(reviewSteps(result));
+  if (!refreshable) {
     actions(article, question, host, result);
     return;
   }
-  host.textContent = result.status === "waiting" ?
-    textFor("等待人工审批。请在审批完成后查看结果，无需再次发送。", "Waiting for review. Check the result here after approval without sending again.") :
-    textFor("审批已通过，正在处理。请勿重复发送。", "Approved and processing. Do not send again.");
   const row = element("div", "", "row actions");
   const check = button(textFor("查看进度", "Check progress"), async () => {
     check.disabled = true;
@@ -359,11 +464,11 @@ function showReceipt(article, question, host, result) {
       showReceipt(article, question, host, latest);
       controls();
     } catch (error) {
-      host.textContent = error.message;
+      $("feedback").textContent = error.message;
     } finally {
       check.disabled = false;
     }
-  }, "progress");
+  }, pending ? "progress" : "follow-up");
   row.append(element("small", textFor("运行 #", "Run #") + result.id), check);
   article.append(row);
 }
@@ -457,7 +562,7 @@ $("fill").onclick = () => {
   $("fieldError").textContent = "";
   $("parameters").innerHTML = app.input_form.input_fields.map(inputFields.control).join("");
   $("cancelFields").textContent = textFor("取消", "Cancel");
-  $("submitFields").textContent = textFor("提交运行", "Submit");
+  $("submitFields").textContent = app.has_review ? textFor("提交申请", "Submit request") : textFor("提交运行", "Submit");
   $("formDialog").showModal();
 };
 $("cancelFields").onclick = () => $("formDialog").close();

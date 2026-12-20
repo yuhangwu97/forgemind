@@ -119,7 +119,7 @@ impl Surface {
                         bail!("审批节点已变更")
                     };
                     if e.op == "review" {
-                        *prompt = text.into();
+                        prompt.prompt = text.into();
                     } else {
                         ensure!(
                             matches!(text, "feishu" | "dingtalk" | "wecom" | "off"),
@@ -237,7 +237,13 @@ pub(super) fn diff(base: &Flow, next: &Flow) -> Vec<Value> {
                     prompt: updated,
                 },
             ) => {
-                add("review", id, "prompt", json!(prompt), json!(updated));
+                add(
+                    "review",
+                    id,
+                    "prompt",
+                    json!(prompt.prompt),
+                    json!(updated.prompt),
+                );
                 add("notify", id, "notify", json!(notify), json!(to));
             }
             (Action::Map { fields: a }, Action::Map { fields: b }) => {

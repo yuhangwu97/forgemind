@@ -1,4 +1,3 @@
-.tool-line,
 .review-line {
   display: flex;
   align-items: center;
@@ -7,31 +6,8 @@
   padding: 19px 0;
   overflow-wrap: anywhere;
 }
-.tool-line {
-  align-items: flex-start;
-}
-.tool-method {
-  min-width: 52px;
-  color: var(--blue);
-  font: 600 13px/22px var(--mono);
-}
-.tool-line p,
 .review-line p {
   margin: 3px 0;
-}
-.tool-line details {
-  border: 0;
-  padding: 6px 0 0;
-  font-size: 13px;
-}
-.tool-line summary {
-  color: var(--blue);
-}
-.tool-actions {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  flex-wrap: wrap;
 }
 .tool-info {
   line-height: 1.7;
@@ -161,30 +137,9 @@ dialog:has(#toolName) .field {
 dialog:has(#toolName) .field > span {
   margin-bottom: 5px;
 }
-@media (max-width: 1080px) {
-  .tool-line {
-    flex-wrap: wrap;
-  }
-  .tool-line .grow {
-    flex-basis: 70%;
-  }
-  .tool-actions {
-    width: 100%;
-  }
-}
 @media (max-width: 520px) {
-  .tool-line,
   .review-line {
     gap: 10px;
-  }
-  .tool-method {
-    min-width: 44px;
-  }
-  .tool-actions button {
-    font-size: 13px;
-    padding: 0 7px;
-  }
-  .review-line {
     flex-wrap: wrap;
   }
   .review-line .grow {
@@ -306,5 +261,222 @@ dialog:has(#connectorSource) {
   #connectorChoices .tool-pair,
   #connectorEdit .tool-pair {
     display: block;
+  }
+}
+
+/* Operations stay grouped by trusted origin, including on narrow screens. */
+#connectionCatalog,
+.hub-grant,
+#hubProbe,
+.hub-origin {
+  overflow-wrap: anywhere;
+}
+#hubSelection {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  gap: 12px;
+  background: var(--wash);
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+#hubSelection p {
+  color: var(--text);
+  margin-top: 4px;
+  line-height: 1.65;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.hub-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.hub-actions button {
+  font-size: 13px;
+}
+.hub-filter {
+  margin: 18px 0;
+}
+.hub-filter label {
+  position: relative;
+}
+.hub-filter .i {
+  position: absolute;
+  left: 12px;
+  top: calc(50% - 8px);
+}
+#hubFilter,
+#hubSearch {
+  height: 40px;
+  padding: 0 10px;
+}
+#hubSearch {
+  padding-left: 38px;
+}
+.hub-group {
+  border-radius: 12px;
+  border: 1px solid var(--stroke);
+  margin: 0 0 16px;
+  overflow: hidden;
+}
+.hub-group header {
+  background: var(--sub);
+  padding: 13px 18px;
+}
+.hub-group strong {
+  margin-right: 8px;
+  font-size: 15px;
+}
+.hub-group header code {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 2px;
+}
+.hub-row {
+  padding: 14px 18px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-items: center;
+}
+.hub-row:has(input:checked) {
+  box-shadow: inset 3px 0 0 var(--blue);
+}
+.hub-data,
+.hub-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hub-data {
+  flex-wrap: wrap;
+}
+.hub-pick {
+  padding: 4px 0;
+  font-weight: 600;
+  cursor: pointer;
+  min-width: 0;
+}
+.hub-pick:has(input:disabled) {
+  color: var(--muted);
+  cursor: default;
+}
+.hub-pick input[type="checkbox"] {
+  flex: 0 0 17px;
+  margin: 0;
+  height: 17px;
+  padding: 0;
+  accent-color: var(--blue);
+}
+.hub-actions:empty {
+  display: none;
+}
+.hub-more {
+  grid-column: 1 / -1;
+  padding-left: 25px;
+  font-size: 13px;
+}
+.hub-more p.muted {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.hub-more details {
+  border-bottom: none;
+  padding: 5px 0 0;
+}
+.hub-more summary {
+  color: var(--blue);
+  width: fit-content;
+}
+.hub-more .hub-actions {
+  margin-top: 8px;
+}
+.hub-origin,
+.hub-grant code {
+  display: block;
+  color: var(--muted);
+  margin: 5px 0 14px;
+}
+.hub-grant > div {
+  margin: 16px 0;
+  max-height: 32vh;
+  overflow-y: auto;
+}
+.hub-grant .tool-check {
+  margin: 0;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.hub-grant .tool-check input {
+  flex-shrink: 0;
+}
+.hub-grant .tool-check code {
+  margin: 3px 0 0;
+  font-size: 12px;
+}
+#hubProbe > p {
+  margin-bottom: 16px;
+  color: var(--text);
+}
+#hubCheckResult:not(:empty) {
+  margin: 10px 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--sub);
+}
+#hubCheckResult p {
+  margin-top: 4px;
+  font-size: 13px;
+}
+@media (max-width: 700px) {
+  #hubSelection,
+  .hub-group header {
+    flex-wrap: wrap;
+    padding: 12px;
+    gap: 6px;
+  }
+  #hubSelection .grow {
+    flex-basis: 100%;
+  }
+  #hubSelection .hub-actions {
+    margin-left: auto;
+  }
+  .hub-row {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 10px 12px;
+  }
+  .hub-more {
+    padding-left: 0;
+  }
+  .hub-row > .hub-actions {
+    order: 1;
+    margin-top: 8px;
+  }
+  .hub-filter {
+    gap: 6px;
+    margin: 12px 0;
+  }
+  #hubFilter {
+    padding: 0 4px;
+    max-width: 33vw;
+  }
+  #hubSearch {
+    font-size: 13px;
+  }
+  dialog:has(.hub-grant) .panelfoot {
+    flex-wrap: wrap;
+  }
+}
+@media (max-height: 540px) {
+  #hubSelection {
+    position: static;
   }
 }

@@ -76,6 +76,7 @@ fn index_snapshot(db: &Connection) -> Result<Value> {
 pub async fn state(State(app): State<App>, Query(filter): Query<StateFilter>) -> Reply {
     let index_only = filter.scope.as_deref() == Some("index");
     let viewer = auth::current();
+    let team = viewer.team;
     let owner = (viewer.role == "editor").then(|| viewer.name.clone());
     let available = match &app.embedder {
         Some(e) => e.available().await,
@@ -97,6 +98,17 @@ pub async fn state(State(app): State<App>, Query(filter): Query<StateFilter>) ->
                 )?;
                 snapshot["waiting"] = json!(waiting);
                 snapshot["flows"] = Value::Array(workflows(&tx)?);
+                let mut reviewers = Vec::new();
+                if team {
+                    reviewers.push("admin".to_string());
+                    let mut names = tx.prepare(
+                        "SELECT name FROM members WHERE role='reviewer' AND digest IS NOT NULL ORDER BY name",
+                    )?;
+                    for name in names.query_map([], |row| row.get::<_, String>(0))? {
+                        reviewers.push(name?);
+                    }
+                }
+                snapshot["reviewers"] = json!(reviewers);
             }
             Ok(snapshot)
         })

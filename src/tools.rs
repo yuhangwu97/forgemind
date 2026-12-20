@@ -1,5 +1,6 @@
 //! Pre-registered HTTP and MCP tools. Workflow text can supply one value
 //! or a typed JSON input. Registrations have immutable IDs.
+mod hub;
 pub(crate) mod parameters;
 use crate::{App, Reply, missing};
 use anyhow::{Result, anyhow, bail, ensure};
@@ -7,6 +8,7 @@ use axum::{
     Json,
     extract::{Path, State},
 };
+pub use hub::{name_system, probe, set_tokens};
 use reqwest::{Client, Method, Url, redirect::Policy};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -94,7 +96,11 @@ pub struct Token {
 pub fn init(db: &Connection) -> Result<()> {
     let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS http_tools(
+        "CREATE TABLE IF NOT EXISTS tool_systems(
+            origin TEXT PRIMARY KEY NOT NULL,
+            name TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS http_tools(
             id TEXT PRIMARY KEY NOT NULL DEFAULT (lower(hex(randomblob(16)))),
             name TEXT NOT NULL, description TEXT NOT NULL, url TEXT NOT NULL,
             method TEXT NOT NULL, input_field TEXT NOT NULL,
@@ -171,11 +177,19 @@ pub fn catalog(db: &Connection) -> Result<Vec<Tool>> {
 
 pub async fn list(State(app): State<App>) -> Reply {
     let keys = app.tool_keys.read().await;
-    let mut tools = app.db(|db| catalog(db)).await?;
-    for tool in &mut tools {
+    let (tools, names) = app.db(|db| Ok((catalog(db)?, hub::names(db)?))).await?;
+    let mut items = Vec::with_capacity(tools.len());
+    for mut tool in tools {
         tool.has_token = keys.contains_key(&tool.id);
+        let mut item = json!(&tool);
+        if !names.is_empty()
+            && let Some(name) = hub::origin(&tool).ok().and_then(|key| names.get(&key))
+        {
+            item["system_name"] = json!(name);
+        }
+        items.push(item);
     }
-    Ok(Json(json!(tools)))
+    Ok(Json(Value::Array(items)))
 }
 
 pub(crate) fn endpoint(raw: &str) -> Result<Url> {
@@ -549,9 +563,7 @@ pub async fn create(State(app): State<App>, Json(mut reg): Json<Registration>) -
 pub async fn remove(State(app): State<App>, Path(id): Path<String>) -> Reply {
     let mut keys = app.tool_keys.write().await;
     let tool_id = id.clone();
-    let removed = app
-        .db(move |db| Ok(db.execute("DELETE FROM http_tools WHERE id=?", [tool_id])?))
-        .await?;
+    let removed = app.db(move |db| hub::remove(db, &tool_id)).await?;
     if removed == 0 {
         return Err(missing());
     }
@@ -759,12 +771,7 @@ fn decode(raw: &[u8], pointer: &str, token: Option<&str>) -> Result<String> {
     })
 }
 
-async fn response_body(
-    mut response: reqwest::Response,
-    pointer: &str,
-    token: Option<&str>,
-    write: bool,
-) -> Result<String> {
+async fn read_bytes(mut response: reqwest::Response) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -777,6 +784,16 @@ async fn response_body(
         );
         data.extend_from_slice(&chunk);
     }
+    Ok(data)
+}
+
+async fn response_body(
+    response: reqwest::Response,
+    pointer: &str,
+    token: Option<&str>,
+    write: bool,
+) -> Result<String> {
+    let data = read_bytes(response).await?;
     if write && let Ok(body) = serde_json::from_slice::<Value>(&data) {
         // A result pointer may select an ID even when the envelope reports
         // failure. Do not infer application status from numeric codes or text.
@@ -846,12 +863,13 @@ async fn send(
     send_http(tool, req, token, receipt.as_mut()).await
 }
 
-async fn send_http(
-    tool: &Tool,
+// Probes and actual tool calls must use the same redirect, retry, timeout
+// and authentication policies.
+async fn http_response(
     req: Request,
     token: Option<&str>,
-    mut receipt: Option<&mut WriteReceipt>,
-) -> Result<String> {
+    receipt: Option<&WriteReceipt>,
+) -> Result<reqwest::Response> {
     let client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
@@ -877,7 +895,7 @@ async fn send_http(
     if let Some(token) = token {
         request = request.bearer_auth(token);
     }
-    let response = request.send().await.map_err(|err| {
+    request.send().await.map_err(|err| {
         let reason = if err.is_timeout() {
             "工具请求超时"
         } else {
@@ -888,7 +906,17 @@ async fn send_http(
         } else {
             anyhow!(reason)
         }
-    })?;
+    })
+}
+
+async fn send_http(
+    tool: &Tool,
+    req: Request,
+    token: Option<&str>,
+    mut receipt: Option<&mut WriteReceipt>,
+) -> Result<String> {
+    let write = req.method != Method::GET;
+    let response = http_response(req, token, receipt.as_deref()).await?;
     let status = response.status();
     let code = status.as_u16();
     if let Some(receipt) = receipt.as_deref_mut() {

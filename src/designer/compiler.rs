@@ -3,7 +3,7 @@
 use super::{Request, Tool, form::Form, inputs, intent::Plan, outputs};
 use crate::{
     Flow,
-    graph::{Action, Graph, JsonField, Mapping, Node, Op},
+    graph::{Action, ApprovalPrompt, Graph, JsonField, Mapping, Node, Op},
     practice,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -406,14 +406,17 @@ pub(super) fn build(
         if write {
             graph.push(Action::Approval {
                 notify: None,
-                prompt: if en {
-                    if practice::is_demo(t) {
-                        "Confirm the simulated support ticket.".to_owned()
+                prompt: ApprovalPrompt {
+                    stages: q.stages.clone(),
+                    prompt: if en {
+                        if practice::is_demo(t) {
+                            "Confirm the simulated support ticket.".to_owned()
+                        } else {
+                            format!("Review the request and confirm {}.", t.name)
+                        }
                     } else {
-                        format!("Review the request and confirm {}.", t.name)
-                    }
-                } else {
-                    format!("请核对请求内容，确认是否执行「{}」。", t.name)
+                        format!("请核对请求内容，确认是否执行「{}」。", t.name)
+                    },
                 },
             });
         }
@@ -491,12 +494,15 @@ pub(super) fn build(
     if plan.approval && !plan.tools.iter().any(|t| t.method != "GET") {
         graph.push(Action::Approval {
             notify: None,
-            prompt: if en {
-                "Review and approve the result."
-            } else {
-                "请核对并确认结果。"
-            }
-            .into(),
+            prompt: ApprovalPrompt {
+                stages: q.stages.clone(),
+                prompt: if en {
+                    "Review and approve the result."
+                } else {
+                    "请核对并确认结果。"
+                }
+                .into(),
+            },
         });
     }
     let name = if plan.tools.is_empty() {

@@ -1,6 +1,10 @@
 //! Run history and the approval queue share the same summary fields but
 //! have different visibility, ordering and paging rules.
-use crate::{App, Error, Reply, approvals, auth, missing};
+use crate::{
+    App, Error, Reply,
+    approvals::{self, CURRENT, Review, Roster},
+    auth, missing,
+};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json,
@@ -67,7 +71,16 @@ fn summary_query(conditions: &str) -> String {
         "SELECT id,created,workflow,version,source,json_extract(data,'$.flow.name'),
           json_extract(data,'$.question'),json_extract(data,'$.ms'),
           json_extract(data,'$.tokens'),{STATUS_SQL} AS run_status,owner,reviewer,
-          json_extract(data,'$.approval.write_receipt.http_status')
+          json_extract(data,'$.approval.write_receipt.http_status'),
+          CASE WHEN {APPROVAL} THEN json_object(
+            'stages',json(coalesce(json_extract(data,'$.approval.stages'),'[]')),
+            'stage_index',coalesce(json_extract(data,'$.approval.stage_index'),0),
+            'attempt',coalesce(json_extract(data,'$.approval.attempt'),1),
+            'external_reference',json_extract(data,'$.approval.external_reference'),
+            'decisions',json(coalesce(json_extract(data,'$.approval.decisions'),'[]'))
+          ) END,
+          json_type(data,'$.approval.write_receipt') IS 'object',
+          CASE WHEN {STATUS_SQL}='failed' THEN {CURRENT} ELSE 1 END
          FROM runs WHERE {conditions}"
     )
 }
@@ -92,9 +105,14 @@ fn excerpt(question: &str, term: &str) -> String {
     text
 }
 
-fn summary(row: &Row<'_>, term: &str) -> rusqlite::Result<Value> {
+fn summary(
+    row: &Row<'_>,
+    term: &str,
+    viewer: &auth::Identity,
+    admin: Option<&Roster>,
+) -> rusqlite::Result<Value> {
     let status = row.get_ref(9)?.as_str()?;
-    Ok(json!({
+    let mut result = json!({
         "id": row.get::<_, i64>(0)?,
         "created": row.get::<_, i64>(1)?,
         "workflow": row.get::<_, i64>(2)?,
@@ -109,23 +127,38 @@ fn summary(row: &Row<'_>, term: &str) -> rusqlite::Result<Value> {
         "owner": row.get::<_, String>(10)?,
         "reviewer": row.get::<_, Option<String>>(11)?,
         "write_http_status": row.get::<_, Option<u16>>(12)?,
-    }))
+    });
+    if let Some(raw) = row.get::<_, Option<String>>(13)? {
+        let review = serde_json::from_str::<Review>(&raw).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(13, rusqlite::types::Type::Text, Box::new(e))
+        })?;
+        review.decorate(&mut result, viewer, admin, row.get(15)?, row.get(14)?);
+    }
+    Ok(result)
 }
 
-fn queue(db: &Connection, owner: Option<&str>) -> Result<Vec<Value>> {
-    // Always return every open approval, then the latest 200 closed ones.
-    // Use the same scope in the count and the listing, including for editors.
+fn queue(db: &Connection, owner: Option<&str>, viewer: &auth::Identity) -> Result<Vec<Value>> {
+    // Older incidents must remain discoverable, even after another 200
+    // ordinary requests close. Keep resolved references alongside failures.
     let scope = format!("{APPROVAL} AND (?1 IS NULL OR owner=?1)");
+    let follow_up = "json_type(data,'$.approval.write_receipt')='object' AND
+        (json_extract(data,'$.status')='failed' OR json_extract(data,'$.approval.write_receipt.http_status')=202)";
     let conditions = format!(
-        "{scope} ORDER BY {PRIORITY},id DESC
-         LIMIT 200 + (SELECT count(*) FROM runs WHERE {scope} AND ({PRIORITY}) < 2)"
+        "{scope} ORDER BY {PRIORITY},CASE WHEN {follow_up} THEN 0 ELSE 1 END,id DESC
+         LIMIT 200 + (SELECT count(*) FROM runs WHERE {scope} AND (({PRIORITY}) < 2 OR ({follow_up})))"
     );
+    let admin = Roster::for_admin(db, viewer)?;
     let mut statement = db.prepare(&summary_query(&conditions))?;
-    let rows = statement.query_map([owner], |row| summary(row, ""))?;
+    let rows = statement.query_map([owner], |row| summary(row, "", viewer, admin.as_ref()))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn page(db: &Connection, owner: Option<&str>, filter: HistoryFilter) -> Result<Vec<Value>> {
+fn page(
+    db: &Connection,
+    owner: Option<&str>,
+    filter: HistoryFilter,
+    viewer: &auth::Identity,
+) -> Result<Vec<Value>> {
     let limit = filter.limit.unwrap_or(200);
     ensure!((1..=200).contains(&limit), "limit 应为 1 到 200");
     let latest = match filter.before_id {
@@ -180,6 +213,7 @@ fn page(db: &Connection, owner: Option<&str>, filter: HistoryFilter) -> Result<V
          AND {search}
          ORDER BY id DESC LIMIT ?2"
     );
+    let admin = Roster::for_admin(db, viewer)?;
     let mut statement = db.prepare(&summary_query(&conditions))?;
     let rows = statement.query_map(
         params![
@@ -192,19 +226,20 @@ fn page(db: &Connection, owner: Option<&str>, filter: HistoryFilter) -> Result<V
             status,
             query
         ],
-        |row| summary(row, excerpt_term),
+        |row| summary(row, excerpt_term, viewer, admin.as_ref()),
     )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub async fn list(State(app): State<App>, Query(filter): Query<HistoryFilter>) -> Reply {
-    let (owner, reviewer_only) = history_scope(auth::current())?;
+    let viewer = auth::current();
+    let (owner, reviewer_only) = history_scope(viewer.clone())?;
     let rows = app
         .db(move |db| {
             if filter.approvals || reviewer_only {
-                queue(db, owner.as_deref())
+                queue(db, owner.as_deref(), &viewer)
             } else {
-                page(db, owner.as_deref(), filter)
+                page(db, owner.as_deref(), filter, &viewer)
             }
         })
         .await?;
@@ -214,13 +249,14 @@ pub async fn list(State(app): State<App>, Query(filter): Query<HistoryFilter>) -
 pub async fn record(State(app): State<App>, Path(id): Path<i64>) -> Reply {
     let viewer = auth::current();
     let team = viewer.team;
-    let (editor, reviewer_only) = history_scope(viewer)?;
-    let (data, version, source, workflow, owner, reviewer, status) = app
+    let (editor, reviewer_only) = history_scope(viewer.clone())?;
+    let admin_view = viewer.clone();
+    let ((data, version, source, workflow, owner, reviewer, status, valid), admin) = app
         .db(move |db| {
-            Ok(db
+            let record = db
                 .query_row(
                     &format!(
-                        "SELECT data,version,source,workflow,owner,reviewer,{STATUS_SQL}
+                        "SELECT data,version,source,workflow,owner,reviewer,{STATUS_SQL},{CURRENT}
                          FROM runs WHERE id=?1 AND (?2 IS NULL OR owner=?2)
                          AND (?3=0 OR {APPROVAL})"
                     ),
@@ -234,10 +270,13 @@ pub async fn record(State(app): State<App>, Path(id): Path<i64>) -> Reply {
                             row.get::<_, String>(4)?,
                             row.get::<_, Option<String>>(5)?,
                             row.get::<_, String>(6)?,
+                            row.get::<_, bool>(7)?,
                         ))
                     },
                 )
-                .optional()?)
+                .optional()?;
+            let admin = Roster::for_admin(db, &admin_view)?;
+            Ok(record.map(|r| (r, admin)))
         })
         .await?
         .ok_or_else(missing)?;
@@ -252,11 +291,15 @@ pub async fn record(State(app): State<App>, Path(id): Path<i64>) -> Reply {
         r["owner"] = json!(owner);
         r["reviewer"] = json!(reviewer);
     }
+    r["status"] = Value::String(status);
     if r["approval"].is_object() {
+        r["approver_protected"] = json!(approvals::protected());
         r["source"] = json!(source);
         r["workflow"] = json!(workflow);
+        let review = Review::deserialize(&r["approval"]).context("审批进度解析失败")?;
+        let receipt = r["approval"]["write_receipt"].is_object();
+        review.decorate(&mut r, &viewer, admin.as_ref(), valid, receipt);
     }
-    r["status"] = Value::String(status);
     Ok(Json(r))
 }
 
@@ -265,7 +308,11 @@ pub async fn remove_run(State(app): State<App>, Path(id): Path<i64>) -> Reply {
         .db(move |db| {
             Ok(db.execute(
                 "DELETE FROM runs WHERE id=?
-                 AND coalesce(json_extract(data,'$.status'),'') NOT IN ('waiting','processing')",
+                 AND coalesce(json_extract(data,'$.status'),'') NOT IN ('waiting','processing')
+                 AND NOT (json_type(data,'$.approval.write_receipt') IS 'object'
+                     AND json_extract(data,'$.approval.external_reference') IS NULL
+                     AND (json_extract(data,'$.status')='failed'
+                          OR json_extract(data,'$.approval.write_receipt.http_status') IS 202))",
                 [id],
             )?)
         })
@@ -273,7 +320,7 @@ pub async fn remove_run(State(app): State<App>, Path(id): Path<i64>) -> Reply {
     if removed == 0 {
         return Err(Error(
             StatusCode::CONFLICT,
-            "运行不存在、待审批或仍在执行，无法删除".into(),
+            "运行不存在、待审批、执行中或回执未核对，无法删除".into(),
         ));
     }
     Ok(Json(json!({"deleted":true})))

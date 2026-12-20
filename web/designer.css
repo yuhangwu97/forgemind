@@ -377,3 +377,76 @@
 #run-fields .field { margin: 12px 0; }
 .form-launch { padding: 8px 16px; }
 .form-launch button { width: 100%; color: var(--blue); }
+
+#design-layout [hidden] { display: none; }
+#design-chat:empty, #design-actions:empty { display: none; }
+#design-chat { margin-bottom: 16px; }
+#design-chat button, #design-reviews button {
+  height: 32px;
+  padding: 0 6px;
+  font-size: 13px;
+}
+#design-chat button .i, #design-reviews button .i { width: 15px; }
+#design-turns {
+  max-height: min(25dvh, 240px);
+  overflow: auto;
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.design-message {
+  margin-left: auto;
+  width: fit-content;
+  max-width: 94%;
+  padding: 9px 13px;
+  background: var(--wash);
+  border-radius: 12px 12px 3px 12px;
+  white-space: pre-wrap;
+}
+.design-reply {
+  border-left: 2px solid var(--blue);
+  margin: 12px 0;
+  padding-left: 10px;
+}
+.design-reply:last-child { margin-bottom: 0; }
+.design-reply span { color: var(--blue); font-weight: 600; }
+.design-reply s { color: var(--muted); }
+.has-preview #design-request { min-height: 76px; }
+#design-reviews {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--sub);
+}
+#design-layout #design-reviews b { font-size: 14px; }
+.design-stage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+}
+.design-stage > span:first-child {
+  font: 500 13px var(--mono);
+  color: var(--muted);
+}
+.design-stage input, .design-stage label { flex: 1; min-width: 0; }
+.design-stage > span:empty { width: 30px; }
+.design-stage input, .design-stage select {
+  width: 100%;
+  padding: 7px;
+  font-size: 13px;
+}
+.design-reader { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 760px) {
+  #design-layout.has-preview #design-form { padding-bottom: 14px; }
+  #design-layout #design-actions { margin-bottom: 0; }
+  #design-status { font-size: 11px; }
+  .design-stage {
+    display: grid;
+    grid-template-columns: 14px minmax(0,1fr) 32px 32px;
+  }
+  .design-stage label { grid-column: 2 / 5; grid-row: 2; }
+  .design-stage input, .design-stage select { font-size: 16px; }
+}

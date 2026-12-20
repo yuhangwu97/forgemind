@@ -108,7 +108,7 @@ const runHistory = (() => {
     const owner = state.me.team
       ? " · " + matched(r.owner) + (r.reviewer ? " → " + esc(r.reviewer) : "")
       : "";
-    const action = pending
+    const action = r.can_recover ? btn(ui("核对回执", "Verify"), "", "review:" + r.id, "blue") : pending
       ? btn("查看审批", "", "review:" + r.id, "blue")
       : state.me.role === "admin"
         ? btn("删除", "", "removeRun:" + r.id)

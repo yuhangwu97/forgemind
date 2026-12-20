@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .route("/api/runs/{id}/recovery", post(approvals::resolve))
         .route("/api/flows/{id}/run", post(draft))
         .route("/api/published/{id}/run", post(live))
 }
@@ -119,9 +120,34 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
     selected.record(&mut run);
     let market_request = !live && version == 1 && run.status == "waiting";
     let raw = approvals::stored(&run, &release);
+    let stages = run.approval.as_ref().map(|a| a.review.stages.clone());
     let rid = app
         .db(move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if let Some(stages) = stages {
+                let review = approvals::check_reviewers(&tx, &stages, Some(&owner));
+                if live {
+                    // A published applicant should not receive internal account names.
+                    review.context("审批人员配置不可用，请联系管理员。申请人不能参与本次审批")?;
+                    if !stages.is_empty() {
+                        // A second tab or a lost response must not create another
+                        // pending approval for this exact submission.
+                        let pending: Option<i64> = tx.query_row(
+                            "SELECT id FROM runs WHERE workflow=? AND owner=? AND source='api'
+                             AND json_extract(data,'$.release')=?
+                             AND json_extract(data,'$.status') IN ('waiting','processing')
+                             AND json_extract(data,'$.question')=json_extract(?,'$.question')
+                             ORDER BY id DESC LIMIT 1",
+                            params![id, owner, release, raw], |row| row.get(0),
+                        ).optional()?;
+                        if let Some(existing) = pending {
+                            anyhow::bail!("相同申请 #{existing} 正在处理，请在「我的申请」查看原单");
+                        }
+                    }
+                } else {
+                    review?;
+                }
+            }
             if market_request {
                 // Two tabs submitting the same internal form must not open two approvals.
                 let duplicate = tx.query_row(
@@ -152,7 +178,12 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
     if live && (run.approval.is_some() || auth::current().role == "runner") {
         return Ok(Json(approvals::receipt(&result)));
     }
-    if run.approval.is_some() {
+    if let Some(a) = &run.approval {
+        let user = auth::current();
+        if user.team {
+            result["owner"] = json!(user.name);
+        }
+        a.review.decorate(&mut result, &user, None, true, false);
         result["source"] = json!(source);
         result["workflow"] = json!(id);
     }

@@ -22,7 +22,7 @@ const studioPages = [
   { id: 1, hash: "#workflow", title: "工作流", icon: "workflow", mount: () => board() },
   { id: 2, hash: "#knowledge", title: "知识库", icon: "book-open", render: knowledge },
   {
-    id: 6, title: "业务工具", icon: "plug", hash: "#tools",
+    id: 6, title: ui("连接器中心", "Connectors"), icon: "plug", hash: "#tools",
     load: async () => { tools = await api("/tools"); },
     render: toolsPage,
   },
@@ -59,7 +59,7 @@ function agentSettings() {
   return page(
     "智能体配置",
     "配置当前工作流的模型行为和检索策略。切换工作流可以维护不同的助手。",
-    `<div class="config">${flowFields()}${btn("保存版本", "check", "save", "primary")}<div class="line"></div>${canVisit(4) ? item("模型服务", esc((entry.provider || state.provider).model), "box", "nav:4") : ""}${item("本地知识库", state.docs.length + " 份文档", "book-open", "nav:2")}${item("业务工具", "从 OpenAPI、Swagger 或 MCP 接入工具", "plug", "nav:6")}</div>`,
+    `<div class="config">${flowFields()}${btn("保存版本", "check", "save", "primary")}<div class="line"></div>${canVisit(4) ? item("模型服务", esc((entry.provider || state.provider).model), "box", "nav:4") : ""}${item("本地知识库", state.docs.length + " 份文档", "book-open", "nav:2")}${item(ui("连接器中心", "Connectors"), "从 OpenAPI、Swagger 或 MCP 接入工具", "plug", "nav:6")}</div>`,
   );
 }
 
@@ -91,7 +91,7 @@ function nav() {
     btn(title, icon, "dsh-open:" + key, area === key ? "nav active" : "nav")).join("");
   const menu = business
     ? `<div class="focus-nav" translate="no">
-         ${link(13)}${link(7)}
+         ${link(13)}${link(7)}${link(6)}
          ${extensions || dshStudio.hasStock() ? `<details id="more-pages" ${more || moreOpen ? "open" : ""}>
            <summary>${I("blocks")}${ui("更多功能", "More tools")}${I("chevron-right")}</summary>
            ${dshStudio.hasStock() ? link(12) : ""}${extensions}

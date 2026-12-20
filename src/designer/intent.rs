@@ -173,7 +173,13 @@ fn position(text: &str, tool: &Tool) -> Option<usize> {
         .or(topic)
 }
 
-fn threshold(s: &str) -> Result<Option<(Op, String)>> {
+pub(super) struct Threshold {
+    op: Op,
+    pub value: String,
+    pub range: std::ops::Range<usize>,
+}
+
+pub(super) fn threshold(s: &str) -> Result<Option<Threshold>> {
     let mut result = None;
     for (pattern, op) in [
         ("低于", Op::LessThan),
@@ -207,7 +213,11 @@ fn threshold(s: &str) -> Result<Option<(Op, String)>> {
                     && !after[literal.len()..].starts_with(['%', '万', '千', '亿', 'e', 'E']),
                 "请写一个明确的数值条件，例如「库存低于 5」 / Use one numeric condition such as stock below 5"
             );
-            result = Some((op, literal.to_owned()));
+            result = Some(Threshold {
+                op,
+                value: literal.to_owned(),
+                range: i..s.len() - after.len() + literal.len(),
+            });
         }
     }
     Ok(result)
@@ -238,8 +248,8 @@ pub(super) fn resolve<'a>(
     });
     let no_write = denied || has(&s, NO_WRITE);
     let wants_write = has(&actions, WRITE) && !no_write;
-    let review =
-        has(&s, REVIEW) && !has(&s, &["无需审批", "不用审批", "不审批", "without approval"]);
+    let review = !q.stages.is_empty()
+        || has(&s, REVIEW) && !has(&s, &["无需审批", "不用审批", "不审批", "without approval"]);
     // An explicit catalog name can contain terms such as “文档” or “摘要”.
     // In that case the user named an API, not a separate RAG or LLM step.
     let mut remainder = s.clone();
@@ -253,7 +263,7 @@ pub(super) fn resolve<'a>(
     }
     let requested_kb = has(&remainder, KB);
     let requested_generation = has(&remainder, GENERATE);
-    let condition = threshold(&s)?;
+    let condition = threshold(&s)?.map(|t| (t.op, t.value));
     for alternative in ["否则", "else ", "otherwise"] {
         if let Some((_, tail)) = s.split_once(alternative) {
             ensure!(

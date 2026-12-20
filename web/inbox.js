@@ -77,20 +77,40 @@ const businessInbox = (() => {
   // An HTTP 202 finishes the workflow, but the destination may still be working.
   const accepted = (run) => run.status === "succeeded" &&
     (run.approval?.write_receipt?.http_status ?? run.write_http_status) === 202;
-  const workflowStatus = (run) => accepted(run) ? t("已受理", "Accepted") : status(run.status);
+  const indexOf = (run) => run.stage_index ?? run.approval?.stage_index ?? 0;
+  const attemptOf = (run) => run.attempt ?? run.approval?.attempt ?? 1;
+  const stagesOf = (run) => run.approval?.stages || [];
+  const totalOf = (run) => run.stage_count || stagesOf(run).length || 1;
+  const forwards = (run) => indexOf(run) + 1 < totalOf(run);
+  const decisionKey = (run) => ({ stage_index: indexOf(run), attempt: attemptOf(run) });
+  const changed = (before, after) => after && (before.status !== after.status ||
+    indexOf(before) !== indexOf(after) || attemptOf(before) !== attemptOf(after) ||
+    before.external_reference !== after.external_reference);
+  const approveLabel = (run) => forwards(run)
+    ? t("通过并转交下一级", "Approve and forward") : t("通过并执行", "Approve and execute");
+  function workflowStatus(run) {
+    if (run.external_reference) return t("已核对原单", "Verified externally");
+    if (run.status === "waiting" && run.stage_label)
+      return (indexOf(run) + 1) + "/" + totalOf(run) + " · " + run.stage_label;
+    return accepted(run) ? t("已受理", "Accepted") : status(run.status);
+  }
 
   function workflowRow(run, me) {
-    const todo = run.status === "waiting" && me.role !== "editor";
-    return {
-      type: "workflow", id: run.id, todo, active: ["waiting", "processing"].includes(run.status),
-      title: run.name, label: t("工作流", "Workflow"), number: "#" + run.id,
-      summary: run.question, owner: run.owner, created: run.created, status: workflowStatus(run),
-      next: run.status === "waiting"
-        ? todo ? t("核对请求后决定", "Check the request") : t("等待审批人处理", "Awaiting a reviewer")
+    const todo = !!(run.can_decide || run.can_cancel || run.can_recover);
+    const fields = inputFields.summary(run.question);
+    const summary = fields ? fields.map(([k, v]) => k + " " + v).join(" · ") : run.question;
+    const next = run.external_reference || (run.can_cancel ? t("审批人不可用", "Reviewer unavailable") : run.can_recover ? t("先查原单，勿重发", "Verify before retrying")
+      : run.status === "waiting"
+        ? run.stage_reviewer || (todo ? t("核对请求后决定", "Check the request") : t("等待审批人处理", "Awaiting a reviewer"))
         : run.status === "processing" ? t("请勿重复提交", "Do not resubmit")
           : accepted(run) ? t("请到业务系统查进度", "Check the destination for progress")
-            : run.reviewer || (run.source === "api" ? t("已发布", "Published") : t("试运行", "Trial run")),
-      failed: run.status === "failed", search: run.reviewer,
+            : run.reviewer || (run.source === "api" ? t("已发布", "Published") : t("试运行", "Trial run")));
+    return {
+      type: "workflow", id: run.id, todo, active: !!run.can_recover || ["waiting", "processing"].includes(run.status),
+      reconcile: run.can_recover, exception: !run.external_reference && (run.status === "failed" || accepted(run)),
+      title: run.name, label: t("工作流", "Workflow"), number: "#" + run.id,
+      summary, owner: run.owner, created: run.created, status: workflowStatus(run), next,
+      failed: !run.external_reference && run.status === "failed", search: [run.reviewer, run.question].join(" "),
     };
   }
   function officeRow(o) {
@@ -120,6 +140,118 @@ const businessInbox = (() => {
     if (value != null) node.textContent = value;
     parent.append(node);
     return node;
+  }
+
+  // Both reviewer surfaces use the same frozen stage, decision history and
+  // recovery options. The server rechecks authority at commit time.
+  function progressPanel(run) {
+    const a = run.approval;
+    if (!a) return null;
+    const stages = stagesOf(run);
+    const recoveries = a.recoveries || [];
+    if (!stages.length && !recoveries.length && !run.external_reference) return null;
+    const panel = document.createElement("section");
+    panel.className = "review-path";
+    panel.translate = false;
+    const decisions = a.decisions || [];
+    const attempt = attemptOf(run);
+    const label = (i) => stages[i]?.label || t("人工审批", "Review");
+    const outcome = (d) => [d.approve ? t("已通过", "Approved") : t("已拒绝", "Rejected"),
+      d.reviewer, formatTime(d.decided_at), d.note].filter(Boolean).join(" · ");
+    if (stages.length) {
+      const list = element(panel, "ol", "");
+      stages.forEach((step, i) => {
+        const d = decisions.find((item) => item.attempt === attempt && item.stage_index === i);
+        const current = run.status === "waiting" && i === indexOf(run);
+        const item = element(list, "li", current ? "current" : d?.approve ? "passed" : "");
+        if (current) item.setAttribute("aria-current", "step");
+        element(item, "span", "", i + 1);
+        const details = element(item, "div", "");
+        element(details, "b", "", label(i));
+        element(details, "small", "", d ? outcome(d) :
+          [current ? t("待审批", "Waiting") : run.status === "rejected" ? t("已终止", "Stopped") : t("待流转", "Up next"),
+            step.reviewer].filter(Boolean).join(" · "));
+      });
+    }
+    if (run.external_reference)
+      element(panel, "b", "", t("已核对原单 · ", "Verified externally · ") + run.external_reference);
+    for (const row of recoveries) {
+      const details = element(panel, "details", "");
+      element(details, "summary", "", [t("第 " + row.attempt + " 次执行", "Attempt " + row.attempt),
+        row.action === "record" ? t("核对原单", "External confirmation") : t("重新送审", "Reopened"),
+        row.reviewer, formatTime(row.decided_at)].join(" · "));
+      for (const d of decisions.filter((d) => d.attempt === row.attempt))
+        element(details, "div", "", label(d.stage_index) + " · " + outcome(d));
+      if (row.error) element(details, "div", "", row.error);
+      if (row.write_receipt?.idempotency_key) element(details, "code", "", row.write_receipt.idempotency_key);
+      element(details, "div", "", row.note);
+    }
+    return panel;
+  }
+
+  function recoveryPanel(run, protectedReview) {
+    if (!run.can_recover) return null;
+    const panel = document.createElement("section");
+    panel.className = "recovery";
+    panel.translate = false;
+    element(panel, "b", "", t("核对业务系统后继续", "Check the business system first"));
+    element(panel, "div", "", t("先按请求号查原单。如果业务系统仍在处理或结果不确定，请关闭此页，稍后再核对。",
+      "Check the original request. If the outcome is uncertain, close this view and check later."));
+    const choice = element(panel, "select", "");
+    choice.id = "recoveryChoice";
+    choice.setAttribute("aria-label", t("核对结果", "Verification result"));
+    element(choice, "option", "", t("请选择核对结果", "Choose the outcome")).value = "";
+    element(choice, "option", "", t("已写入，登记原单号", "Written · record the reference")).value = "record";
+    if (run.can_reopen)
+      element(choice, "option", "", t("确定未写入，重新送审", "Not written · restart review")).value = "reopen";
+    const field = (id, label, tag, max) => {
+      const wrapper = element(panel, "label", "", label);
+      const input = element(wrapper, tag, "");
+      input.id = id;
+      input.maxLength = max;
+      input.autocomplete = "off";
+      return input;
+    };
+    const reference = field("recoveryRef", t("原单号（申请人可见）", "Reference visible to applicant"), "input", 64);
+    const confirm = field("recoveryConfirm", t("已核实原系统没有写入。沿用原请求，从第一级重新审批，当前不会执行。",
+      "I verified no write occurred. Restart review from step one without sending a request now."), "input", 1);
+    confirm.type = "checkbox";
+    confirm.parentNode.prepend(confirm);
+    const note = field("recoveryNote", t("核对依据（必填，仅内部可见）", "Evidence (required, internal)"), "textarea", 2000);
+    note.rows = 2;
+    if (protectedReview) field("recoveryKey", t("审批口令", "Review passphrase"), "input", 8192).type = "password";
+    reference.parentNode.hidden = confirm.parentNode.hidden = true;
+    return panel;
+  }
+  function bindRecovery(root) {
+    const choice = root.querySelector("#recoveryChoice");
+    if (!choice) return;
+    choice.onchange = () => {
+      root.querySelector("#recoveryRef").parentNode.hidden = choice.value !== "record";
+      root.querySelector("#recoveryConfirm").parentNode.hidden = choice.value !== "reopen";
+      root.querySelector("#recoveryConfirm").checked = false;
+    };
+  }
+  function recoveryBody(run, root) {
+    const action = root.querySelector("#recoveryChoice").value;
+    if (!action) throw Error(t("请选择核对结果。", "Choose the outcome."));
+    const note = root.querySelector("#recoveryNote").value.trim();
+    const body = { action, attempt: attemptOf(run), note };
+    if (action === "record") {
+      body.reference = root.querySelector("#recoveryRef").value.trim();
+      if (!body.reference) throw Error(t("请填写原单号。", "Enter the external reference."));
+    } else {
+      if (!root.querySelector("#recoveryConfirm").checked)
+        throw Error(t("请先确认未写入。", "Confirm no write occurred."));
+      body.confirmed_not_written = true;
+    }
+    if (!note) throw Error(t("请填写核对依据。", "Provide evidence of the verification."));
+    const credential = root.querySelector("#recoveryKey");
+    if (credential) {
+      body.credential = credential.value;
+      credential.value = "";
+    }
+    return body;
   }
 
   // The saved HTTP response and a subsequent workflow answer can differ.
@@ -152,8 +284,8 @@ const businessInbox = (() => {
     panel.className = "fm-write";
     panel.translate = false;
     const waiting = run.status === "waiting";
-    const title = {
-      waiting: t("审批通过后将发送写入请求", "Approval will send a write request"),
+    const title = run.external_reference ? t("已登记原单，以下为初次回执", "Verified externally. Original receipt below.") : {
+      waiting: forwards(run) ? t("本级通过后转交复核，暂不写入", "Approval forwards to the next reviewer. No write yet.") : t("审批通过后将发送写入请求", "Approval will send a write request"),
       rejected: t("已拒绝，未发送写入请求", "Rejected. No write was sent."),
       processing: t("正在执行，请勿重复提交", "Processing. Do not resubmit."),
       failed: t("执行失败，请先核对业务系统", "Run failed. Check the destination before retrying."),
@@ -216,6 +348,7 @@ const businessInbox = (() => {
     const views = [
       ["all", t("全部", "All"), () => true],
       ["todo", t("待我处理", "To do"), (r) => r.todo],
+      ["exceptions", t("需核对", "Check"), (r) => r.exception || r.reconcile],
       ["receiving", t("待收货", "Inbound"), (r) => r.incoming],
       ...(me.role === "admin" ? [["sent", t("我发起的", "Submitted by me"), (r) => r.owner === me.name]] : []),
       ["pending", t("未办结", "Open"), (r) => r.active],
@@ -257,6 +390,8 @@ const businessInbox = (() => {
       if (!root?.isConnected) return;
       const hasOffice = rows.some((r) => r.type === "office");
       const hasShipping = rows.some((r) => r.type === "office" && r.shipping);
+      const needsCheck = rows.some((r) => r.exception || r.reconcile);
+      if (!needsCheck && view === "exceptions") view = "all";
       if (!hasShipping && view === "receiving") view = "all";
       if (!hasOffice && type === "office") source.value = type = "all";
       source.hidden = !hasOffice;
@@ -271,7 +406,7 @@ const businessInbox = (() => {
       views.forEach(([id, title, match], i) => {
         const group = hits.filter(match);
         const control = tabs.children[i];
-        control.hidden = id === "receiving" && !hasShipping;
+        control.hidden = (id === "receiving" && !hasShipping) || (id === "exceptions" && !needsCheck);
         control.textContent = title;
         element(control, "span", "inbox-count", group.length);
         control.setAttribute("aria-pressed", String(id === view));
@@ -301,7 +436,7 @@ const businessInbox = (() => {
         button(pager, t("下一页", "Next"), "inbox:next", "inbox-outline").disabled = from + pageSize >= filtered.length;
       }
       root.querySelector(".inbox-hint").textContent = filtered.some((r) => r.type === "workflow")
-        ? t("工作流包含全部未办结和最近 200 条已办结记录。", "Workflows include all open requests and the last 200 closed ones.") : "";
+        ? t("显示审批中、需核对、已核对的申请和最近 200 条其他已办结记录。", "Includes pending and reconciled requests plus 200 recent closed records.") : "";
       const alert = root.querySelector(".inbox-warning");
       alert.textContent = warning;
       alert.hidden = !warning;
@@ -452,7 +587,9 @@ const businessInbox = (() => {
     if (tab === 7 && view && (
       summary.latest !== (approvals.find((r) => r.status === "waiting")?.id ?? null) ||
       summary.count !== approvals.filter((r) => r.status === "waiting").length ||
-      approvals.some((r) => r.status === "processing") ||
+      summary.progress !== approvals.reduce((sum, r) => r.status !== "waiting" ? sum :
+        sum + indexOf(r) + 5 * (attemptOf(r) - 1), 0) ||
+      approvals.some((r) => r.status === "processing" || r.can_recover) ||
       revision !== info?.business?.revision || previous !== businessCount ||
       (info && enabled(info) && revision == null)
     )) {
@@ -464,6 +601,7 @@ const businessInbox = (() => {
   }
 
   return {
+    decisionKey, changed, approveLabel, progressPanel, recoveryPanel, bindRecovery, recoveryBody,
     load, poll, count, setBusiness, portal, status, accepted, workflowStatus, writePanel,
     officeName, officeSource, officeStatus, officeSummary, basisText, planningText, overdue, stage, formatTime,
     render: () => '<div class="page"><section id="business-inbox"></section></div>',

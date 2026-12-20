@@ -1,6 +1,7 @@
 //! Plan against a bounded snapshot of registrations. Only the model request
 //! may leave this endpoint. Saving and executing use their usual separate APIs.
 pub(crate) mod compiler;
+mod dialogue;
 mod form;
 mod intent;
 
@@ -28,6 +29,9 @@ enum Mode {
 #[serde(deny_unknown_fields)]
 pub struct Request {
     requirement: String,
+    previous_requirement: Option<String>,
+    #[serde(default)]
+    stages: Vec<crate::graph::ApprovalStage>,
     #[serde(default)]
     mode: Mode,
     tool_ids: Option<Vec<String>>,
@@ -127,13 +131,14 @@ fn catalog(tools: &[Tool]) -> Value {
     )
 }
 
-pub async fn preview(State(app): State<App>, Json(q): Json<Request>) -> Reply {
+pub async fn preview(State(app): State<App>, Json(mut q): Json<Request>) -> Reply {
     let _slot = app.slots.try_acquire().map_err(|_| {
         Error(
             StatusCode::TOO_MANY_REQUESTS,
             "当前任务较多，请稍后再试 / Busy, try again shortly".into(),
         )
     })?;
+    dialogue::merge(&mut q)?;
     let (all, docs) = app
         .db(|db| {
             Ok((
@@ -195,6 +200,7 @@ pub async fn preview(State(app): State<App>, Json(q): Json<Request>) -> Reply {
         .await?;
     Ok(Json(json!({
         "flow":checked,
+        "effective_requirement":q.requirement,
         "sample":form.sample,
         "input_format":form.format,
         "input_fields":form.fields,
