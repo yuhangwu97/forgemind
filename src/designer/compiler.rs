@@ -1,6 +1,6 @@
 //! Compile approved aliases into ordinary editable graph nodes. Bind each
 //! argument to a previous response or a runtime input, never a model value.
-use super::{Request, Tool, form::Form, inputs, intent::Plan, outputs};
+use super::{Request, Tool, form::Form, guide::Filter, inputs, intent::Plan, outputs};
 use crate::{
     Flow,
     graph::{Action, ApprovalPrompt, Graph, JsonField, Mapping, Node, Op},
@@ -44,9 +44,41 @@ impl Builder {
             next: "output".into(),
         });
     }
+
+    // An AND chain exits on the first miss. An OR chain jumps ahead to
+    // the shared action on the first match. Neither path duplicates a write.
+    fn filter(&mut self, filter: &Filter, names: &[String]) {
+        let otherwise = format!("exit{}", self.exits.len() + 1);
+        self.exits.push(Node {
+            id: otherwise.clone(),
+            action: Action::Template {
+                text: filter.otherwise.clone(),
+            },
+            next: "output".into(),
+        });
+        let start = self.nodes.len();
+        for (i, (rule, name)) in filter.rules.iter().zip(names).enumerate() {
+            self.template(variable(name));
+            self.push(Action::Branch {
+                op: rule.op,
+                value: Some(rule.value.clone()),
+                otherwise: if filter.any && i + 1 < names.len() {
+                    format!("n{}", self.nodes.len() + 2)
+                } else {
+                    otherwise.clone()
+                },
+            });
+        }
+        if filter.any {
+            let next = format!("n{}", self.nodes.len() + 1);
+            for node in self.nodes[start..].iter_mut().skip(1).step_by(2) {
+                node.next.clone_from(&next);
+            }
+        }
+    }
 }
 
-fn leaf(p: &str) -> &str {
+pub(super) fn leaf(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or_default()
 }
 pub(crate) fn key(s: &str) -> String {
@@ -150,7 +182,7 @@ pub(crate) fn required(t: &Tool) -> Result<Vec<&str>> {
     Ok(names)
 }
 
-fn compare_path<'a>(q: &'a Request, t: &Tool, paths: &[&'a str]) -> Result<&'a str> {
+pub(super) fn compare_path<'a>(q: &'a Request, t: &Tool, paths: &[&'a str]) -> Result<&'a str> {
     if let Some(p) = q.pointers.get(&t.id) {
         return Ok(p);
     }
@@ -262,6 +294,26 @@ fn stages(q: &Request, plan: &Plan<'_>, form: &mut Form) -> Result<Vec<Stage>> {
         }
         let mut missing = Vec::new();
         for &field in &required {
+            if let Some(answer) = q.answers.bindings.as_ref().and_then(|bindings| {
+                bindings
+                    .iter()
+                    .find(|b| b.target == t.id && b.field == field)
+            }) {
+                if let Some(source) = &answer.source {
+                    let j = tools[..i]
+                        .iter()
+                        .position(|prev| prev.id == source.tool_id)
+                        .context("请重新选择上游查询 / Select an earlier query")?;
+                    let value = variable(&stages[j].bind(j, &source.pointer));
+                    stages[i].args.push(JsonField {
+                        name: field.into(),
+                        value,
+                    });
+                } else {
+                    missing.push(field);
+                }
+                continue;
+            }
             let mut source = None;
             for j in (0..i).rev() {
                 let prev = tools[j];
@@ -284,6 +336,7 @@ fn stages(q: &Request, plan: &Plan<'_>, form: &mut Form) -> Result<Vec<Stage>> {
                     && key(leaf(&prev.result_pointer)) == key(field)
                     && stages[j].found.is_none()
                     && stages[j].compare.is_none()
+                    && q.answers.filter.is_none()
                 {
                     source = Some("{{text}}".into());
                     break;
@@ -304,6 +357,7 @@ fn stages(q: &Request, plan: &Plan<'_>, form: &mut Form) -> Result<Vec<Stage>> {
             ensure!(
                 !stages[i].args.is_empty()
                     || stages[i - 1].compare.is_some()
+                    || i + 1 == tools.len() && q.answers.filter.is_some()
                     || stages[i - 1].found.is_some(),
                 "「{}」需要 {}，请为「{}」指定结果路径或补充响应定义 / Missing field mapping",
                 t.name,
@@ -342,6 +396,26 @@ pub(super) fn build(
     let mut form = Form::new(first);
     let initial = form.fields.len();
     let mut stages = stages(q, plan, &mut form)?;
+    let mut filters = vec![];
+    let mut internal = HashSet::new();
+    if let Some(filter) = &q.answers.filter {
+        for rule in &filter.rules {
+            let index = plan
+                .tools
+                .iter()
+                .position(|t| t.id == rule.source.tool_id && t.method == "GET")
+                .context("请重新选择判断字段 / Select a query field")?;
+            let stage = &mut stages[index];
+            let prior_len = stage.fields.len();
+            let name = stage.bind(index, &rule.source.pointer);
+            // A field used only in a guard must not be copied to an
+            // external message just because it was needed for comparison.
+            if plan.tools.last().is_some_and(|t| text_input(t)) && stage.fields.len() != prior_len {
+                internal.insert(name.clone());
+            }
+            filters.push(name);
+        }
+    }
     if form.fields.len() > initial {
         form.prepare_mapping()?;
         ensure!(
@@ -429,6 +503,9 @@ pub(super) fn build(
                 fields: stage.fields.clone(),
             });
             for m in &stage.fields {
+                if internal.contains(&m.name) {
+                    continue;
+                }
                 let name = leaf(&m.pointer);
                 let name = if name.is_empty()
                     || name.chars().count() > 64
@@ -463,6 +540,34 @@ pub(super) fn build(
         }
         if let (Some(field), Some((op, limit))) = (&stage.compare, &plan.condition) {
             graph.branch(field, *op, limit.clone(), report(&values));
+        }
+        if !write
+            && plan.tools.get(i + 1).is_none_or(|t| t.method != "GET")
+            && let Some(rules) = &q.answers.filter
+        {
+            // A guard may read a *different*, earlier query. A bare result
+            // needed for a review or message would then be replaced by the
+            // comparison value. Save and restore only this unprojected case.
+            let keep_result = stage.fields.is_empty()
+                && plan.tools.get(i + 1).is_none_or(|next| text_input(next));
+            if keep_result {
+                graph.push(Action::Json {
+                    fields: vec![JsonField {
+                        name: "result".into(),
+                        value: "{{text}}".into(),
+                    }],
+                });
+                graph.push(Action::Map {
+                    fields: vec![Mapping {
+                        name: "query_result".into(),
+                        pointer: "/result".into(),
+                    }],
+                });
+            }
+            graph.filter(rules, &filters);
+            if keep_result {
+                graph.template(variable("query_result"));
+            }
         }
         if i + 1 == plan.tools.len() && !stage.fields.is_empty() {
             if write && !practice::is_demo(t) {

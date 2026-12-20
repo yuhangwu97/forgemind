@@ -1,6 +1,6 @@
 //! Recovery never invokes a system. A reconciliation closes the incident
 //! with a human reference or reopens the original approval checkpoint.
-use super::{authorize, check_bindings, check_reviewers, load, stages, stored};
+use super::{authorize, check_bindings, load, stages, stored};
 use crate::{App, Error, Reply, auth, history, tools};
 use anyhow::{Context, ensure};
 use axum::{
@@ -103,7 +103,7 @@ pub(crate) async fn resolve(
             )?;
             ensure!(!busy, "该会话已有其他请求，不能重开早先的审批");
             check_bindings(&tx, &run.flow)?;
-            check_reviewers(&tx, &a.review.stages, Some(&record.owner))?;
+            a.review.validate(&tx, &record.owner)?;
             ensure!(a.tool.as_ref().and_then(|tool| tools::WriteReceipt::pending(tool, id)).is_some(),
                 "此写入没有可复用的请求幂等键");
         }

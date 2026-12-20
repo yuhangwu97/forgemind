@@ -20,7 +20,8 @@ fn workflows(db: &Connection) -> Result<Vec<Value>> {
     let mut stmt = db.prepare(
         "SELECT id, version, flow, json_extract(published,'$.version'),
             json_extract(published,'$.flow.name'),json_extract(published,'$.release'),provider_route,
-            (SELECT provider FROM provider_routes WHERE id=workflows.provider_route)
+            (SELECT provider FROM provider_routes WHERE id=workflows.provider_route),
+          json_extract(published,'$.handoff'),json_extract(published,'$.flow'),json_extract(published,'$.handoff_only') IS 1
          FROM workflows ORDER BY id",
     )?;
     let mut rows = stmt.query([])?;
@@ -47,6 +48,30 @@ fn workflows(db: &Connection) -> Result<Vec<Value>> {
         }
         if let Some(form) = crate::designer::input_form(&flow, &tools) {
             entry["input_form"] = form;
+        }
+        entry["handoff_only"] = json!(row.get::<_, bool>(10)?);
+        entry["audience"] = crate::directory::settings(db, row.get(0)?)?;
+        if let Some(raw) = row.get::<_, Option<String>>(8)? {
+            entry["handoff"] = serde_json::from_str(&raw)?;
+        }
+        if let Some(raw) = row.get::<_, Option<String>>(9)? {
+            let live: Flow = serde_json::from_str(&raw)?;
+            if live.graph.as_ref().is_some_and(|g| {
+                g.nodes
+                    .iter()
+                    .any(|n| matches!(n.action, crate::graph::Action::Approval { .. }))
+            }) && let Some(form) = crate::designer::published_form(&live, &tools)
+            {
+                entry["receive_fields"] = json!(
+                    form["input_fields"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|f| f["type"] == "string")
+                        .map(|f| f["name"].clone())
+                        .collect::<Vec<_>>()
+                );
+            }
         }
         entries.push(entry);
     }
@@ -77,6 +102,7 @@ pub async fn state(State(app): State<App>, Query(filter): Query<StateFilter>) ->
     let index_only = filter.scope.as_deref() == Some("index");
     let viewer = auth::current();
     let team = viewer.team;
+    let admin = viewer.role == "admin";
     let owner = (viewer.role == "editor").then(|| viewer.name.clone());
     let available = match &app.embedder {
         Some(e) => e.available().await,
@@ -98,6 +124,7 @@ pub async fn state(State(app): State<App>, Query(filter): Query<StateFilter>) ->
                 )?;
                 snapshot["waiting"] = json!(waiting);
                 snapshot["flows"] = Value::Array(workflows(&tx)?);
+                if admin && team {snapshot["groups"]=json!(crate::directory::groups(&tx)?);}
                 let mut reviewers = Vec::new();
                 if team {
                     reviewers.push("admin".to_string());

@@ -1,0 +1,38 @@
+openapi: 3.0.3
+info:
+  title: 客户回访台账
+  version: 1.0.0
+servers:
+  - url: http://127.0.0.1:18886
+security:
+  - followupKey: []
+components:
+  securitySchemes:
+    followupKey:
+      type: http
+      scheme: bearer
+paths:
+  /followups:
+    post:
+      summary: 登记客户回访
+      description: 根据交付单号和回访计划登记一条待办。只写入回访台账，不向客户发送消息。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [delivery_id, description]
+              properties:
+                delivery_id: {type: string, minLength: 1, maxLength: 64}
+                description: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '201':
+          description: 回访台账编号
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string}
+                  delivery_id: {type: string}

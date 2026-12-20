@@ -24,12 +24,13 @@ const appMarket = (() => {
   const description = (item) => ui(item.description, descriptions[item.id] || item.description);
   const fieldName = (label) => ui(label, labels[label] || label);
   const name = (item) => ui(item.name, names[item.id] || item.name);
-  let stockSource, connected;
+  let stockSource, connected, published = [];
   const ready = (item) => item.id === "stock" ? !!stockSource : !!item.workflowId;
   let items = [], query = "", category = "", installed = false, form;
 
   async function load() {
-    const [catalog, service] = await Promise.all([api("/market"), api("/dsh/state").catch(() => null)]);
+    const [catalog, service, apps] = await Promise.all([api("/market"), api("/dsh/state").catch(() => null), api("/apps")]);
+    published = apps;
     dshStudio.rememberCatalog(service);
     if (service?.connected) businessInbox.setBusiness(service.business);
     // An inventory source adds one optional app. Keep the other workflows
@@ -91,7 +92,7 @@ const appMarket = (() => {
     return `<header class="market-launch">
       <div>
         <h2>${ui("创建工作流", "Create a workflow")}</h2>
-        <p>${ui("说清楚从哪里查、交给谁审批、最后要办什么。可以继续对话修改，确认后再交给团队用。",
+        <p>${ui("先说想办的事，缺少的信息可以逐步补充。也可以按提示选择系统、条件和审批人。",
           "Describe the source, reviewers and action. Refine the plan together before sharing it.")}</p>
         <div class="flex">
           ${btn(ui("对话创建", "Design in chat"), "spark", "designer", "primary")}
@@ -109,13 +110,8 @@ const appMarket = (() => {
   }
 
   function publishedApps() {
-    const published = state.flows.filter((flow) => flow.published);
-    if (!published.length) return "";
-    return '<section class="market-published"><h2>' + ui("团队已发布", "Published by your team") +
-      '</h2><div>' + published.map((flow) =>
-        '<a href="/app/' + flow.id + '">' + I("workflow", "blue") +
-        '<b>' + esc(flow.published_name || flow.flow.name) + '</b><small>v' + flow.published +
-        '</small>' + I("arrow-up-right") + '</a>').join("") + '</div></section>';
+    if(!published.length) return "";
+    return '<section><h2>'+ui("我的应用","My apps")+'</h2><div id="published-apps"></div></section>';
   }
   function render() {
     const categories = [...new Set(items.map((i) => i.category))];
@@ -140,6 +136,7 @@ const appMarket = (() => {
     </div>`;
   }
   function bind() {
+    appLibrary.mount($("published-apps"),published,(path,method,body)=>api("/"+path,method,body));
     $("market-query").oninput = (e) => {
       query = e.target.value;
       $("market-list").innerHTML = cards();

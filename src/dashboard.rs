@@ -205,6 +205,7 @@ fn snapshot(
         "success_rate":(finished > 0).then(|| totals.succeeded as f64 / finished as f64),
         "avg_ms":(measured > 0).then(|| elapsed / measured as f64), "measured":measured,
         "tokens":(reported > 0).then_some(tokens), "reported":reported,
+        "operations":operations(db,owner,workflow,start,now)?,
         "backlog":backlog(db,owner,workflow)?, "failure_nodes":nodes, "recent_failures":recent,
     }))
 }
@@ -224,4 +225,60 @@ async fn overview(State(app): State<App>, Query(filter): Query<Filter>) -> Reply
         })
         .await?;
     Ok(Json(data))
+}
+
+// Workflow wall time includes human waiting. Keep it separate from runtime
+// milliseconds. Filter submitted requests by the same owner as the charts.
+fn operations(
+    db: &Connection,
+    owner: Option<&str>,
+    workflow: Option<i64>,
+    start: i64,
+    now: i64,
+) -> Result<Value> {
+    let mut metrics=db.query_row(
+        "WITH reviewed AS (
+         SELECT r.id, r.created, json_extract(data,'$.approval.decided_at') AS decided,
+           json_extract(data,'$.approval.return_note') IS NOT NULL AS returned,
+           json_extract(data,'$.approval.revision_of') IS NOT NULL AS revised,
+           json_extract(data,'$.approval.write_receipt.http_status') AS http,
+           coalesce(json_array_length(data,'$.approval.handoffs'),0) AS moves,
+           json_extract(data,'$.status') AS state,
+           EXISTS(SELECT 1 FROM request_links l WHERE l.previous=r.id) AS continued
+          FROM runs r WHERE r.created BETWEEN ?1 AND ?2 AND (?3 IS NULL OR r.owner=?3)
+          AND (?4 IS NULL OR r.workflow=?4) AND json_type(data,'$.approval')='object')
+         SELECT count(*),count(decided),avg(max(0,decided-created)),total(returned),total(revised),
+           total(moves),total(continued),total(state='succeeded' AND http BETWEEN 200 AND 299 AND http!=202)
+         FROM reviewed", params![start,now,owner,workflow],|r|Ok(json!({
+              "requests":r.get::<_,i64>(0)?,"decisions":r.get::<_,i64>(1)?,"mean_review_seconds":r.get::<_,Option<f64>>(2)?,
+              "returned":r.get::<_,f64>(3)?,"revised":r.get::<_,f64>(4)?,"transfers":r.get::<_,f64>(5)?,
+              "continued":r.get::<_,f64>(6)?,"writes":r.get::<_,f64>(7)?
+         })))?;
+    let mut stmt=db.prepare("WITH active AS (
+      SELECT id,created,workflow,version,json_extract(data,'$.flow.name') AS name,
+       CASE WHEN json_extract(data,'$.status')='waiting' THEN 'waiting'
+       WHEN json_extract(data,'$.approval.return_note') IS NOT NULL AND json_extract(data,'$.approval.revision_id') IS NULL THEN 'edit'
+       WHEN json_type(data,'$.approval.write_receipt')='object' AND json_extract(data,'$.approval.external_reference') IS NULL
+        AND (json_extract(data,'$.status')='failed' OR json_extract(data,'$.approval.write_receipt.http_status')=202) THEN 'check'
+       END AS kind,
+       json_extract(data,'$.approval.stages['||coalesce(json_extract(data,'$.approval.stage_index'),0)||'].label') AS stage
+      FROM runs WHERE (?1 IS NULL OR owner=?1) AND (?2 IS NULL OR workflow=?2) AND json_type(data,'$.approval')='object')
+      SELECT id,created,workflow,version,name,kind,stage,count(*) OVER (PARTITION BY kind) AS total,
+        row_number() OVER (PARTITION BY kind ORDER BY created,id) AS pos FROM active WHERE kind IS NOT NULL")?;
+    let mut groups = json!({"waiting":0,"check":0,"edit":0,"oldest":[]});
+    let mut rows = stmt.query(params![owner, workflow])?;
+    while let Some(r) = rows.next()? {
+        if r.get::<_, i64>(8)? != 1 {
+            continue;
+        }
+        let kind = r.get::<_, String>(5)?;
+        groups[&kind] = json!(r.get::<_, i64>(7)?);
+        groups["oldest"].as_array_mut().unwrap().push(json!({
+            "id":r.get::<_,i64>(0)?, "created":r.get::<_,i64>(1)?,
+            "workflow":r.get::<_,i64>(2)?,"version":r.get::<_,i64>(3)?,"name":r.get::<_,String>(4)?,
+            "kind":kind,"stage":r.get::<_,Option<String>>(6)?
+        }));
+    }
+    metrics["open"] = groups;
+    Ok(metrics)
 }

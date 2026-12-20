@@ -8,6 +8,9 @@
 | --- | --- | --- |
 | 打开工作台、切换工作流 | [app.js](../web/app.js) 的 `refresh`、[navigation.js](../web/navigation.js) 的 `navigate` | `GET /api/state` → [workspace.rs](../src/workspace.rs)，`GET /api/tools` → [tools.rs](../src/tools.rs) |
 | 业务工作台、安装应用 | [market.js](../web/market.js) 的 `launchpad`、`card` | `GET /api/market` 和 `POST /api/market/{id}` → [market.rs](../src/market.rs)，可选服务状态见 [dsh.rs](../src/dsh.rs) |
+| 我的应用、发布范围与回执接续 | [app-library.js](../web/app-library.js)、[workspace.js](../web/workspace.js)、[published.js](../web/published.js) | [directory.rs](../src/directory.rs) 处理 `/api/apps`、成员资料和回执关联，[execution.rs](../src/execution.rs) 校验提交 |
+| 对话澄清、条件与会签 | [designer.js](../web/designer.js)、[graph.js](../web/graph.js)、[inbox.js](../web/inbox.js) | [guide.rs](../src/designer/guide.rs) 补齐选择，[compiler.rs](../src/designer/compiler.rs) 生成流程，[stages.rs](../src/approvals/stages.rs) 处理多级审批与转交 |
+| 连接器预置操作 | [tools.js](../web/tools.js) | `/api/tools/presets` → [presets.rs](../src/tools/presets.rs) 和 [wecom.rs](../src/tools/wecom.rs) |
 | 快速开始、预览订单 | [start.js](../web/start.js)、[practice.js](../web/practice.js)、[designer.js](../web/designer.js) | `POST /api/designer/practice` → [practice.rs](../src/practice.rs)，`POST /api/designer/preview` → [designer.rs](../src/designer.rs) |
 | 从接口生成运行表单 | [input-fields.js](../web/input-fields.js)、[run-form.js](../web/run-form.js)、[published.js](../web/published.js) | [编译器](../src/designer/compiler.rs)生成字段映射，[form.rs](../src/designer/form.rs)从草稿和发布快照还原输入契约 |
 | 模板、画布、YAML | [workflow.js](../web/workflow.js)、[graph.js](../web/graph.js)、`app.js` 的 `saveFlow` | `/api/templates`、`/api/flows`、`/api/flows/{id}` → [workflows.rs](../src/workflows.rs) 和 [drafts.rs](../src/drafts.rs) |

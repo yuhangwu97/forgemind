@@ -145,7 +145,7 @@ window.GraphCanvas = (() => {
       case "generate":
         return (entry.provider || state.provider).model;
       case "approval":
-        if (n.stages?.length) return n.stages.map((s) => s.label).join(" → ");
+        if (n.stages?.length) return n.stages.map((s) => s.label + (s.reviewers?.length ? ui("（会签）", " (all)") : "")).join(" → ");
         return n.notify ? fmBotName(n.notify) + " · " + n.prompt : n.prompt;
       case "agent":
         if (!n.tool_ids.length) return "请先选择只读工具";
@@ -331,24 +331,55 @@ window.GraphCanvas = (() => {
     const choices = [[0, ui("单级 · 任一审批员", "Single · any reviewer")],
       ...[1, 2, 3, 4, 5].map((count) => [count, ui("按顺序 · " + count + " 级", "Sequential · " + count)])];
     return field(ui("审批方式", "Review order"), select("reviewCount", choices, stages.length),
-      state.me.team ? ui("分级后申请人不能自批，每级由不同的人处理。", "Separate reviewers, excluding the applicant.")
-        : ui("本地工作区可逐级体验。", "Local mode can review every step.")) +
+      state.me.team ? ui("每级可指定一人或多人会签。分级后申请人不能自批，同一人不能重复审批。",
+        "Assign one or several reviewers to a stage. Each person may review once, excluding the applicant.")
+        : ui("本地可逐级体验。指定主管和多人会签需团队工作区。", "Use a team workspace to assign a manager or require all reviewers.")) +
       '<div id="graphStages">' + stages.map((step, i) => {
         const title = ui("第 " + (i + 1) + " 级", "Stage " + (i + 1));
-        const people = members.map((m) => [m, m]);
-        if (step.reviewer && !members.includes(step.reviewer))
-          people.push([step.reviewer, step.reviewer + ui("（不可用）", " (unavailable)")]);
+        const selected = step.reviewers?.length ? "@all" : step.reviewer || "";
+        const group = (step.reviewers || []).filter(Boolean);
+        const people = [...new Set([...members, ...group, step.reviewer].filter((m) => m && m !== "@manager"))];
+        const memberLabel = (m) => m + (members.includes(m) ? "" : ui("（不可用）", " (unavailable)"));
+        const pick = [
+          ["", ui("任一审批员", "Any reviewer")],
+          ["@manager", ui("申请人的直属主管", "Applicant’s manager")],
+          ["@all", ui("多人会签 · 全部通过", "Everyone must approve")],
+          ...people.map((m) => [m, memberLabel(m)]),
+        ];
         return '<div class="g-review">' + field(title,
-          '<input maxlength="48" value="' + esc(step.label) + '">') +
-          (state.me.team ? field(ui("审批人", "Reviewer"),
-            select("graphReviewer" + i, [["", ui("任一审批员", "Any reviewer")], ...people], step.reviewer || "")) : "") +
-          '</div>';
+          '<input class="g-review-name" maxlength="48" value="' + esc(step.label) + '">') +
+          (state.me.team || selected ? field(ui("审批人", "Reviewer"),
+            select("graphReviewer" + i, pick, selected)) +
+            '<fieldset class="g-signers"' + (selected === "@all" ? "" : " hidden") + '><legend>' + ui("选 2 至 8 人 · 已选 " + group.length, "Choose 2–8 · " + group.length + " selected") + '</legend>' +
+              people.map((m) => '<label><input type="checkbox" value="' + esc(m) + '"' +
+                (group.includes(m) ? " checked" : "") + '><span translate="no">' + esc(memberLabel(m)) + '</span></label>').join("") +
+            '</fieldset><small class="g-manager-note"' + (selected === "@manager" ? "" : " hidden") + '>' +
+              ui("提交时按组织信息确定主管。此级不可转交。", "The applicant’s manager is assigned at submission. No handoff.") +
+            '</small>' : "") + '</div>';
       }).join("") + '</div>';
+  }
+  function syncReviewers() {
+    for (const row of all("#graphStages .g-review")) {
+      const who = row.querySelector("select")?.value;
+      const group = row.querySelector(".g-signers");
+      if (!group) continue;
+      group.hidden = who !== "@all";
+      row.querySelector(".g-manager-note").hidden = who !== "@manager";
+      const count = group.querySelectorAll("input:checked").length;
+      group.querySelector("legend").textContent = ui("选 2 至 8 人 · 已选 " + count, "Choose 2–8 · " + count + " selected");
+      for (const box of group.querySelectorAll("input")) box.disabled = !box.checked && count >= 8;
+    }
   }
   function readReviewers() {
     return all("#graphStages .g-review").map((row) => {
       const reviewer = row.querySelector("select")?.value;
-      return { label: row.querySelector("input").value.trim(), ...(reviewer ? { reviewer } : {}) };
+      const stage = { label: row.querySelector(".g-review-name").value.trim() };
+      if (reviewer === "@all") {
+        const names = [...row.querySelectorAll(".g-signers input:checked")].map((box) => box.value);
+        // Never silently turn an incomplete countersignature into any-reviewer approval.
+        stage.reviewers = names.length ? names : [""];
+      } else if (reviewer) stage.reviewer = reviewer;
+      return stage;
     });
   }
   function editor(flow, i) {
@@ -491,12 +522,14 @@ window.GraphCanvas = (() => {
     }
   }
   document.addEventListener("input", (e) => {
+    if (e.target.closest("#graphStages")) syncReviewers();
     if (e.target.id === "reviewCount") {
       const count = +e.target.value;
       const stages = readReviewers().slice(0, count);
       while (stages.length < count)
         stages.push({ label: ui("第 " + (stages.length + 1) + " 级审批", "Review " + (stages.length + 1)) });
       $("approvalFields").innerHTML = approvalFields({ stages });
+      syncReviewers();
       // The original select has been detached, so propagate one editor update.
       const editor = q(".graph-editor");
       read(f, +editor.dataset.editor);

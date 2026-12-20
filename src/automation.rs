@@ -137,7 +137,7 @@ async fn create(State(app): State<App>, Json(mut def): Json<Definition>) -> Repl
             "INSERT INTO automations(name,workflow,version,release,kind,question,minutes,next_at,
                 secret_hash,bot,failures_only,include_result)
              SELECT ?1,id,json_extract(published,'$.version'),?3,?4,?5,?6,?7,?8,?9,?10,?11
-               FROM workflows WHERE id=?2 AND published IS NOT NULL AND json_extract(published,'$.release')=?3",
+               FROM workflows WHERE id=?2 AND published IS NOT NULL AND json_extract(published,'$.handoff_only') IS NOT 1 AND json_extract(published,'$.release')=?3",
             params![def.name,def.workflow,def.release,def.kind,def.question,def.minutes,at,digest,def.bot,def.failures_only,def.include_result])?;
         ensure!(count==1,"发布版本已变化，请刷新并选择已发布的工作流。");
         let id=tx.last_insert_rowid();
@@ -287,6 +287,10 @@ async fn execute(app: &App, job: &Job) -> Result<()> {
           "SELECT published FROM workflows WHERE id=? AND json_extract(published,'$.release')=?",
           params![workflow,release],|r|r.get(0)).optional()?.context("发布版本已失效。")?;
             let published: Value = serde_json::from_str(&raw)?;
+            ensure!(
+                published["handoff_only"] != 1,
+                "此应用只能从已完成的申请继续办理"
+            );
             let flow: Flow = serde_json::from_value(published["flow"].clone())?;
             flow.validate()?;
             let selected = crate::providers::resolve(
@@ -312,9 +316,13 @@ async fn execute(app: &App, job: &Job) -> Result<()> {
     )
     .await;
     selected.record(&mut run);
-    let raw = approvals::stored(&run, &Some(job.release.clone()));
+    let publication = Some(job.release.clone());
     app.db(move |db| {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(a) = &mut run.approval {
+            a.review.bind(&tx, "automation")?;
+        }
+        let raw = approvals::stored(&run, &publication);
         tx.execute(
             "INSERT INTO runs(workflow,version,source,data,owner) VALUES(?,?,'api',?,'automation')",
             params![workflow, version, raw],

@@ -319,3 +319,11 @@
     font-size: 10px;
   }
 }
+.dash-business { margin-bottom:16px; }
+.dash-business-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; padding-block:12px; }
+.dash-business-grid > div { min-width:0; display:flex; flex-direction:column; gap:4px; }
+.dash-business-grid b { font-size:23px; letter-spacing:-.5px; line-height:1.5; }
+.dash-business-grid small,.dash-business .dash-heading small { color:var(--muted); font-size:12px; }
+.dash-business-grid span { font-weight:500; font-size:14px; }
+.dash-business .dash-link { border-top:1px solid var(--line); }
+@container (max-width:720px) { .dash-business-grid {grid-template-columns:repeat(2,minmax(0,1fr))} }

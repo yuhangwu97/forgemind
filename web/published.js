@@ -10,6 +10,8 @@ let app;
 let busy = false;
 let advanced = false;
 let conversation = null;
+let editing = null;
+let routed = false;
 const textFor = (cn, en) => window.fmLang === "en" ? en : cn;
 if (window.fmLang === "en") {
   document.documentElement.lang = "en";
@@ -139,13 +141,13 @@ function controls() {
   $("send").disabled = !app || busy || paused() || full() || !length || length > 4000;
   const business = !!(app?.input_form && app.has_review);
   form.hidden = $("sessions").hidden = business && !advanced;
-  $("mode").hidden = !business;
+  $("mode").hidden = !business || !!app?.handoff_only;
   $("mode").disabled = busy;
   $("mode").textContent = advanced ? textFor("收起高级输入", "Hide advanced input")
     : textFor("高级输入与会话", "Advanced input and chats");
   $("requestBar").hidden = !app?.has_review;
   $("myRequests").disabled = busy;
-  $("fill").hidden = !app?.input_form;
+  $("fill").hidden = !app?.input_form || !!app?.handoff_only;
   $("fill").disabled = busy || paused() || full() || !!thread.querySelector(".progress");
   $("clear").disabled = busy || (!conversation && !thread.childElementCount && !input.value);
   $("refresh").disabled = busy;
@@ -185,6 +187,7 @@ function reviewSteps(result) {
     const rejected = here && result.status === "rejected";
     const item = element("li", (done ? "✓ " : rejected ? "× " : (i + 1) + "  ") + label,
       done ? "done" : active ? "active" : rejected ? "rejected" : "");
+    if (active && result.required_count>1) item.textContent+=" · "+textFor("会签 ","Signed ")+result.signed_count+" / "+result.required_count;
     if (active) item.setAttribute("aria-current", "step");
     list.append(item);
   }
@@ -192,6 +195,7 @@ function reviewSteps(result) {
 }
 
 function requestStatus(item) {
+  if(item.return_note) return item.revision_id?textFor("已修改重提","Resubmitted"):textFor("待我修改","Needs edits");
   if (item.external_reference) return textFor("已核对原单", "Verified externally");
   if (item.accepted) return textFor("已受理，待确认结果", "Accepted, awaiting confirmation");
   return ({
@@ -335,7 +339,14 @@ async function load() {
         textFor("按表单填写本次业务信息，提交后在这里查看进度。", "Fill in the form and check progress here after submitting.");
       input.placeholder = textFor("也可以直接输入 JSON…", "Or enter JSON directly…");
     }
+    if(app.handoff_only) {
+      document.querySelector("#intro p").textContent=textFor("请打开上一步已完成的申请，点「继续办理」。已有申请可在这里查看进度。","Continue from the previous completed request. Use My requests to review submissions.");
+    }
     $("notice").hidden = true;
+    if (!routed) {
+      routed=true;
+      await openFromLink().catch(e=>{ $("feedback").textContent=e.message; });
+    }
   } catch (error) {
     unavailable(error.message);
   } finally {
@@ -433,7 +444,24 @@ function showReceipt(article, question, host, result) {
   const refreshable = pending || followUp;
   host.className = "answer";
   host.replaceChildren();
-  if (result.external_reference) {
+  if(result.return_note) {
+    host.append(element("b",requestStatus(result),"request-outcome"),element("p",result.return_note));
+    if(result.revision_id) host.append(runLink(id,result.revision_id,textFor("查看新申请","Open resubmission")));
+    else if(result.locked_input===null) host.append(element("p",textFor("上一步已失效，请联系发布人。","Previous request is no longer available.")));
+    else if(app?.input_form) host.append(button(textFor("修改后重新提交","Edit and resubmit"),async()=>{
+      try {
+        const fresh=await request(null,result.id);
+        if(fresh.revision_id || fresh.locked_input===null) throw Error();
+        showFields({revision_of:result.id},JSON.parse(fresh.original_input||question),fresh.return_note,fresh.locked_input);
+      }
+      catch { $("feedback").textContent=textFor("无法恢复原表单，请联系管理员。","Cannot reopen this form."); }
+    },"continue-action"));
+    else {
+      host.append(button(textFor("修改原文","Revise request"),()=>{
+        showFields({revision_of:result.id},question,result.return_note);
+      },"continue-action"));
+    }
+  } else if (result.external_reference) {
     host.textContent = textFor("已人工核对，原单号 ", "Verified externally · ") + result.external_reference;
   } else if (result.error) {
     host.className = "error";
@@ -448,7 +476,15 @@ function showReceipt(article, question, host, result) {
     if (app?.has_review && result.status !== "rejected")
       host.prepend(element("b", requestStatus(result), "request-outcome"));
   }
+  if(result.upstream || result.revision_of) {
+    const links=element("div","","request-next");
+    if(result.upstream) links.append(runLink(result.upstream.app,result.upstream.run,textFor("上一步回执","Previous step")));
+    if(result.revision_of) links.append(runLink(id,result.revision_of,textFor("修改前的申请","Before edits")));
+    host.prepend(links);
+  }
   if (app?.review_steps?.length && result.stage_count) host.prepend(reviewSteps(result));
+  if(result.status==="succeeded" && result.id && app?.has_handoff && !result.accepted)
+    displayNext(host,result.id);
   if (!refreshable) {
     actions(article, question, host, result);
     return;
@@ -487,7 +523,7 @@ function appendTurn(question) {
   return { article, host };
 }
 
-async function submit(event) {
+async function submit(event, relation = {}) {
   event.preventDefault();
   if ($("send").disabled) return;
   const question = input.value.trim();
@@ -500,7 +536,7 @@ async function submit(event) {
   const { article, host } = appendTurn(question);
   thread.scrollTop = thread.scrollHeight;
   try {
-    const result = await request({ question, version: app.version, conversation_id: conversation?.id });
+    const result = await request({ question, version: app.version, conversation_id: conversation?.id, ...relation });
     if (conversation) {
       conversation.count++;
       conversation.last_run_id = result.id;
@@ -521,6 +557,9 @@ async function submit(event) {
       else if (current) conversation = current;
       else conversation.status = "running";
       $("feedback").textContent = error.message;
+    } else if (relation.previous_run || relation.revision_of) {
+      host.append(element("p",textFor("先打开「我的申请」核对结果。未提交时，请回原申请继续。","Check My requests before trying again from the original.")));
+      host.append(button(textFor("查看我的申请","My requests"),()=>$("myRequests").click(),"continue-action"));
     } else {
       actions(article, question, host);
       if (!input.value) input.value = question;
@@ -555,27 +594,84 @@ input.onkeydown = (event) => {
     form.requestSubmit();
   }
 };
-$("fill").onclick = () => {
-  if (!app?.input_form || busy) return;
+function runLink(appId,run,title) {
+  const link=element("a",title+" #"+run,"continue-action");
+  link.href="/app/"+appId+"?request="+run;
+  return link;
+}
+async function displayNext(host,run) {
+  try {
+    const response=await fetch("/api/published/"+id+"/handoff/"+run,{headers:{"X-ForgeMind":"1"},redirect:"error",cache:"no-store"});
+    if(!response.ok) throw Error();
+    const item=await response.json();
+    if(!host.isConnected || !item?.target) return;
+    const box=element("div","","request-next");
+    if(item.child) box.append(runLink(item.target,item.child,textFor("查看","View ")+item.name));
+    else {
+      const next=element("a",textFor("继续办理 · ","Continue · ")+item.name+" →","continue-action");
+      next.href="/app/"+item.target+"?source="+id+"&previous="+run;
+      box.append(next,element("small",textFor("带入本次回执，核对后另行送审。","Review the prefilled form before submitting for separate approval.")));
+    }
+    host.append(box);
+  } catch { if (host.isConnected) host.append(element("p",textFor("暂时无法获取下一步，请重新查看申请。","Reopen the request to view its next step."))); }
+}
+async function openFromLink() {
+  const args=new URLSearchParams(location.search);
+  const source=args.get("source"),previous=args.get("previous"),rid=args.get("request");
+  const valid=v=>/^[1-9]\d*$/.test(v || "");
+  if(valid(rid)) {
+    const result=await request(null,rid);
+    const row=(await request(null,null,"/requests")).find(r=>String(r.id)===rid);
+    const {article,host}=appendTurn(row?.question || result.original_input || "#"+rid);
+    $("intro").hidden=true;
+    showReceipt(article,row?.question || result.original_input || "",host,result);
+    return;
+  }
+  if(!valid(source) || !valid(previous)) return;
+  const response=await fetch("/api/published/"+source+"/handoff/"+previous,{headers:{"X-ForgeMind":"1"},redirect:"error",cache:"no-store"});
+  const item=response.ok?await response.json():null;
+  if(!item || String(item.target)!==id || !app.input_form) throw Error(textFor("上一步已经失效，请返回原申请。","Previous request unavailable."));
+  if(item.child) {
+    $("feedback").append(runLink(id,item.child,textFor("已提交，查看申请","Already submitted")));
+    return;
+  }
+  showFields({previous_run:item.previous},{[item.input]:item.value},textFor("已带入原申请 #","From request #")+previous,item.input);
+}
+$("fill").onclick = () => {if (app?.input_form && !busy) showFields();};
+function showFields(relation={},values={},note="",locked="") {
+  if(!app) return;
+  editing=relation;
   $("fieldTitle").textContent = app.name + " · v" + app.version;
-  $("fieldNote").textContent = app.notice || "";
+  $("fieldNote").textContent = [note,app.notice].filter(Boolean).join(" · ");
   $("fieldError").textContent = "";
-  $("parameters").innerHTML = app.input_form.input_fields.map(inputFields.control).join("");
+  if(app.input_form) {
+    $("parameters").innerHTML = app.input_form.input_fields.map(inputFields.control).join("");
+    inputFields.populate(app.input_form,values,locked);
+  } else {
+    const edit=element("textarea");
+    edit.id="revise-text";edit.value=values;edit.rows=6;edit.maxLength=4000;edit.required=true;
+    $("parameters").replaceChildren(edit);
+  }
   $("cancelFields").textContent = textFor("取消", "Cancel");
   $("submitFields").textContent = app.has_review ? textFor("提交申请", "Submit request") : textFor("提交运行", "Submit");
+  if(relation.revision_of) $("submitFields").textContent=textFor("重新送审","Resubmit for approval");
   $("formDialog").showModal();
-};
+}
 $("cancelFields").onclick = () => $("formDialog").close();
 $("submitFields").onclick = () => {
-  if (!app?.input_form || busy || $("fill").disabled) return;
+  if (!app || busy || (app.input_form && $("fill").disabled && !editing?.revision_of && !editing?.previous_run)) return;
   try {
-    const question = inputFields.questionFor(app.input_form);
+    const question = app.input_form?inputFields.questionFor(app.input_form):$("revise-text").value.trim();
+    if(!question) throw Error(textFor("请填写申请内容","Enter a request"));
+    if((editing?.revision_of || editing?.previous_run) && conversation) switchTo(null);
     if (input.value.trim() && input.value !== question &&
         !confirm(textFor("替换当前输入并提交表单？", "Replace the current input and submit?"))) return;
     input.value = question;
     $("formDialog").close();
     controls();
-    form.requestSubmit();
+    const relation=editing||{};
+    editing=null;
+    submit(new Event("submit"),relation);
   } catch (error) {
     $("fieldError").textContent = error.message;
   }

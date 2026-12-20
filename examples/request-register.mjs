@@ -36,4 +36,6 @@ const server = createServer({ requestTimeout: 10000 }, (req, res) => {
     db?.close()
   }
 })
-server.listen(18873, '127.0.0.1')
+const port = Number(process.env.REGISTER_PORT || 18873)
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid register port')
+server.listen(port, '127.0.0.1')

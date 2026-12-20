@@ -34,7 +34,7 @@ const studioPages = [
   { id: 4, title: "模型服务", icon: "box", admin: true, hash: "#providers", load: providerRoutes.load,
     render: () => providerPage(), bind: providerRoutes.bind },
   {
-    id: 10, title: "运行看板", icon: "layout-dashboard", hash: "#dashboard",
+    id: 10, title: ui("业务运营中心","Operations"), icon: "layout-dashboard", hash: "#dashboard",
     load: () => dashboard.load(), render: dashboard.render, bind: dashboard.bind,
   },
   {
@@ -43,7 +43,7 @@ const studioPages = [
     render: runHistory.render, bind: runHistory.bind,
   },
   {
-    id: 9, hash: "#members", title: "团队成员", icon: "layers", hash: "#members", admin: true, team: true,
+    id: 9, hash: "#members", title: ui("团队成员","Team"), icon: "layers", admin: true, team: true,
     load: async () => { members = await api("/members"); },
     render: membersPage,
   },
@@ -73,7 +73,7 @@ const extraPages = [
   ["connections", "plug", ui("连接器", "Connectors")],
 ];
 let moreOpen = false;
-const workPage = () => [7, 12, 13].includes(tab);
+const workPage = () => [6, 7, 9, 10, 12, 13].includes(tab);
 function nav() {
   const business = workPage();
   const area = tab === 12 ? dshStudio.section() : "";
@@ -91,7 +91,7 @@ function nav() {
     btn(title, icon, "dsh-open:" + key, area === key ? "nav active" : "nav")).join("");
   const menu = business
     ? `<div class="focus-nav" translate="no">
-         ${link(13)}${link(7)}${link(6)}
+         ${link(13)}${link(7)}${link(6)}${link(10)}${link(9)}
          ${extensions || dshStudio.hasStock() ? `<details id="more-pages" ${more || moreOpen ? "open" : ""}>
            <summary>${I("blocks")}${ui("更多功能", "More tools")}${I("chevron-right")}</summary>
            ${dshStudio.hasStock() ? link(12) : ""}${extensions}

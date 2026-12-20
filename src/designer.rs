@@ -3,6 +3,7 @@
 pub(crate) mod compiler;
 mod dialogue;
 mod form;
+mod guide;
 mod intent;
 
 pub(crate) use form::{input_form, published_form};
@@ -32,6 +33,11 @@ pub struct Request {
     previous_requirement: Option<String>,
     #[serde(default)]
     stages: Vec<crate::graph::ApprovalStage>,
+    /// Interactive clients can resolve ambiguity before a draft is compiled.
+    #[serde(default)]
+    guided: bool,
+    #[serde(default)]
+    answers: guide::Answers,
     #[serde(default)]
     mode: Mode,
     tool_ids: Option<Vec<String>>,
@@ -150,7 +156,13 @@ pub async fn preview(State(app): State<App>, Json(mut q): Json<Request>) -> Repl
         })
         .await?;
     let candidates = q.candidates(all)?;
-    let (steps, tokens) = if q.mode == Mode::Ai {
+    if let Some(question) = guide::before_matching(&q, &candidates)? {
+        return Ok(Json(question));
+    }
+    // A sequence selected by the user is authoritative. Never ask a model
+    // again for answers such as member names, links or threshold values.
+    let use_model = q.mode == Mode::Ai && q.answers.operations.is_none();
+    let (steps, tokens) = if use_model {
         let (p, k) = app.provider.read().await.clone();
         if q.expected_provider.as_ref().is_some_and(|v| *v != p) {
             return Err(conflict());
@@ -169,7 +181,31 @@ pub async fn preview(State(app): State<App>, Json(mut q): Json<Request>) -> Repl
         (None, None)
     };
     let mut warnings = Vec::new();
-    let plan = intent::resolve(&q, &candidates, steps, &mut warnings)?;
+    let plan = match intent::resolve(&q, &candidates, steps, &mut warnings) {
+        Ok(plan) => plan,
+        Err(error) if q.guided && q.answers.operations.is_none() => {
+            return Ok(Json(guide::operations(&q, &candidates, &error.to_string())));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let options = guide::options(&q, &plan)?;
+    if let Some(question) = guide::after_matching(&q, &plan, &options)? {
+        return Ok(Json(question));
+    }
+    if q.guided && plan.approval && q.stages.is_empty() {
+        // An explicit open seat uses today's team separation-of-duties policy.
+        // A completely absent stage list retains legacy behavior for old clients.
+        q.stages.push(crate::graph::ApprovalStage {
+            label: if q.en() {
+                "Human approval"
+            } else {
+                "人工审批"
+            }
+            .into(),
+            reviewer: None,
+            reviewers: vec![],
+        });
+    }
     if !docs && plan.retrieve {
         warnings.push(if q.en() {
             "Upload documents before testing retrieval."
@@ -204,7 +240,8 @@ pub async fn preview(State(app): State<App>, Json(mut q): Json<Request>) -> Repl
         "sample":form.sample,
         "input_format":form.format,
         "input_fields":form.fields,
-        "source":if q.mode==Mode::Ai{"ai"}else{"local"},
+        "source":if use_model{"ai"}else{"local"},
+        "guide":options,
         "tokens":tokens,
         "warnings":warnings
     })))

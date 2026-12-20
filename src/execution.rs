@@ -23,6 +23,8 @@ pub fn routes() -> Router<App> {
 #[derive(Deserialize)]
 struct Question {
     conversation_id: Option<String>,
+    revision_of: Option<i64>,
+    previous_run: Option<i64>,
     expected_provider: Option<Provider>,
     question: String,
     version: Option<i64>,
@@ -46,9 +48,15 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
     }
     let default = app.provider.read().await.clone();
     let keys = app.tool_keys.clone().read_owned().await;
+    let viewer = auth::current();
+    let reader = viewer.clone();
+    let original_input = question.clone();
     let (version, flow, expected, release, selected) = app
         .db(move |db| {
             let tx = db.transaction()?;
+            if live && !crate::directory::can_use(&tx, id, &reader)? {
+                return Ok(None);
+            }
             let sql = if live {
                 "SELECT json_extract(published,'$.version'),json_extract(published,'$.flow'),
                     json_extract(published,'$.provider'),json_extract(published,'$.release'),
@@ -71,6 +79,16 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
             else {
                 return Ok(None);
             };
+            if live {
+                crate::directory::check_source(
+                    &tx,
+                    id,
+                    &reader,
+                    q.previous_run,
+                    q.revision_of,
+                    &original_input,
+                )?;
+            }
             let flow: Flow = serde_json::from_str(&raw).context("工作流读取失败")?;
             flow.validate()?;
             let selected =
@@ -119,33 +137,54 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
     .await;
     selected.record(&mut run);
     let market_request = !live && version == 1 && run.status == "waiting";
-    let raw = approvals::stored(&run, &release);
-    let stages = run.approval.as_ref().map(|a| a.review.stages.clone());
-    let rid = app
+    let (rid, run) = app
         .db(move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            if let Some(stages) = stages {
-                let review = approvals::check_reviewers(&tx, &stages, Some(&owner));
+            if live {
+                anyhow::ensure!(crate::directory::can_use(&tx, id, &viewer)?, "此应用已不可用");
+                anyhow::ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM workflows WHERE id=? AND json_extract(published,'$.release')=?)",
+                    params![id,release],|r|r.get::<_,bool>(0))?,"应用已重新发布，请刷新后办理");
+            }
+            if let Some(original) = q.revision_of {
+                anyhow::ensure!(live && q.previous_run.is_none() && run.status == "waiting",
+                    "修改后的申请须重新进入审批流程");
+                let matches: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM runs r JOIN workflows w ON w.id=r.workflow
+                     WHERE r.id=? AND r.owner=? AND r.workflow=? AND r.source='api'
+                     AND json_extract(r.data,'$.release')=?
+                     AND json_extract(w.published,'$.release')=json_extract(r.data,'$.release')
+                     AND json_extract(r.data,'$.status')='rejected'
+                     AND json_extract(r.data,'$.approval.return_note') IS NOT NULL
+                     AND json_extract(r.data,'$.approval.revision_id') IS NULL)",
+                    params![original, owner, id, release],|row| row.get(0))?;
+                anyhow::ensure!(matches, "原申请不在待修改状态，请查看最新进度");
+                run.approval.as_mut().context("缺少审批请求")?.review.revision_of = Some(original);
+            }
+            let mut staged = false;
+            if let Some(a) = &mut run.approval {
+                let review = a.review.bind(&tx, &owner);
                 if live {
                     // A published applicant should not receive internal account names.
                     review.context("审批人员配置不可用，请联系管理员。申请人不能参与本次审批")?;
-                    if !stages.is_empty() {
-                        // A second tab or a lost response must not create another
-                        // pending approval for this exact submission.
-                        let pending: Option<i64> = tx.query_row(
-                            "SELECT id FROM runs WHERE workflow=? AND owner=? AND source='api'
-                             AND json_extract(data,'$.release')=?
-                             AND json_extract(data,'$.status') IN ('waiting','processing')
-                             AND json_extract(data,'$.question')=json_extract(?,'$.question')
-                             ORDER BY id DESC LIMIT 1",
-                            params![id, owner, release, raw], |row| row.get(0),
-                        ).optional()?;
-                        if let Some(existing) = pending {
-                            anyhow::bail!("相同申请 #{existing} 正在处理，请在「我的申请」查看原单");
-                        }
-                    }
+                    staged = !a.review.stages.is_empty() || q.revision_of.is_some();
                 } else {
                     review?;
+                }
+            }
+            let raw = approvals::stored(&run, &release);
+            if staged {
+                // A second tab or a lost response must not create another
+                // pending approval for this exact submission.
+                let pending: Option<i64> = tx.query_row(
+                    "SELECT id FROM runs WHERE workflow=? AND owner=? AND source='api'
+                     AND json_extract(data,'$.release')=?
+                     AND json_extract(data,'$.status') IN ('waiting','processing')
+                     AND json_extract(data,'$.question')=json_extract(?,'$.question')
+                     ORDER BY id DESC LIMIT 1",
+                    params![id, owner, release, raw], |row| row.get(0),
+                ).optional()?;
+                if let Some(existing) = pending {
+                    anyhow::bail!("相同申请 #{existing} 正在处理，请在「我的申请」查看原单");
                 }
             }
             if market_request {
@@ -164,9 +203,18 @@ async fn execute(app: App, id: i64, q: Question, live: bool) -> Reply {
                 params![id, version, source, raw, owner],
             )?;
             let rid = tx.last_insert_rowid();
+            if let Some(original) = q.revision_of {
+                tx.execute("UPDATE runs SET data=json_set(data,'$.approval.revision_id',?) WHERE id=?",
+                    params![rid, original])?;
+                crate::directory::carry_link(&tx, original, id, rid, &viewer)?;
+            }
+            if let Some(previous) = q.previous_run {
+                anyhow::ensure!(live && q.revision_of.is_none(), "只能从已完成的申请继续办理");
+                crate::directory::link_run(&tx, previous, id, rid, &viewer)?;
+            }
             turn.finish(&tx, rid)?;
             tx.commit()?;
-            Ok(rid)
+            Ok((rid, run))
         })
         .await?;
     let mut result = json!(run);

@@ -186,7 +186,7 @@
     if (!waiting && !a.stages?.length) {
       text(body, "h3", t("审批结果", "Review outcome"));
       text(body, "p", [run.reviewer, a.decision == null ? "" : a.decision
-        ? t("已通过", "Approved") : t("已拒绝", "Rejected"), formatTime(a.decided_at)].filter(Boolean).join(" · "));
+        ? t("已通过", "Approved") : workflowStatus(run), formatTime(a.decided_at)].filter(Boolean).join(" · "));
       if (a.note) text(body, "p", a.note).translate = false;
     }
     if (!waiting) {
@@ -201,6 +201,9 @@
       businessInbox.bindRecovery(body);
     }
     el("decision").reset();
+    el("workflowChoices").querySelector(".fm-review-options")?.remove();
+    document.querySelector('label[for="note"]').textContent = t("审批备注（可选）", "Review note (optional)");
+    if (canDecide) businessInbox.bindDecision(run, el("decision"), el("note"), el("accept"), el("decline"));
     el("reviewError").textContent = "";
     el("details").showModal();
   }
@@ -221,16 +224,8 @@
     el("error").textContent = "";
     if (queue) return queue();
     const rows = el("rows");
-    const items = await call("published");
-    rows.replaceChildren();
-    if (!items.length) text(rows, "p", t("暂无已发布应用", "No published apps."));
-    for (const item of items) {
-      const row = text(rows, "div", "");
-      row.className = "entry";
-      const link = text(row, "a", item.name);
-      link.href = "/app/" + item.id;
-      link.translate = false;
-    }
+    const items = await call("apps");
+    appLibrary.mount(rows,items,call);
   }
   el("logout").onclick = () =>
     call("auth/logout", "POST")
@@ -256,8 +251,8 @@
     try {
       const path = "runs/" + current.id;
       const body = current.can_recover ? businessInbox.recoveryBody(current, el("payload")) : {
-        ...businessInbox.decisionKey(current), approve: e.submitter.value === "yes",
-        credential: el("credential").value, note: el("note").value,
+        ...businessInbox.decisionBody(current, el("decision"), e.submitter.value === "yes", el("note").value),
+        credential: el("credential").value,
       };
       let result;
       try {
@@ -292,13 +287,13 @@
       el("user").textContent = me.name;
       el("title").textContent = reviewer
         ? t("统一待办", "Inbox")
-        : t("已发布应用", "Published apps");
+        : t("我的应用", "My apps");
       el("hint").textContent = reviewer
         ? t(
             "在「待我处理」核对申请。处理后，打开详情查看审批记录和执行结果。",
             "Review requests under To do. Open the details to see decisions and execution results.",
           )
-        : t("选择一个应用开始提问。", "Choose an app to get started.");
+        : t("选择应用发起申请，或点申请编号查看进度。", "Open an app or select a request number to check progress.");
       return load();
     })
     .catch(error);

@@ -41,7 +41,7 @@ const designerAction = (() => {
     if (!tools.length)
       return "";
     return (
-      `<p>${ui("仅勾选这次允许使用的操作，最多选一个写入目标。", "Select only allowed operations and at most one write target.")}</p>` +
+      `<p>${ui("勾选允许使用的操作。有多个写入目标时，生成前会请你选定一个。", "Choose allowed operations. If multiple write targets are selected, confirm one before previewing.")}</p>` +
       tools
         .map(
           (
@@ -105,24 +105,28 @@ const designerAction = (() => {
   const current = () => session.turns.at(-1);
   const review = (plan) => plan?.flow.graph.nodes.find((n) => n.kind === "approval");
   function pendingChanges() {
-    return $("design-request").value.trim() || session.replacing ||
+    return session.question || $("design-request").value.trim() || session.replacing ||
       JSON.stringify(options()) !== JSON.stringify(current()?.options);
   }
   function invalidate(event) {
+    if (event && session.question && event.target.id !== "design-mode") dismissQuestion();
     if (event && !session.preview && event.target.id !== "design-mode" && session.example) {
       session.example = undefined;
       $("design-help").textContent = "";
     }
     const preview = Boolean(session.preview);
     const changed = preview && pendingChanges();
+    const asking = !!session.question;
     const save = q('[data-do="design-save"]');
     const go = q('[data-do="design-preview"]');
     save.hidden = !preview || !!changed;
     save.disabled = Boolean(changed);
     go.className = changed || !preview ? "primary" : "border";
-    go.innerHTML = !preview ? I("spark") + ui("生成预览", "Generate preview")
+    go.hidden = asking && session.question.blocked;
+    go.innerHTML = asking ? I("send") + ui("确认并继续", "Confirm & continue")
+      : !preview ? I("spark") + ui("生成预览", "Generate preview")
       : changed ? I("send") + ui("更新预览", "Update preview") : ui("重新生成", "Regenerate");
-    if (preview) {
+    if (preview && !asking) {
       $("design-cancel").hidden = !changed;
       $("design-stale").hidden = !changed;
       if (changed) $("design-route").replaceChildren();
@@ -137,7 +141,7 @@ const designerAction = (() => {
   function hasCustomInput() {
     const request = $("design-request")?.value.trim();
     return (
-      (request && request !== examples()[session.example]) ||
+      session.question || (request && request !== examples()[session.example]) ||
       session.name !== undefined ||
       session.sample !== undefined ||
       all("#design-list input[type=text]").some((e) => e.value.trim())
@@ -195,6 +199,7 @@ const designerAction = (() => {
         <textarea id="design-request" rows="3" maxlength="1000" placeholder="${esc(ui("例如，按客户编号查询客户资料，补充跟进事项，审批通过后创建工单并返回单号。", "Find a customer by ID, add a follow-up note, and create a ticket after approval."))}"></textarea>
         <div id="design-actions" class="design-examples"></div>
         <div class="design-examples" id="design-examples">
+          ${btn(ui("按步骤搭建", "Step by step"), "list-tree", "design-guide", "blue")}
           <span id="design-linked">${btn(ui("用所选接口起草", "Draft from selected tools"), "plug", "design-linked", "blue")}</span>
           ${starter ? btn(ui("试用对话修改", "Try AI editing"), "spark", "design-starter", "blue") : ""}
           ${practice ? btn(ui("试用订单流程", "Try order flow"), "play", "design-practice", "blue") : ""}
@@ -236,6 +241,8 @@ const designerAction = (() => {
       $("design-request").value = paused.request;
       restoreOptions({ ...paused.settings, ids });
       if (session.preview) render(session.preview);
+      if (session.question && ids.join() === paused.settings.ids.join()) showQuestion();
+      else session.question = undefined;
       paused = null;
     }
     invalidate();
@@ -243,28 +250,38 @@ const designerAction = (() => {
     $("design-form").addEventListener("change", invalidate);
     // Keep user overrides through invalidation and retries, never in storage.
     $("design-result").addEventListener("input", ({ target }) => {
-      const { flow, sample } = session.preview;
+      const { flow, sample } = session.preview || {};
       if (target.id === "design-name")
         session.name = target.value === flow.name ? undefined : target.value;
       if (target.id === "design-sample")
         session.sample = target.value === sample ? undefined : target.value;
       if (target.closest("#design-reviews")) {
-        review(session.preview).stages = readStages();
-        session.redo = [];
-        conversation();
+        if (target.matches(".design-stage select")) {
+          const block = target.closest(".design-stage").querySelector(".design-joint");
+          if (block) block.hidden = target.value !== "@joint";
+        }
+        if (session.question) session.question.stages = readStages();
+        else {
+          review(session.preview).stages = readStages();
+          session.redo = [];
+          conversation();
+        }
         stageAdvice();
       }
     });
     $("design-request").focus();
   }
   function showStatus() {
-    $("design-status").textContent = session.preview && pendingChanges()
+    $("design-status").textContent = session.question
+      ? ui("确认后只生成预览，不会提交业务数据。", "Preview only. No records will be submitted.")
+      : session.preview && pendingChanges()
       ? ui("有未应用的改动，请先更新预览。", "Update the preview to apply your changes.") : ui(
       "生成不执行接口，保存不发布。",
       "Preview only. Saving won't publish or run.",
     );
   }
   function setExample(kind, items) {
+    dismissQuestion();
     session.example = kind;
     session.name = session.sample = undefined;
     if (kind === "practice" || kind === "starter")
@@ -296,12 +313,17 @@ const designerAction = (() => {
     const nodes = plan.flow.graph.nodes;
     const fields = plan.input_fields.map(runForm.label);
     const approvals = review(plan);
-    const stages = approvals?.stages?.map((s) => s.label + (s.reviewer ? " · " + s.reviewer : ""));
+    const stages = approvals?.stages?.map((s) => s.label + (s.reviewers?.length
+      ? " · " + ui("会签 ", "All of ") + s.reviewers.join(" + ")
+      : s.reviewer === "@manager" ? " · " + ui("直属上级", "Line manager")
+        : s.reviewer ? " · " + s.reviewer : ""));
     return [
       [ui("业务操作", "Operations"), nodes.filter(isToolNode).map((n) =>
         pick(n.tool_id) ? operation(pick(n.tool_id)) : ui("缺少连接", "Missing connection")).join(" → ")],
       [ui("填写", "Collect"), fields.join(" · ")],
-      [ui("条件", "Rule"), nodes.filter((n) => ["less_than", "greater_than"].includes(n.op))
+      [ui("带入", "Carry over"), (plan.guide?.fields || []).filter((f) => f.source)
+        .map((f) => runForm.label({name:f.field}) + " ← " + sourceLabel(f.source)).join(" · ")],
+      [ui("条件", "Rule"), plan.answers?.filter ? conditionText(plan.answers.filter) : nodes.filter((n) => ["less_than", "greater_than"].includes(n.op))
         .map((n) => (n.op === "less_than" ? ui("低于 ", "Below ") : ui("高于 ", "Above ")) + n.value).join(", ")],
       [ui("审批", "Review"), stages?.length ? stages.join(" → ") :
         approvals ? ui("人工审批", "Human approval") : ""],
@@ -334,7 +356,7 @@ const designerAction = (() => {
     $("design-turns").scrollTop = $("design-turns").scrollHeight;
     $("design-actions").innerHTML =
       btn(ui("两级审批", "Two reviews"), "flag", "design-review-example", "blue") +
-      (current().plan.flow.graph.nodes.some((n) => ["less_than", "greater_than"].includes(n.op))
+      (!current().plan.answers?.filter && current().plan.flow.graph.nodes.some((n) => ["less_than", "greater_than"].includes(n.op))
         ? btn(ui("调整门槛", "Change limit"), "", "design-limit", "blue") : "") +
       btn(ui("改原文", "Edit request"), "", "design-replace", "blue") +
       `<button id="design-cancel" data-do="design-cancel">${ui("放弃修改", "Discard changes")}</button>`;
@@ -345,6 +367,7 @@ const designerAction = (() => {
     $("design-cancel").hidden = !pendingChanges();
   }
   function goBack(direction) {
+    session.question = undefined;
     const { turns, redo } = session;
     if (direction === "design-undo" && turns.length > 1) redo.push(turns.pop());
     if (direction === "design-redo" && redo.length) turns.push(redo.pop());
@@ -366,13 +389,24 @@ const designerAction = (() => {
       </div>
       ${stages.map((s, i) => {
         const label = ui(`第 ${i + 1} 级`, `Stage ${i + 1}`);
-        const members = [...new Set([...labels, ...(s.reviewer ? [s.reviewer] : [])])];
+        const joint = !!s.reviewers;
+        const members = [...new Set([...labels, ...(s.reviewers || []), ...(s.reviewer && s.reviewer !== "@manager" ? [s.reviewer] : [])])];
+        const choices = [
+          ["", ui("任一审批员", "Any reviewer")],
+          ["@manager", ui("申请人直属上级", "Line manager")],
+          ["@joint", ui("多人会签", "All must approve")],
+          ...members.map((m) => [m, m]),
+        ];
         return `<div class="design-stage">
           <span>${i + 1}</span>
           <input aria-label="${label} ${ui("名称", "name")}" value="${esc(s.label)}" maxlength="48">
-          ${team ? `<label><span class="design-reader">${label} ${ui("审批人", "reviewer")}</span>${select("design-reviewer-" + i, [["", ui("任一审批员", "Any reviewer")], ...members.map((m) => [m, m])], s.reviewer || "")}</label>` : ""}
+          ${team ? `<label><span class="design-reader">${label} ${ui("审批人", "reviewer")}</span>${select("design-reviewer-" + i, choices, joint ? "@joint" : s.reviewer || "")}</label>` : ""}
           ${i ? ib("arrow-up", "design-up:" + i, label + ui("上移", " up")) : "<span></span>"}
           ${stages.length > 1 ? ib("x", "design-remove:" + i, ui("移除", "Remove ") + label) : ""}
+          ${team ? `<div class="design-joint" ${joint ? "" : "hidden"}>
+            <small>${ui("选择 2 至 8 位成员，全部同意才通过。", "Pick 2–8 members. All must approve.")}</small>
+            ${members.map((m) => `<label><input type="checkbox" value="${esc(m)}" ${s.reviewers?.includes(m) ? "checked" : ""}> ${esc(m)}</label>`).join("")}
+          </div>` : ""}
         </div>`;
       }).join("")}
       <small id="design-advice"></small>
@@ -381,23 +415,28 @@ const designerAction = (() => {
   function readStages() {
     return all("#design-reviews .design-stage").map((row) => {
       const reviewer = row.querySelector("select")?.value;
-      return { label: row.querySelector("input").value.trim(), ...(reviewer ? { reviewer } : {}) };
+      const label = row.querySelector("input").value.trim();
+      return reviewer === "@joint"
+        ? { label, reviewers: [...row.querySelectorAll('input[type=checkbox]:checked')].map((el) => el.value) }
+        : { label, ...(reviewer ? { reviewer } : {}) };
     });
   }
   function stageAdvice(validate = false) {
     if (!$("design-reviews")) return;
     const stages = readStages();
-    const assigned = stages.map((s) => s.reviewer).filter(Boolean);
+    const assigned = stages.flatMap((s) => s.reviewers || (s.reviewer ? [s.reviewer] : []));
     const el = $("design-advice");
     const invalid = stages.some((s) => !s.label)
       ? ui("请填写每一级名称。", "Name each stage.")
+      : stages.some((s) => s.reviewers && (s.reviewers.length < 2 || s.reviewers.length > 8))
+        ? ui("会签需选择 2 至 8 位审批人。", "Select 2–8 reviewers for joint approval.")
       : assigned.length !== new Set(assigned).size
         ? ui("不同级次需要不同的审批人。", "Assign different reviewers to each stage.")
-        : assigned.some((m) => !state.reviewers?.includes(m))
+        : assigned.some((m) => m !== "@manager" && !state.reviewers?.includes(m))
           ? ui("有成员不再可用，请重新选择。", "Reselect unavailable reviewers.") : "";
     el.classList.toggle("error", !!invalid);
     el.textContent = invalid || (state.me.team
-      ? stages.length > (state.reviewers?.length || 0)
+      ? stages.reduce((n,s) => n + (s.reviewers?.length || 1), 0) > (state.reviewers?.length || 0)
         ? ui("可用审批人数不足，请联系管理员添加审批员。", "Ask an admin to add more reviewers.")
         : stages.length > 1
           ? ui("可指定成员。各级由不同的人依次通过，申请人不能自批。", "Choose reviewers. Stages require different people, excluding the applicant.")
@@ -415,14 +454,249 @@ const designerAction = (() => {
       stages.push({ label: ui(`第 ${stages.length + 1} 级审批`, `Review ${stages.length + 1}`) });
     if (op === "design-up" && i > 0) [stages[i - 1], stages[i]] = [stages[i], stages[i - 1]];
     if (op === "design-remove" && stages.length > 1) stages.splice(i, 1);
-    const node = review(session.preview);
+    const node = session.question || review(session.preview);
     node.stages = stages;
-    session.redo = [];
-    conversation();
+    if (!session.question) {
+      session.redo = [];
+      conversation();
+    }
     $("design-reviews").outerHTML = stageEditor(node);
     stageAdvice();
-    if (op === "design-add") all(".design-stage input").at(-1).select();
+    if (op === "design-add") all(".design-stage > input").at(-1).select();
   }
+  // Questions belong to the unsaved turn. The last complete plan stays
+  // untouched until every answer passes the current server-side catalog.
+  const comparisons = () => [
+    ["equals", ui("等于", "equals")], ["contains", ui("包含", "contains")],
+    ["greater_than", ui("高于", "above")], ["less_than", ui("低于", "below")],
+  ];
+  const fieldName = (name) => {
+    const labels = {available:"可用库存", decision:"审批结论", found:"是否找到", sku:"商品编号"};
+    return Object.hasOwn(labels,name) ? ui(labels[name],name) : runForm.label({name});
+  };
+  const sourceLabel = (s) => {
+    const tool = pick(s.tool_id);
+    const path = s.pointer.split("/").slice(1).map((name) =>
+      fieldName(name.replaceAll("~1", "/").replaceAll("~0", "~")));
+    return (tool ? name(tool) : ui("原查询", "Original query")) + " · " + path.join(" / ");
+  };
+  const conditionText = (filter) => filter.rules.map((r) =>
+    [sourceLabel(r.source), comparisons().find(([op]) => op === r.op)?.[1], r.value].join(" ")
+  ).join(filter.any ? ui(" 或 ", " OR ") : ui(" 且 ", " AND "));
+  const sourceIndex = (sources, item) => sources.findIndex((s) =>
+    item && s.tool_id === item.tool_id && s.pointer === item.pointer);
+  const fieldOptions = (sources) => sources.map((s, i) => [i, sourceLabel(s)]);
+  function readOperations() {
+    return [...all(".design-read select").map((el) => el.value), $("design-write")?.value].filter(Boolean);
+  }
+  function operationQuestion(w) {
+    const available = selected().map(pick).filter(ready);
+    const reads = available.filter((t) => t.method === "GET");
+    const writes = w.no_write ? [] : available.filter((t) => t.method !== "GET");
+    const chosen = w.answers.operations;
+    const order = chosen ? chosen.filter((id) => !id || pick(id)?.method === "GET")
+      : reads.length ? [reads.length === 1 ? reads[0].id : ""] : [];
+    const write = chosen ? chosen.find((id) => id && pick(id)?.method !== "GET")
+      : w.needs_write && writes.length === 1 ? writes[0].id : "";
+    const choices = (list) => list.map((t) => [t.id, operation(t)]);
+    const missing = !reads.length && !writes.length || w.needs_write && !writes.length;
+    w.blocked = missing;
+    const why = w.reason?.split(" / ");
+    const reason = why?.[fmLang === "en" ? 1 : 0] || why?.[0] || "";
+    return `<b>${ui("先查什么，最后要做什么？", "What should happen, in order?")}</b>
+      <small>${esc(reason || ui("按办理顺序选择，系统只会使用你确认的操作。", "Choose the operations in order. Only confirmed steps will be used."))}</small>
+      ${order.map((id,i) => `<div class="design-read">
+        <label>${ui("查询 ", "Read ")}${i + 1}
+          ${select("design-read-" + i, [["",ui("请选择查询操作","Choose a read")],...choices(reads)],id)}</label>
+        ${ib("x","design-drop-read:"+i,ui("移除查询","Remove read"))}</div>`).join("")}
+      ${order.length < reads.length ? btn(ui("增加查询", "Add a read"), "plus", "design-more-read", "blue") : ""}
+      ${writes.length ? `<label>${ui("审批通过后", "After approval")}
+        ${select("design-write", [["", w.needs_write ? ui("请选择写入目标","Choose one destination") :
+          ui("仅返回查询结果，不写入", "Read only · return the result")], ...choices(writes)], write)}
+      </label>` : ""}
+      ${writes.length > 1 ? `<small>${ui("本次选择一个写入目标。要衔接另一张表单，可在发布时设置「办完后继续办理」。", "Choose one write destination. To connect a second form, set Next application when publishing.")}</small>` : ""}
+      ${missing ? `<p class="design-warn">${ui("还没有合适的操作。请勾选需要的接口，或接入系统后继续。", "Select the required tools or connect another system to continue.")}</p>` : ""}
+      ${btn(ui("添加或授权操作", "Connect or authorize"), "plug", "design-connect", "blue")}`;
+  }
+  // Only prefill unambiguous, literal descriptions. Suggestions stay in
+  // visible controls until the designer confirms them.
+  function suggestedFilter(sources) {
+    const text = $("design-request").value.trim() || session.preview?.effective_requirement || "";
+    const any = /或者|或|\bor\b/i.test(text);
+    if (any && /并且|且|\band\b/i.test(text)) return;
+    const ops = {等于:"equals",包含:"contains",低于:"less_than",小于:"less_than",
+      高于:"greater_than",大于:"greater_than",超过:"greater_than",
+      equals:"equals",contains:"contains",below:"less_than",above:"greater_than"};
+    const rules = [];
+    for (const part of text.split(/[，,；;。\n]|并且|且|或者|或|\band\b|\bor\b/i)) {
+      // Never prefill just one half of a compound business rule.
+      const clause = part.trim().replace(/(?:时)?才(?:继续)?(?:办理|执行|提交|审批)$/, "").trim();
+      const comparisons = clause.match(/等于|包含|低于|小于|高于|大于|超过|至少|至多|不小于|不大于|[<>=≥≤]|equals|contains|below|above/gi);
+      if (comparisons && (comparisons.length !== 1 || /不(?:包含|等于|超过|大于|小于|低于|高于)/.test(clause))) return;
+      const m = clause.match(/^(.+?)\s*(等于|包含|低于|小于|高于|大于|超过|equals|contains|below|above)\s*(?:[「『“"']([^」』”"']+)[」』”"']|([\w.\-]+|[\u4e00-\u9fff]+?)(?:\s*时)?$)/i);
+      if (!m && comparisons) return;
+      if (!m) continue;
+      const field = m[1].trim().toLowerCase();
+      const matches = sources.filter((s) => {
+        const name = s.pointer.split("/").at(-1);
+        return name && [fieldName(name),name].some((label) => field.endsWith(label.toLowerCase()));
+      });
+      if (matches.length !== 1) return;
+      rules.push({source:matches[0], op:ops[m[2].toLowerCase()], value:m[3] || m[4]});
+    }
+    if (rules.length && rules.length <= 4) return {any,rules};
+  }
+  function filterQuestion(w) {
+    const {sources, can_filter} = w.guide;
+    const filter = w.answers.filter || suggestedFilter(sources);
+    if (!can_filter) {
+      w.blocked = true;
+      return `<b>${ui("用哪个查询结果判断？", "Which query should provide the condition?")}</b>
+        <p>${ui("需要一项声明了返回字段的查询，以及满足时的操作，例如提交审批。请调整需求，或补充系统操作。", "Choose a read with declared outputs and a follow-up action, such as review. Revise the request or connect the missing operation.")}</p>
+        ${btn(ui("连接与授权", "Manage connections"), "plug", "design-connect", "blue")}`;
+    }
+    const rules = filter?.rules || [{op:"equals", value:""}];
+    return `<b>${ui("什么情况下才继续？", "When should the workflow continue?")}</b>
+      <small>${ui("确认所有条件。未满足时提前结束，不提交审批，也不写入。", "Confirm all conditions. Otherwise the flow stops before review and writing.")}</small>
+      ${!filter && !w.answers.filter ? `<small>${ui("未自动填入条件。请对照需求添加每一项，再选择全部或任一满足。","Add each rule from the request, then choose all or any.")}</small>` : ""}
+      ${filter && !w.answers.filter ? `<small>${ui("已按原文预填部分内容，请逐项核对并补全。", "Some details were filled from your request. Review and complete every condition.")}</small>` : ""}
+      ${w.external_approval ? `<p class="design-warn">${ui("请按原系统返回的状态或审批结论判断，填写准确的原值。满足后仍要完成本流程的人工审批。", "Use the exact status or decision from the original system. This workflow still requires human approval.")}</p>` : ""}
+      <label>${ui("继续办理的条件", "Continue when")}
+        ${select("design-condition-join", [["all",ui("全部满足","All match")],["any",ui("任一满足","Any match")]],filter?.any ? "any" : "all")}</label>
+      ${rules.map((rule,i) => `<div class="design-rule">
+        <label>${ui("判断字段 ", "Field ")}${i + 1}${select("design-rule-source-" + i,
+          [[-1,ui("选择查询结果中的字段", "Choose a query field")], ...fieldOptions(sources)],sourceIndex(sources,rule.source))}</label>
+        <label><span class="design-reader">${ui("比较方式", "Comparison")}</span>${select("design-rule-op-" + i,comparisons(),rule.op)}</label>
+        <input aria-label="${ui("条件值","Value")}" id="design-rule-value-${i}" maxlength="128" value="${esc(rule.value)}" placeholder="${ui("填写条件值","Enter a value")}">
+        ${rules.length > 1 ? ib("x","design-drop-rule:"+i,ui("移除条件","Remove condition")) : ""}
+      </div>`).join("")}
+      ${rules.length < 4 ? btn(ui("增加条件", "Add condition"),"plus","design-more-rule","blue") : ""}
+      <label>${ui("未满足时给申请人的提示", "Message if conditions fail")}
+        <input id="design-otherwise" maxlength="200" value="${esc(filter?.otherwise ?? ui("未满足办理条件，本次未提交。","Conditions not met. Nothing was submitted."))}">
+      </label>`;
+  }
+  function readFilter(w, validate) {
+    const rules = all(".design-rule").map((el,i) => {
+      const source = w.guide.sources[$("design-rule-source-" + i).value];
+      const op = $("design-rule-op-" + i).value;
+      const value = $("design-rule-value-" + i).value.trim();
+      if (validate && (!source || !value)) throw Error(ui("请为每个条件选择字段并填写条件值。", "Choose a field and enter a value for each condition."));
+      if (validate && ["less_than","greater_than"].includes(op) && !Number.isFinite(Number(value)))
+        throw Error(ui("高于或低于需要填写数字。", "Enter a number for above or below."));
+      return {source,op,value};
+    });
+    const otherwise = $("design-otherwise").value.trim();
+    if (validate && !otherwise) throw Error(ui("请填写条件不满足时的提示。", "Enter the fallback message."));
+    return { any:$("design-condition-join").value === "any", rules, otherwise };
+  }
+  function bindingQuestion(w) {
+    const {fields, sources, operations} = w.guide;
+    return `<b>${ui("哪些信息可以直接带入？", "Where should each field come from?")}</b>
+      <small>${ui("选择上游查询的结果，或交给申请人填写。请核对字段含义和格式。", "Use an earlier result or ask the applicant. Check the meaning and format of each field.")}</small>
+      ${fields.map((field,i) => {
+        const target = pick(field.target);
+        const allowed = sources.filter((s) => operations.indexOf(s.tool_id)<operations.indexOf(field.target));
+        const chosen = w.answers.bindings?.[i] || field;
+        return `<label>${esc(name(target) + " · " + runForm.label({name:field.field}))}
+          ${select("design-binding-" + i, [[-1, ui("申请人填写", "Ask the applicant")],
+            ...fieldOptions(allowed)], sourceIndex(allowed, chosen.source))}</label>`;
+      }).join("")}`;
+  }
+  function reviewQuestion(w) {
+    if ((w.joint || w.manager) && !state.me.team) {
+      w.blocked = true;
+      return `<b>${ui("需要团队工作区", "Team workspace required")}</b>
+        <p>${ui("会签和直属上级需要真实的团队成员。请在团队工作区设置，或把原文改为本地逐级审批。", "Joint or manager reviews require a team workspace. Switch workspace or change the request to sequential local reviews.")}</p>`;
+    }
+    if (!w.stages.length) w.stages = [defaultStage()];
+    while (w.stages.length < w.levels) {
+      const level = w.stages.length + 1;
+      w.stages.push({label:ui(`第 ${level} 级复核`,`Review ${level}`)});
+    }
+    if (w.manager && !w.stages.some((s) => s.reviewer === "@manager")) {
+      const manager = {label:ui("直属上级审批","Manager review"),reviewer:"@manager"};
+      if (!w.stages[0].reviewer && !w.stages[0].reviewers) w.stages[0] = manager;
+      else w.stages.unshift(manager);
+    }
+    if (w.joint && !w.stages.some((s) => s.reviewers)) {
+      const joint = {label:ui("多人会签","Joint review"),reviewers:[]};
+      if (!w.stages.at(-1).reviewer) w.stages[w.stages.length-1] = joint;
+      else w.stages.push(joint);
+    }
+    return `<b>${ui("提交给谁确认？", "Who should approve?")}</b>
+      <small>${ui("写入需要人工确认。可以修改名称、增减级次，团队还能指定成员。", "Writes require approval. Name, add or remove stages. Teams can also assign members.")}</small>
+      ${stageEditor(w)}`;
+  }
+  function dismissQuestion() {
+    if (!session.question) return;
+    session.question = undefined;
+    if (session.preview) render(session.preview);
+    else {
+      $("design-result").replaceChildren();
+      $("design-layout").classList.remove("has-preview");
+    }
+  }
+  function showQuestion() {
+    const w = session.question;
+    w.blocked = false;
+    const body = {operations:operationQuestion, review:reviewQuestion,
+      conditions:filterQuestion, bindings:bindingQuestion}[w.kind](w);
+    $("design-layout").classList.add("has-preview");
+    $("design-result").innerHTML = `<div id="design-question">
+      <div class="spread"><span>${I("spark")} ${ui("确认需求","Clarify request")}</span>
+        ${btn(w.previous ? ui("上一步","Back") : ui("返回修改","Go back"),"rotate-ccw","design-back","blue")}</div>
+      ${w.guide?.operations?.length ? `<small>${esc(w.guide.operations.map(pick).filter(Boolean).map(operation).join(" → "))}</small>` : ""}
+      ${body}</div>`;
+    stageAdvice();
+    $("design-result").scrollIntoView({block:"start"});
+  }
+  function answer(w) {
+    const answers = structuredClone(w.answers);
+    if (w.kind === "operations") {
+      const operations = readOperations();
+      if (!operations.length || all(".design-read select").some((el) => !el.value))
+        throw Error(ui("请选择每步操作，或移除多余的查询。", "Choose each operation or remove unused reads."));
+      if (w.needs_write && !$("design-write")?.value)
+        throw Error(ui("请选择审批后写入的系统。", "Choose a write destination."));
+      if (new Set(operations).size !== operations.length)
+        throw Error(ui("请勿重复选择同一操作。", "Choose each operation only once."));
+      answers.operations = operations;
+      delete answers.bindings;
+    }
+    if (w.kind === "review") {
+      stageAdvice(true);
+      w.stages = readStages();
+      answers.review_confirmed = true;
+    }
+    if (w.kind === "conditions") answers.filter = readFilter(w,true);
+    if (w.kind === "bindings") {
+      answers.bindings = w.guide.fields.map((f,i) => ({
+        ...f, source: w.guide.sources[$("design-binding-"+i).value] || null,
+      }));
+    }
+    return answers;
+  }
+  function adjustQuestion(action) {
+    const w = session.question;
+    const [cmd, arg] = action.split(":");
+    if (cmd === "design-back") {
+      if (w.previous) session.question = w.previous;
+      else dismissQuestion();
+    } else if (cmd.endsWith("read")) {
+      const reads = all(".design-read select").map((el) => el.value);
+      if (cmd === "design-more-read") reads.push("");
+      else reads.splice(Number(arg),1);
+      w.answers.operations = [...reads, ...($("design-write")?.value ? [$("design-write").value] : [])];
+    } else {
+      const filter = readFilter(w,false);
+      if (cmd === "design-more-rule") filter.rules.push({op:"equals",value:""});
+      else filter.rules.splice(Number(arg),1);
+      w.answers.filter = filter;
+    }
+    if (session.question) showQuestion();
+    invalidate();
+  }
+
   function timeline(plan) {
     const labels = {
       map: ui("填写运行参数", "Supply inputs"),
@@ -433,7 +707,8 @@ const designerAction = (() => {
       retrieve: ui("检索知识库", "Knowledge search"),
       branch: ui("条件分支", "Condition"),
     };
-    const ops = { equals: "=", less_than: "<", greater_than: ">" };
+    const ops = { equals: "=", contains: ui("包含","contains"), less_than: "<", greater_than: ">" };
+    let shownFilter = false;
     const list = plan.flow.graph.nodes,
       lookup = new Map(list.map((n) => [n.id, n]));
     const simple = runForm.supported(plan, plan.flow);
@@ -476,6 +751,15 @@ const designerAction = (() => {
       } else if (n.kind === "template" && active?.kind === "branch") {
         const branch = active,
           other = lookup.get(branch.otherwise);
+        const filter = plan.answers?.filter;
+        if (filter && (!branch.otherwise.startsWith("exit") || other.text === filter.otherwise)) {
+          if (!shownFilter) records.push(row("branch", esc(conditionText(filter)),
+            ui("否则结束并提示　","Otherwise stop and show ") + esc(filter.otherwise), []));
+          shownFilter = true;
+          active = lookup.get(branch.next);
+          previous = n.text;
+          continue;
+        }
         const field = n.text.replace(/^\{\{vars\.(\w+)\}\}$/, "$1");
         const condition = field.endsWith("_found")
           ? ui("已找到记录", "Record found")
@@ -570,6 +854,11 @@ const designerAction = (() => {
       `<div class="spread"><b>${ui("流程预览", "Preview")} · ${count} ${ui("个节点", "nodes")}</b><small>${source}</small></div>
     <p id="design-stale" class="design-warn" hidden>${ui("这是上次预览。更新后才能保存。", "Last preview. Apply changes before saving.")}</p>
     ${plan.warnings.map((w) => `<p class="design-warn">${esc(w)}</p>`).join("")}
+    <div id="design-tune" class="design-examples">
+      ${plan.guide?.can_filter ? btn(ui("办理条件", "Conditions"), "workflow", "design-tune:conditions", "blue") : ""}
+      ${plan.guide?.fields?.length ? btn(ui("字段来源", "Field sources"), "list-tree", "design-tune:bindings", "blue") : ""}
+      ${plan.guide?.operations?.length ? btn(ui("调整操作", "Operations"), "plug", "design-tune:operations", "blue") : ""}
+    </div>
     ${review(plan) ? stageEditor(review(plan)) : ""}
     <div id="design-route">${timeline(plan)}</div>
     <div class="design-values"><label>${ui("工作流名称", "Workflow name")}<input id="design-name" maxlength="64" value="${esc(session.name ?? plan.flow.name)}"></label>
@@ -581,7 +870,7 @@ const designerAction = (() => {
       : form ? ui("保存并填写参数", "Save & fill in") : ui("保存草稿并打开画布", "Save draft & edit");
     $("design-result").scrollIntoView({ block: "start" });
   }
-  function preview(requirement, ids, mode, pointers, signal, previous, stages) {
+  function preview(requirement, ids, mode, pointers, signal, previous, stages, answers) {
     return api(
       "/designer/preview",
       "POST",
@@ -589,6 +878,8 @@ const designerAction = (() => {
         requirement,
         previous_requirement: previous,
         stages,
+        guided: !!answers,
+        answers,
         mode,
         language: fmLang,
         expected_provider: mode === "ai" ? state.provider : undefined,
@@ -611,15 +902,28 @@ const designerAction = (() => {
     // A pasted, revised copy of the original request is not a second action.
     const full = s.replacing || message === previous ||
       (previous?.length >= 20 && message.startsWith(previous.slice(0, 16)));
-    if (ids.map(pick).filter((t) => t.method !== "GET").length > 1) {
-      $("design-tools").open = true;
-      throw Error(ui("请选择一个写入目标，避免把数据提交到错误的系统。", "Select one write destination."));
-    }
     if (!requirement) {
       $("design-request").focus();
       throw Error(ui("请先描述业务需求。", "Describe your task first."));
     }
     stageAdvice(true);
+    const w = s.question;
+    const changedTools = ids.join() !== current()?.options.ids.join() ||
+      JSON.stringify(pointers) !== JSON.stringify(current()?.options.pointers);
+    if (!w && (full || changedTools) && (s.preview?.answers.filter || s.preview?.answers.bindings) &&
+      !fmConfirm(ui("替换原文或变更接口后，将按新需求重新核对字段和条件。继续吗？",
+        "Replacing the request or tool selection resets field and condition choices. Continue?"))) return;
+    const answers = w ? answer(w) : !full && !changedTools && s.preview?.answers
+      ? structuredClone(s.preview.answers) : {};
+    if (message && !w) delete answers.review_confirmed;
+    if (message && !w && answers.filter && /门槛|条件|阈值|低于|高于|等于|包含|大于|小于|threshold|limit|condition|above|below/i.test(message)) {
+      // A free-form change must not silently leave earlier comparisons in place.
+      s.question = {kind:"conditions", guide:s.preview.guide, answers,
+        stages:structuredClone(review(s.preview)?.stages || [])};
+      showQuestion();
+      invalidate();
+      return;
+    }
     // Keep the last valid preview available if regenerating fails.
     s.controller = new AbortController();
     layout.inert = true;
@@ -639,11 +943,23 @@ const designerAction = (() => {
         pointers,
         s.controller.signal,
         message && !full ? previous : undefined,
-        review(s.preview)?.stages,
+        w?.stages || review(s.preview)?.stages,
+        answers,
       );
       if (session === s && $("dialog").open && layout.isConnected) {
+        if (result.clarification) {
+          if (w) w.answers = structuredClone(answers);
+          const {guide, stages, clarification} = result;
+          if (guide?.operations.length) answers.operations = guide.operations;
+          if (stages?.length && clarification.kind !== "review") answers.review_confirmed = true;
+          s.question = {...clarification, guide, stages, answers, previous:w};
+          showQuestion();
+          return;
+        }
+        result.answers = answers;
+        s.question = undefined;
         if (starter) result.sample = orderPractice.orders.normal.id;
-        s.turns.push({ plan: result, message: message || ui("重新生成", "Regenerate"), options: settings });
+        s.turns.push({ plan: result, message: message || (w ? ui("确认办理规则", "Confirmed rules") : ui("重新生成", "Regenerate")), options: settings });
         if (s.turns.length > 12) s.turns.shift();
         s.redo = [];
         s.replacing = false;
@@ -757,6 +1073,27 @@ const designerAction = (() => {
     )
       return true;
     q("#dialog .dialogError")?.remove();
+    if (action === "design-guide") {
+      $("design-mode").value = "local";
+      const request = $("design-request");
+      if (!request.value.trim()) request.value = ui("按我选择的业务步骤办理。", "Follow the business steps I choose.");
+      session.example = undefined;
+      session.question = {kind:"operations", answers:{}};
+      showQuestion();
+      invalidate();
+    }
+    if (action.startsWith("design-tune:")) {
+      if (pendingChanges()) throw Error(ui("请先更新预览或放弃修改。", "Apply or discard the pending changes first."));
+      stageAdvice(true);
+      const {preview} = session;
+      const answers = structuredClone(preview.answers);
+      answers.operations = preview.guide.operations;
+      session.question = { kind:action.split(":")[1], guide:preview.guide, answers,
+        stages:structuredClone(review(preview)?.stages || []) };
+      showQuestion();
+      invalidate();
+    }
+    if (/^design-(back|more-rule|more-read|drop-rule:|drop-read:)/.test(action)) adjustQuestion(action);
     if (action === "designer") {
       await open();
       showStatus();
@@ -812,6 +1149,7 @@ const designerAction = (() => {
     if (["design-replace", "design-review-example", "design-limit"].includes(action)) {
       const el = $("design-request");
       if (el.value.trim() && !fmConfirm(ui("替换这条未发送的消息？", "Replace the unsent message?"))) return true;
+      dismissQuestion();
       session.replacing = action === "design-replace";
       el.value = session.replacing ? session.preview.effective_requirement :
         action === "design-limit" ? ui("把门槛改为 10", "Change the threshold to 10") : reviewHint();

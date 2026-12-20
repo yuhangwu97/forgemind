@@ -12,7 +12,7 @@ pub(super) struct Plan<'a> {
     pub condition: Option<(Op, String)>,
 }
 
-fn has(s: &str, terms: &[&str]) -> bool {
+pub(super) fn has(s: &str, terms: &[&str]) -> bool {
     terms.iter().any(|word| s.contains(word))
 }
 const TOPICS: &[&[&str]] = &[
@@ -105,7 +105,7 @@ const NO_WRITE: &[&str] = &[
     "without ",
     "no write",
 ];
-const REVIEW: &[&str] = &[
+pub(super) const REVIEW: &[&str] = &[
     "审批",
     "审核",
     "人工确认",
@@ -115,7 +115,7 @@ const REVIEW: &[&str] = &[
     "human review",
     "human confirmation",
 ];
-const KB: &[&str] = &[
+pub(super) const KB: &[&str] = &[
     "知识库",
     "文档",
     "检索资料",
@@ -126,7 +126,7 @@ const KB: &[&str] = &[
     "documents",
     "rag ",
 ];
-const GENERATE: &[&str] = &[
+pub(super) const GENERATE: &[&str] = &[
     "总结",
     "概括",
     "回答",
@@ -223,13 +223,7 @@ pub(super) fn threshold(s: &str) -> Result<Option<Threshold>> {
     Ok(result)
 }
 
-pub(super) fn resolve<'a>(
-    q: &Request,
-    candidates: &'a [Tool],
-    model: Option<Vec<String>>,
-    warnings: &mut Vec<&'static str>,
-) -> Result<Plan<'a>> {
-    let s = q.requirement.to_lowercase();
+pub(super) fn write_policy(s: &str) -> (bool, bool) {
     // Submitting for review alone is not permission to call a write API.
     let actions = s
         .replace("提交审批", "")
@@ -246,9 +240,70 @@ pub(super) fn resolve<'a>(
             .any(|word| prefix.ends_with(word))
         })
     });
-    let no_write = denied || has(&s, NO_WRITE);
-    let wants_write = has(&actions, WRITE) && !no_write;
+    let no_write = denied || has(s, NO_WRITE);
+    (has(&actions, WRITE) && !no_write, no_write)
+}
+
+pub(super) fn needs_threshold(s: &str) -> bool {
+    // The approval gate is already mandatory on writes. A reviewer
+    // passing the request is not an additional numeric condition.
+    let conditions = s
+        .replace("审批通过后才", "")
+        .replace("审批通过才", "")
+        .replace("审批后才", "")
+        .replace("审核通过后才", "")
+        .replace("人工确认后才", "")
+        .replace("if approved", "")
+        .replace("when approved", "");
+    has(
+        &conditions,
+        &[
+            "如果",
+            "否则",
+            "满足",
+            "当且仅当",
+            "若",
+            "when ",
+            "if ",
+            "unless ",
+            "otherwise",
+            "only when",
+            "才创建",
+            "异常时",
+            "不足时",
+            "成功后",
+            "失败时",
+            "等于",
+            "不超过",
+            "至少",
+            "至多",
+            "≥",
+            "≤",
+        ],
+    )
+}
+
+pub(super) fn resolve<'a>(
+    q: &Request,
+    candidates: &'a [Tool],
+    model: Option<Vec<String>>,
+    warnings: &mut Vec<&'static str>,
+) -> Result<Plan<'a>> {
+    let s = q.requirement.to_lowercase();
+    let (wants_write, no_write) = write_policy(&s);
     let review = !q.stages.is_empty()
+        || q.guided
+            && has(
+                &s,
+                &[
+                    "会签",
+                    "并行审批",
+                    "joint approval",
+                    "parallel review",
+                    "直属上级",
+                    "直属主管",
+                ],
+            )
         || has(&s, REVIEW) && !has(&s, &["无需审批", "不用审批", "不审批", "without approval"]);
     // An explicit catalog name can contain terms such as “文档” or “摘要”.
     // In that case the user named an API, not a separate RAG or LLM step.
@@ -263,7 +318,15 @@ pub(super) fn resolve<'a>(
     }
     let requested_kb = has(&remainder, KB);
     let requested_generation = has(&remainder, GENERATE);
-    let condition = threshold(&s)?.map(|t| (t.op, t.value));
+    let condition = if q.answers.filter.is_some() {
+        None
+    } else if q.guided {
+        // Incomplete or compound expressions are handled by the question
+        // about fields and comparisons. Never drop them into a draft.
+        threshold(&s).unwrap_or_default().map(|t| (t.op, t.value))
+    } else {
+        threshold(&s)?.map(|t| (t.op, t.value))
+    };
     for alternative in ["否则", "else ", "otherwise"] {
         if let Some((_, tail)) = s.split_once(alternative) {
             ensure!(
@@ -294,16 +357,36 @@ pub(super) fn resolve<'a>(
         })
         .collect();
     ensure!(
-        mentioned
-            .iter()
-            .filter(|(_, i)| candidates[*i].method != "GET")
-            .count()
-            <= 1,
+        q.answers.operations.is_some()
+            || mentioned
+                .iter()
+                .filter(|(_, i)| candidates[*i].method != "GET")
+                .count()
+                <= 1,
         "匹配到多个写入接口，请只勾选要执行的目标 / Select a single matching write tool"
     );
     mentioned.sort_by_key(|&(pos, i)| (candidates[i].method != "GET", pos));
     let mut chosen = Vec::new();
-    if let Some(ids) = &model {
+    if let Some(ids) = &q.answers.operations {
+        ensure!(
+            !ids.is_empty(),
+            "请选择业务操作 / Select at least one operation"
+        );
+        for id in ids {
+            let Some(i) = candidates.iter().position(|t| &t.id == id) else {
+                bail!("所选业务操作已变化，请重新选择 / Review the selected operations")
+            };
+            ensure!(
+                !chosen.contains(&i),
+                "同一操作只能选一次 / Duplicate operation"
+            );
+            ensure!(
+                candidates[i].method == "GET" || !no_write,
+                "原需求禁止写入，请返回修改原文或只选查询 / The request prohibits writes"
+            );
+            chosen.push(i);
+        }
+    } else if let Some(ids) = &model {
         for id in ids {
             if let Some(i) = (0..candidates.len()).find(|&i| alias(i) == *id) {
                 if candidates[i].method != "GET" && !wants_write {
@@ -390,7 +473,8 @@ pub(super) fn resolve<'a>(
         bail!("找不到匹配的写入接口，请先注册或勾选目标工具 / Select a matching write tool");
     }
     for topic in TOPICS {
-        if has(&s, topic)
+        if q.answers.operations.is_none()
+            && has(&s, topic)
             && !tools.iter().any(|t| {
                 has(
                     &format!("{} {}", t.name, t.description).to_lowercase(),
@@ -423,43 +507,7 @@ pub(super) fn resolve<'a>(
         !retrieve || tools.is_empty() || generate && writes == 0,
         "知识库与写入接口组合请在画布继续配置 / Configure knowledge search with writes on the canvas"
     );
-    // The approval gate is already mandatory on writes. A reviewer
-    // passing the request is not an additional numeric condition.
-    let conditions = s
-        .replace("审批通过后才", "")
-        .replace("审批通过才", "")
-        .replace("审批后才", "")
-        .replace("审核通过后才", "")
-        .replace("人工确认后才", "")
-        .replace("if approved", "")
-        .replace("when approved", "");
-    if has(
-        &conditions,
-        &[
-            "如果",
-            "否则",
-            "满足",
-            "当且仅当",
-            "若",
-            "when ",
-            "if ",
-            "unless ",
-            "otherwise",
-            "only when",
-            "才创建",
-            "异常时",
-            "不足时",
-            "成功后",
-            "失败时",
-            "等于",
-            "不超过",
-            "至少",
-            "至多",
-            "≥",
-            "≤",
-        ],
-    ) && condition.is_none()
-    {
+    if !q.guided && needs_threshold(&s) && condition.is_none() {
         bail!(
             "请明确数值条件，例如「库存低于 5」，其他条件请在画布设置 / Specify a numeric threshold or configure the condition on the canvas"
         );

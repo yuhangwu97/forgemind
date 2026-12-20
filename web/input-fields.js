@@ -7,7 +7,9 @@ const inputFields = (() => {
   const esc = (v) => String(v).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
   const labels = {
-    id: "编号", title: "标题", name: "名称", goal: "目标", criteria: "验收条件",
+    department_id:"企业微信部门编号",parentId:"上级部门编号",
+    instance_id:"飞书审批实例编号", processInstanceId:"钉钉审批实例编号", task_guid:"飞书任务 GUID",
+    delivery_id:"交付单号", id: "编号", title: "标题", name: "名称", goal: "目标", criteria: "验收条件",
     description: "说明", amount: "金额", quantity: "数量", message: "消息",
     email: "邮箱", reason: "原因", date: "日期", status: "状态", content: "内容",
     request_id: "需求编号", customer_id: "客户编号", project_id: "项目编号", order_id: "订单编号",
@@ -104,5 +106,20 @@ const inputFields = (() => {
     }
     return rows;
   }
-  return { label, control, questionFor, summary };
+  function populate(form, values, locked) {
+    form.input_fields.forEach((field,i)=>{
+      if(!Object.hasOwn(values,field.name)) return;
+      const el=$("arg-"+i),value=values[field.name],options=optionsOf(field);
+      if(options) {
+        const at=options.findIndex(option=>option===value);
+        if(at>=0) el.value=String(at);
+      } else if (Array.isArray(value) && field.schema.items?.type==="string") el.value=value.join("\n");
+      else el.value=typeof value==="object" ? JSON.stringify(value) : String(value);
+      if(field.name===locked) {
+        el.readOnly=true;
+        if(options) el.disabled=true;
+      }
+    });
+  }
+  return { label, control, questionFor, summary, populate };
 })();

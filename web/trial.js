@@ -145,7 +145,7 @@ function emptyChat() {
   );
 }
 function runTag(r) {
-  if (r.external_reference || businessInbox.accepted(r) || (r.stage_label && r.status === "waiting"))
+  if (r.return_note || r.external_reference || businessInbox.accepted(r) || (r.stage_label && r.status === "waiting"))
     return tag(esc(businessInbox.workflowStatus(r)));
   return tag(
     reviewLabels[r.status] || (r.error || r.failed ? "失败" : "执行成功"),

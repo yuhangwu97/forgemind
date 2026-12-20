@@ -480,3 +480,106 @@ dialog:has(#connectorSource) {
     position: static;
   }
 }
+
+.preset-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0 0 18px;
+}
+.preset-cards button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  text-align: left;
+  padding: 14px 12px;
+  gap: 9px;
+  min-height: 76px;
+  height: auto;
+  white-space: normal;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+}
+@media (min-width: 1610px) {
+  .preset-cards { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+@media (max-width: 870px) {
+  .preset-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.preset-cards button:hover {
+  border-color: var(--blue);
+  background: var(--wash);
+}
+.preset-cards button > .i:first-child {
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  background: var(--wash);
+  border-radius: 9px;
+}
+.preset-cards button small, .preset-ops small:not([hidden]) {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.55;
+  font-weight: normal;
+  color: var(--muted);
+}
+dialog:has(#presetSetup) {
+  width: min(560px, 94vw);
+}
+dialog:has(#presetSetup) .panelfoot {
+  flex-wrap: wrap;
+}
+#presetSetup, .preset-ops {
+  overflow-wrap: anywhere;
+}
+.preset-ops {
+  margin: 8px 0 16px;
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.preset-ops .tool-check {
+  margin: 0;
+  padding: 12px;
+  align-items: flex-start;
+}
+.preset-ops .tool-check + .tool-check {
+  border-top: 1px solid var(--line);
+}
+.preset-ops input {
+  flex-shrink: 0;
+}
+.preset-ops .tool-check:has(input:disabled) {
+  cursor: default;
+  background: var(--sub);
+}
+.preset-ops .tool-check:has(input:checked) {
+  background: var(--wash);
+}
+.preset-ops .pill {
+  margin-left: 5px;
+}
+.preset-ops code {
+  display: block;
+  font-size: 12px;
+  margin-top: 4px;
+  color: var(--text);
+}
+.preset-ops .preset-exists:not([hidden]) {
+  color: var(--blue);
+}
+@media (max-width: 520px) {
+  .preset-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .preset-cards button {
+    grid-template-columns: 1fr;
+    min-height: 66px;
+    padding: 10px;
+  }
+  .preset-cards .i {
+    display: none;
+  }
+}

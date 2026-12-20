@@ -661,6 +661,27 @@ fn labels(op: &Value, path: &str, method: &str) -> (String, String) {
     (name, desc)
 }
 
+/// Reuse the same field mappings as importing the bundled OpenAPI file.
+pub(crate) fn bundled_action(
+    spec: &'static str,
+    base_url: String,
+    method: &str,
+    path: &str,
+) -> Result<tools::Registration> {
+    let preview = inspect(Spec {
+        spec: spec.into(),
+        base_url: Some(base_url),
+    })?;
+    let operation = preview["operations"]
+        .as_array()
+        .and_then(|ops| {
+            ops.iter()
+                .find(|op| op["method"] == method && op["path"] == path)
+        })
+        .context("预置操作不存在")?;
+    serde_json::from_value(operation["registration"].clone()).context("预置操作参数不完整")
+}
+
 fn inspect(input: Spec) -> Result<Value> {
     let doc = parse(&input.spec)?;
     let swagger = doc["swagger"] == "2.0" || doc["swagger"].as_f64() == Some(2.0);

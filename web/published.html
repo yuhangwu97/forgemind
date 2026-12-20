@@ -248,6 +248,10 @@
         form { display: flex; padding: 6px }
         form .row { margin-top: 0; flex: none }
       }
+      .request-next { margin-top:15px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+      .request-next small { color:var(--muted); }
+      .continue-action { display:inline-flex; align-items:center; padding:8px 13px; margin:4px 0; font-size:14px; font-weight:600; border-radius:8px; background:var(--wash); color:var(--blue); text-decoration:none; }
+      #parameters :is(input,textarea)[readonly] { background:var(--sub); color:var(--muted); }
     </style>
     <script src="/i18n.js" defer></script>
     <script src="/input-fields.js" defer></script>

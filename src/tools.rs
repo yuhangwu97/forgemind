@@ -2,6 +2,8 @@
 //! or a typed JSON input. Registrations have immutable IDs.
 mod hub;
 pub(crate) mod parameters;
+mod presets;
+mod wecom;
 use crate::{App, Reply, missing};
 use anyhow::{Result, anyhow, bail, ensure};
 use axum::{
@@ -9,6 +11,7 @@ use axum::{
     extract::{Path, State},
 };
 pub use hub::{name_system, probe, set_tokens};
+pub use presets::{install_preset, presets};
 use reqwest::{Client, Method, Url, redirect::Policy};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -47,6 +50,9 @@ pub struct Tool {
     pub output_fields: Vec<String>,
     pub requires_token: bool,
     pub has_token: bool,
+    /// Assigned only by the server. Registrations and imports cannot set it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preset: String,
 }
 
 impl Tool {
@@ -114,6 +120,7 @@ pub fn init(db: &Connection) -> Result<()> {
         ("mcp_tool", "TEXT NOT NULL DEFAULT ''"),
         ("request_schema", "TEXT NOT NULL DEFAULT ''"),
         ("output_fields", "TEXT NOT NULL DEFAULT '[]'"),
+        ("preset", "TEXT NOT NULL DEFAULT ''"),
     ] {
         if !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('http_tools') WHERE name=?)",
@@ -129,7 +136,7 @@ pub fn init(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-const SELECT: &str = "SELECT id,name,description,url,method,input_field,result_pointer,requires_token,body_template,path_param,mcp_tool,request_schema,output_fields FROM http_tools";
+const SELECT: &str = "SELECT id,name,description,url,method,input_field,result_pointer,requires_token,body_template,path_param,mcp_tool,request_schema,output_fields,preset FROM http_tools";
 
 fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tool> {
     let encoded: String = row.get(11)?;
@@ -160,6 +167,7 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tool> {
         input_example,
         output_fields,
         has_token: false,
+        preset: row.get(13)?,
     })
 }
 
@@ -261,6 +269,11 @@ pub(crate) fn auth_key(key: &str) -> bool {
             | "token"
             | "accesstoken"
             | "xaccesstoken"
+            | "xacsdingtalkaccesstoken"
+            | "tenantaccesstoken"
+            | "useraccesstoken"
+            | "appaccesstoken"
+            | "appsecret"
             | "idtoken"
             | "refreshtoken"
             | "secret"
@@ -428,6 +441,7 @@ pub(crate) fn validate(reg: &Registration) -> Result<String> {
             && !field.chars().any(char::is_control),
         "输入字段无效"
     );
+    ensure!(!auth_key(field), "请通过令牌授权，不能将凭据作为业务字段");
     ensure!(
         matches!(reg.method.as_str(), "GET" | "POST" | "PUT" | "PATCH"),
         "不支持该 HTTP 方法"
@@ -582,6 +596,15 @@ pub async fn set_token(
     if !tool.requires_token {
         return Err(anyhow!("此工具未启用 Bearer 鉴权").into());
     }
+    if tool.preset == "department"
+        && !input.token.is_empty()
+        && tool
+            .request_schema
+            .as_ref()
+            .is_some_and(|s| echoes(s, &input.token))
+    {
+        return Err(anyhow!("部门配置不能包含令牌").into());
+    }
     if input.token.is_empty() {
         keys.remove(&tool.id);
     } else {
@@ -659,6 +682,9 @@ impl WriteReceipt {
 
 fn prepare(tool: &Tool, input: &str) -> Result<Request> {
     ensure!(input.len() <= MAX_INPUT, "工具输入超过 32 KiB");
+    if tool.preset == "department" {
+        return wecom::prepare(tool, input);
+    }
     let method = match tool.method.as_str() {
         "GET" => Method::GET,
         "POST" => Method::POST,
@@ -668,7 +694,10 @@ fn prepare(tool: &Tool, input: &str) -> Result<Request> {
     };
     if let Some(schema) = &tool.request_schema {
         ensure!(tool.mcp_tool.is_empty(), "MCP 不支持 HTTP 参数映射");
-        let (url, body) = parameters::build(schema, &tool.url, &tool.method, input)?;
+        let (url, mut body) = parameters::build(schema, &tool.url, &tool.method, input)?;
+        if tool.preset == "create_task" {
+            body = Some(presets::task_body(body.as_deref())?);
+        }
         return Ok(Request { method, url, body });
     }
     let mut url = if tool.path_param {
@@ -789,11 +818,15 @@ async fn read_bytes(mut response: reqwest::Response) -> Result<Vec<u8>> {
 
 async fn response_body(
     response: reqwest::Response,
-    pointer: &str,
+    tool: &Tool,
     token: Option<&str>,
     write: bool,
 ) -> Result<String> {
     let data = read_bytes(response).await?;
+    if !tool.preset.is_empty() {
+        return presets::project(tool, &data, token).map(|result| result.to_string());
+    }
+    let pointer = tool.result_pointer.as_str();
     if write && let Ok(body) = serde_json::from_slice::<Value>(&data) {
         // A result pointer may select an ID even when the envelope reports
         // failure. Do not infer application status from numeric codes or text.
@@ -866,10 +899,26 @@ async fn send(
 // Probes and actual tool calls must use the same redirect, retry, timeout
 // and authentication policies.
 async fn http_response(
-    req: Request,
+    tool: &Tool,
+    mut req: Request,
     token: Option<&str>,
     receipt: Option<&WriteReceipt>,
 ) -> Result<reqwest::Response> {
+    ensure!(
+        tool.preset != "department",
+        "企业微信部门查询须使用专属授权"
+    );
+    if !tool.preset.is_empty() {
+        presets::check_target(tool, &req)?;
+        if tool.preset == "create_task" {
+            let key = &receipt
+                .ok_or_else(|| anyhow!("写入工具缺少运行 ID"))?
+                .idempotency_key;
+            let mut body: Value = serde_json::from_str(req.body.as_deref().unwrap_or_default())?;
+            body["client_token"] = json!(key);
+            req.body = Some(body.to_string());
+        }
+    }
     let client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
@@ -893,7 +942,14 @@ async fn http_response(
             .body(body);
     }
     if let Some(token) = token {
-        request = request.bearer_auth(token);
+        request = if tool.preset == "instance" {
+            request.header("x-acs-dingtalk-access-token", token)
+        } else {
+            request.bearer_auth(token)
+        };
+        if !write && !tool.preset.is_empty() {
+            request = request.header("Content-Type", "application/json; charset=utf-8");
+        }
     }
     request.send().await.map_err(|err| {
         let reason = if err.is_timeout() {
@@ -916,7 +972,7 @@ async fn send_http(
     mut receipt: Option<&mut WriteReceipt>,
 ) -> Result<String> {
     let write = req.method != Method::GET;
-    let response = http_response(req, token, receipt.as_deref()).await?;
+    let response = http_response(tool, req, token, receipt.as_deref()).await?;
     let status = response.status();
     let code = status.as_u16();
     if let Some(receipt) = receipt.as_deref_mut() {
@@ -932,7 +988,11 @@ async fn send_http(
         "工具拒绝重定向，请使用最终地址{caution}"
     );
     ensure!(status.is_success(), "工具返回 HTTP {code}{caution}");
-    let body = response_body(response, &tool.result_pointer, token, write).await;
+    ensure!(
+        tool.preset.is_empty() || status != reqwest::StatusCode::ACCEPTED,
+        "业务系统已受理，最终结果尚未确认{caution}"
+    );
+    let body = response_body(response, tool, token, write).await;
     let Some(receipt) = receipt else {
         return body;
     };
@@ -954,6 +1014,13 @@ pub async fn invoke(
     receipt: Option<&mut WriteReceipt>,
 ) -> Result<String> {
     let (tool, token) = resolved(app, id, method).await?;
+    if tool.preset == "department" {
+        ensure!(receipt.is_none(), "部门查询不能作为写入操作");
+        let result = wecom::lookup(app, &tool, prepare(&tool, input)?, token.as_deref()).await?;
+        return result.department.map(|v| v.to_string()).ok_or_else(|| {
+            anyhow!("未查到可用部门，请核对企业微信应用令牌、部门可见范围、名称权限和服务状态")
+        });
+    }
     if let Some(receipt) = receipt {
         let expected = run_id.and_then(|id| WriteReceipt::pending(&tool, id));
         ensure!(

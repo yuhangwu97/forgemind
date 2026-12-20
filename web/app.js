@@ -601,11 +601,12 @@ function services() {
 }
 function publication() {
   showDialog(
-    "发布到本机",
-    `<h2>${esc(f.name)} · v${entry.version}</h2><p class="empty">本机应用页、API 和 MCP 客户端可调用此版本。以后修改草稿需重新发布。重新发布将使旧发布中的待审批申请失效。</p>${toolNotice(f)}${flowUses(f, "retrieve") ? `<p class="story">${retrievalLabel(f)} · Top ${f.top_k}。使用范围内文档的最新内容。</p>` : ""}${entry.published ? tag("将替换已发布的 v" + entry.published) : ""}<pre>${esc(endpoint(entry.id))}</pre>`,
+    ui("发布业务应用", "Publish app"),
+    `<h2>${esc(f.name)} · v${entry.version}</h2><p class="desc">${entry.published ? ui("重新发布将使上一发布中的待审申请和关联入口失效。","Publishing again invalidates prior pending requests and handoffs.") : ui("确认分发范围和审批后的操作，再交给团队使用。","Check who can use the app and what approval will trigger.")}</p>${flowUses(f, "retrieve") ? `<p class="story">${retrievalLabel(f)} · Top ${f.top_k}。使用范围内文档的最新内容。</p>` : ""}${entry.published ? tag("将替换已发布的 v" + entry.published) : ""}${publicationSettings()}${toolNotice(f)}<details><summary>${ui("查看 API 调用示例","API example")}</summary><pre>${esc(endpoint(entry.id))}</pre></details>`,
     btn("取消", "", "close", "border") +
       btn("确认发布", "upload", "on", "primary"),
   );
+  bindPublication();
 }
 async function copy(s) {
   try {
@@ -677,7 +678,7 @@ function guideOptions() {
  <h3>4　运行与核对</h3><p class="empty">发送问题，核对回答、引用和轨迹。默认单次运行。选择「新建会话」可让模型参考之前成功的问答。</p>
  <h3>5　接入业务 API</h3><p class="empty">在「连接器中心」导入 OpenAPI、连接 MCP 或手动注册接口。在画布中插入「多工具 Agent」「变量映射」或「结构化输出」。写入前请在「人工审批」核对请求，试运行也可能操作外部系统。</p>
  <h3>6　自动运行</h3><p class="empty">发布工作流后，在「自动化」绑定发布版本，选择 Webhook、按间隔或每日定时，可选群机器人通知。重新发布后请创建新的触发器。</p>
- <h3>${ui("7　排查失败与恢复版本", "7　Diagnose failures and restore versions")}</h3><p class="empty">${ui("在「运行看板」点开失败记录，选择「调试助手」查看失败节点与修复建议。通过工作流顶部的「版本」对比、复制或恢复草稿。修复和恢复都不会自动发布。", "Open a failure in Dashboard and choose Debug assistant. Use Versions in the workflow toolbar to compare, copy or restore drafts. Fixes and restores never auto-publish.")}</p>
+ <h3>${ui("7　排查失败与恢复版本", "7　Diagnose failures and restore versions")}</h3><p class="empty">${ui("在「业务运营中心」点开失败记录，选择「调试助手」查看失败节点与修复建议。通过工作流顶部的「版本」对比、复制或恢复草稿。修复和恢复都不会自动发布。", "Open a failure in Dashboard and choose Debug assistant. Use Versions in the workflow toolbar to compare, copy or restore drafts. Fixes and restores never auto-publish.")}</p>
  <small>记录会保存问题、回答、命中的原文片段与流程快照。删除资料后，已有快照仍保留，需在运行记录中单独删除。</small>`,
     btn("打开知识库", "book-open", "nav:2", "primary"),
   );
@@ -1032,6 +1033,7 @@ async function action(a) {
         return;
       await api("/flows/" + w.id + "/publish", "PUT", {
         enabled: key === "on",
+        ...(key === "on" ? publishOptions() : {}),
         expected_provider: w.provider || state.provider,
         expected_published: w.published ?? 0,
         expected_revision: w.published_revision || "",

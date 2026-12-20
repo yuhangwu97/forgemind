@@ -16,6 +16,18 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const APPROVAL: &str = "json_type(data,'$.approval')='object'";
+// Named approval chains are visible to their participants, including
+// delegates. Unassigned seats and legacy open gates use the reviewer pool.
+// Apply this before LIMIT, also to individual records and the polling badge.
+pub(crate) const REVIEW_SCOPE:&str = "(:review_user IS NULL
+    OR coalesce(json_array_length(data,'$.approval.stages'),0)=0
+    OR json_extract(data,'$.approval.manager')=:review_user
+    OR EXISTS(SELECT 1 FROM json_each(data,'$.approval.stages') s WHERE
+      (json_extract(s.value,'$.reviewer') IS NULL AND coalesce(json_array_length(s.value,'$.reviewers'),0)=0)
+      OR json_extract(s.value,'$.reviewer')=:review_user
+      OR EXISTS(SELECT 1 FROM json_each(s.value,'$.reviewers') p WHERE p.value=:review_user))
+    OR EXISTS(SELECT 1 FROM json_each(data,'$.approval.handoffs') h
+        WHERE json_extract(h.value,'$.to')=:review_user))";
 const PRIORITY: &str = "CASE json_extract(data,'$.status')
                         WHEN 'waiting' THEN 0 WHEN 'processing' THEN 1 ELSE 2 END";
 
@@ -77,10 +89,16 @@ fn summary_query(conditions: &str) -> String {
             'stage_index',coalesce(json_extract(data,'$.approval.stage_index'),0),
             'attempt',coalesce(json_extract(data,'$.approval.attempt'),1),
             'external_reference',json_extract(data,'$.approval.external_reference'),
+            'manager',json_extract(data,'$.approval.manager'),
+            'handoffs',json(coalesce(json_extract(data,'$.approval.handoffs'),'[]')),
+            'return_note',json_extract(data,'$.approval.return_note'),
+            'revision_id',json_extract(data,'$.approval.revision_id'),
+            'revision_of',json_extract(data,'$.approval.revision_of'),
             'decisions',json(coalesce(json_extract(data,'$.approval.decisions'),'[]'))
           ) END,
           json_type(data,'$.approval.write_receipt') IS 'object',
-          CASE WHEN {STATUS_SQL}='failed' THEN {CURRENT} ELSE 1 END
+          CASE WHEN {STATUS_SQL}='failed' THEN {CURRENT} ELSE 1 END,
+          EXISTS(SELECT 1 FROM request_links l WHERE l.previous=runs.id OR l.child=runs.id)
          FROM runs WHERE {conditions}"
     )
 }
@@ -133,6 +151,9 @@ fn summary(
             rusqlite::Error::FromSqlConversionFailure(13, rusqlite::types::Type::Text, Box::new(e))
         })?;
         review.decorate(&mut result, viewer, admin, row.get(15)?, row.get(14)?);
+        if row.get::<_, bool>(16)? {
+            result["linked"] = json!(true);
+        }
     }
     Ok(result)
 }
@@ -140,7 +161,7 @@ fn summary(
 fn queue(db: &Connection, owner: Option<&str>, viewer: &auth::Identity) -> Result<Vec<Value>> {
     // Older incidents must remain discoverable, even after another 200
     // ordinary requests close. Keep resolved references alongside failures.
-    let scope = format!("{APPROVAL} AND (?1 IS NULL OR owner=?1)");
+    let scope = format!("{APPROVAL} AND (?1 IS NULL OR owner=?1) AND {REVIEW_SCOPE}");
     let follow_up = "json_type(data,'$.approval.write_receipt')='object' AND
         (json_extract(data,'$.status')='failed' OR json_extract(data,'$.approval.write_receipt.http_status')=202)";
     let conditions = format!(
@@ -149,7 +170,10 @@ fn queue(db: &Connection, owner: Option<&str>, viewer: &auth::Identity) -> Resul
     );
     let admin = Roster::for_admin(db, viewer)?;
     let mut statement = db.prepare(&summary_query(&conditions))?;
-    let rows = statement.query_map([owner], |row| summary(row, "", viewer, admin.as_ref()))?;
+    let rows = statement.query_map(
+        params![owner, (viewer.role == "reviewer").then_some(&viewer.name)],
+        |row| summary(row, "", viewer, admin.as_ref()),
+    )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -258,9 +282,14 @@ pub async fn record(State(app): State<App>, Path(id): Path<i64>) -> Reply {
                     &format!(
                         "SELECT data,version,source,workflow,owner,reviewer,{STATUS_SQL},{CURRENT}
                          FROM runs WHERE id=?1 AND (?2 IS NULL OR owner=?2)
-                         AND (?3=0 OR {APPROVAL})"
+                         AND (?3=0 OR {APPROVAL}) AND {REVIEW_SCOPE}"
                     ),
-                    params![id, editor, reviewer_only],
+                    params![
+                        id,
+                        editor,
+                        reviewer_only,
+                        reviewer_only.then_some(&admin_view.name)
+                    ],
                     |row| {
                         Ok((
                             row.get::<_, String>(0)?,
@@ -275,7 +304,18 @@ pub async fn record(State(app): State<App>, Path(id): Path<i64>) -> Reply {
                     },
                 )
                 .optional()?;
-            let admin = Roster::for_admin(db, &admin_view)?;
+            let admin = if admin_view.team && admin_view.role == "reviewer" {
+                Some(Roster::read(db)?)
+            } else {
+                Roster::for_admin(db, &admin_view)?
+            };
+            let mut record = record;
+            if let Some((_, _, source, workflow, owner, _, _, valid)) = &mut record
+                && source == "api"
+                && owner != "automation"
+            {
+                *valid = *valid && crate::directory::can_continue(db, *workflow, id, owner)?;
+            }
             Ok(record.map(|r| (r, admin)))
         })
         .await?
@@ -298,7 +338,15 @@ pub async fn record(State(app): State<App>, Path(id): Path<i64>) -> Reply {
         r["workflow"] = json!(workflow);
         let review = Review::deserialize(&r["approval"]).context("审批进度解析失败")?;
         let receipt = r["approval"]["write_receipt"].is_object();
-        review.decorate(&mut r, &viewer, admin.as_ref(), valid, receipt);
+        let allow_cancel = admin.as_ref().filter(|_| viewer.role == "admin");
+        review.decorate(&mut r, &viewer, allow_cancel, valid, receipt);
+        if let Some(roster) = admin.as_ref()
+            && valid
+            && r["can_decide"] == true
+            && !review.can_cancel(Some(roster), &owner)
+        {
+            r["transfer_targets"] = json!(review.transfer_targets(roster, &owner, &viewer.name));
+        }
     }
     Ok(Json(r))
 }
@@ -309,6 +357,10 @@ pub async fn remove_run(State(app): State<App>, Path(id): Path<i64>) -> Reply {
             Ok(db.execute(
                 "DELETE FROM runs WHERE id=?
                  AND coalesce(json_extract(data,'$.status'),'') NOT IN ('waiting','processing')
+                 AND json_extract(data,'$.approval.return_note') IS NULL
+                 AND json_extract(data,'$.approval.revision_of') IS NULL
+                 AND json_extract(data,'$.approval.revision_id') IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM request_links l WHERE l.previous=runs.id OR l.child=runs.id)
                  AND NOT (json_type(data,'$.approval.write_receipt') IS 'object'
                      AND json_extract(data,'$.approval.external_reference') IS NULL
                      AND (json_extract(data,'$.status')='failed'
@@ -320,7 +372,7 @@ pub async fn remove_run(State(app): State<App>, Path(id): Path<i64>) -> Reply {
     if removed == 0 {
         return Err(Error(
             StatusCode::CONFLICT,
-            "运行不存在、待审批、执行中或回执未核对，无法删除".into(),
+            "运行不存在、待审批、执行中、涉及关联申请或回执未核对，无法删除".into(),
         ));
     }
     Ok(Json(json!({"deleted":true})))

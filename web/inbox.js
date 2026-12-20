@@ -82,16 +82,24 @@ const businessInbox = (() => {
   const stagesOf = (run) => run.approval?.stages || [];
   const totalOf = (run) => run.stage_count || stagesOf(run).length || 1;
   const forwards = (run) => indexOf(run) + 1 < totalOf(run);
-  const decisionKey = (run) => ({ stage_index: indexOf(run), attempt: attemptOf(run) });
+  const awaitingOthers = (run) => (run.signed_count || 0) + 1 < run.required_count;
+  const decisionKey = (run) => ({ stage_index: indexOf(run), attempt: attemptOf(run), handoff_count: run.handoff_count || 0 });
   const changed = (before, after) => after && (before.status !== after.status ||
     indexOf(before) !== indexOf(after) || attemptOf(before) !== attemptOf(after) ||
+    before.handoff_count !== after.handoff_count || before.decision_count !== after.decision_count ||
     before.external_reference !== after.external_reference);
-  const approveLabel = (run) => forwards(run)
+  const approveLabel = (run) => awaitingOthers(run)
+    ? t("同意会签", "Sign off") : forwards(run)
     ? t("通过并转交下一级", "Approve and forward") : t("通过并执行", "Approve and execute");
   function workflowStatus(run) {
     if (run.external_reference) return t("已核对原单", "Verified externally");
-    if (run.status === "waiting" && run.stage_label)
-      return (indexOf(run) + 1) + "/" + totalOf(run) + " · " + run.stage_label;
+    if (run.return_note) return run.revision_id
+      ? t("已重新提交", "Resubmitted") + " · #" + run.revision_id : t("已退回修改", "Returned for changes");
+    if (run.status === "waiting" && run.stage_label) {
+      const progress = run.required_count > 1
+        ? t(" · 会签 ", " · Signed ") + run.signed_count + "/" + run.required_count : "";
+      return (indexOf(run) + 1) + "/" + totalOf(run) + " · " + run.stage_label + progress;
+    }
     return accepted(run) ? t("已受理", "Accepted") : status(run.status);
   }
 
@@ -99,7 +107,9 @@ const businessInbox = (() => {
     const todo = !!(run.can_decide || run.can_cancel || run.can_recover);
     const fields = inputFields.summary(run.question);
     const summary = fields ? fields.map(([k, v]) => k + " " + v).join(" · ") : run.question;
-    const next = run.external_reference || (run.can_cancel ? t("审批人不可用", "Reviewer unavailable") : run.can_recover ? t("先查原单，勿重发", "Verify before retrying")
+    const next = run.external_reference || (run.return_note
+      ? run.revision_id ? t("查看新申请", "See new request") + " #" + run.revision_id : t("等待申请人修改", "Awaiting changes")
+      : run.can_cancel ? t("审批人不可用", "Reviewer unavailable") : run.can_recover ? t("先查原单，勿重发", "Verify before retrying")
       : run.status === "waiting"
         ? run.stage_reviewer || (todo ? t("核对请求后决定", "Check the request") : t("等待审批人处理", "Awaiting a reviewer"))
         : run.status === "processing" ? t("请勿重复提交", "Do not resubmit")
@@ -110,7 +120,8 @@ const businessInbox = (() => {
       reconcile: run.can_recover, exception: !run.external_reference && (run.status === "failed" || accepted(run)),
       title: run.name, label: t("工作流", "Workflow"), number: "#" + run.id,
       summary, owner: run.owner, created: run.created, status: workflowStatus(run), next,
-      failed: !run.external_reference && run.status === "failed", search: [run.reviewer, run.question].join(" "),
+      failed: !run.external_reference && run.status === "failed", search: [run.reviewer, run.question,
+        run.revision_of && "#" + run.revision_of, run.revision_id && "#" + run.revision_id].join(" "),
     };
   }
   function officeRow(o) {
@@ -149,30 +160,48 @@ const businessInbox = (() => {
     if (!a) return null;
     const stages = stagesOf(run);
     const recoveries = a.recoveries || [];
-    if (!stages.length && !recoveries.length && !run.external_reference) return null;
+    const handoffs = a.handoffs || [];
+    if (!stages.length && !recoveries.length && !handoffs.length && !run.return_note && !run.revision_of && !run.external_reference) return null;
     const panel = document.createElement("section");
     panel.className = "review-path";
     panel.translate = false;
     const decisions = a.decisions || [];
     const attempt = attemptOf(run);
     const label = (i) => stages[i]?.label || t("人工审批", "Review");
-    const outcome = (d) => [d.approve ? t("已通过", "Approved") : t("已拒绝", "Rejected"),
+    const outcome = (d) => [d.approve ? t("已通过", "Approved")
+      : run.return_note ? t("退回修改", "Returned") : t("已拒绝", "Rejected"),
       d.reviewer, formatTime(d.decided_at), d.note].filter(Boolean).join(" · ");
-    if (stages.length) {
+    const handoff = (h) => [h.from + t(" 转交给 ", " delegated to ") + h.to, formatTime(h.handed_at), h.note].join(" · ");
+    if (run.revision_of) element(panel, "p", "review-revision",
+      t("按退回意见重新提交 · 原申请 #", "Resubmitted from #") + run.revision_of);
+    if (stages.length || handoffs.length) {
       const list = element(panel, "ol", "");
-      stages.forEach((step, i) => {
-        const d = decisions.find((item) => item.attempt === attempt && item.stage_index === i);
+      (stages.length ? stages : [{}]).forEach((step, i) => {
+        const votes = decisions.filter((d) => d.attempt === attempt && d.stage_index === i);
+        const names = step.reviewers?.length ? [...step.reviewers] : step.reviewer ?
+          [step.reviewer === "@manager" ? a.manager : step.reviewer] : [];
         const current = run.status === "waiting" && i === indexOf(run);
-        const item = element(list, "li", current ? "current" : d?.approve ? "passed" : "");
+        const passed = votes.filter((v) => v.approve).length;
+        const item = element(list, "li", current ? "current" : passed >= Math.max(names.length, 1) ? "passed" : "");
         if (current) item.setAttribute("aria-current", "step");
         element(item, "span", "", i + 1);
         const details = element(item, "div", "");
-        element(details, "b", "", label(i));
-        element(details, "small", "", d ? outcome(d) :
-          [current ? t("待审批", "Waiting") : run.status === "rejected" ? t("已终止", "Stopped") : t("待流转", "Up next"),
-            step.reviewer].filter(Boolean).join(" · "));
+        element(details, "b", "", label(i) + (names.length > 1
+          ? t(" · 会签 ", " · Signed ") + passed + "/" + names.length : ""));
+        for (const h of handoffs.filter((h) => h.attempt === attempt && h.stage_index === i)) {
+          element(details, "small", "delegation", handoff(h));
+          names.splice(Math.max(names.indexOf(h.from), 0), 1, h.to);
+        }
+        for (const d of votes) element(details, "small", "", outcome(d));
+        const waiting = names.filter((name) => !votes.some((v) => v.reviewer === name));
+        if (!votes.length || waiting.length && current)
+          element(details, "small", "", [current ? t("待审批", "Waiting") :
+            run.status === "rejected" ? t("已终止", "Stopped") : t("待流转", "Up next"), waiting.join("、")].filter(Boolean).join(" · "));
       });
     }
+    if (run.return_note) element(panel, "p", "review-revision", run.revision_id
+      ? t("已重新提交，新申请 #", "Resubmitted as #") + run.revision_id
+      : [t("已退回申请人修改", "Returned for changes"), run.return_note].join(" · "));
     if (run.external_reference)
       element(panel, "b", "", t("已核对原单 · ", "Verified externally · ") + run.external_reference);
     for (const row of recoveries) {
@@ -180,6 +209,8 @@ const businessInbox = (() => {
       element(details, "summary", "", [t("第 " + row.attempt + " 次执行", "Attempt " + row.attempt),
         row.action === "record" ? t("核对原单", "External confirmation") : t("重新送审", "Reopened"),
         row.reviewer, formatTime(row.decided_at)].join(" · "));
+      for (const h of handoffs.filter((h) => h.attempt === row.attempt))
+        element(details, "div", "", label(h.stage_index) + " · " + handoff(h));
       for (const d of decisions.filter((d) => d.attempt === row.attempt))
         element(details, "div", "", label(d.stage_index) + " · " + outcome(d));
       if (row.error) element(details, "div", "", row.error);
@@ -189,6 +220,66 @@ const businessInbox = (() => {
     return panel;
   }
 
+  // Keep the ordinary approve/reject controls as the default. Changing the
+  // action replaces both controls and changes what the note is used for.
+  function bindDecision(run, root, note, accept, decline) {
+    if (!run.can_decide || !run.can_return && !run.transfer_targets?.length) return;
+    const panel = document.createElement("div");
+    panel.className = "fm-review-options";
+    panel.translate = false;
+    const choice = element(panel, "select", "");
+    choice.id = "reviewAction";
+    choice.setAttribute("aria-label", t("处理方式", "Action"));
+    element(choice, "option", "", t("直接审批", "Review myself")).value = "review";
+    if (run.can_return)
+      element(choice, "option", "", t("退回申请人修改", "Return for changes")).value = "return";
+    const target = element(panel, "select", "");
+    target.id = "transferTarget";
+    target.setAttribute("aria-label", t("接手人", "Delegate"));
+    if (run.transfer_targets?.length) {
+      element(choice, "option", "", t("转交他人审批", "Delegate review")).value = "transfer";
+      element(target, "option", "", t("选择接手人", "Choose a reviewer")).value = "";
+      for (const name of run.transfer_targets) element(target, "option", "", name).value = name;
+    }
+    const tip = element(panel, "small", "");
+    const caption = note.closest(".field")?.querySelector("span") || root.querySelector('label[for="note"]');
+    const original = caption.textContent;
+    choice.onchange = () => {
+      const transfer = choice.value === "transfer", revise = choice.value === "return";
+      target.disabled = target.hidden = !transfer;
+      tip.hidden = !transfer && !revise;
+      tip.textContent = transfer
+        ? t("只转交你的审批资格，接手人不能再次转交。", "Only your review is delegated. No further delegation.")
+        : t("以下意见会发给申请人。修改后须从第一级重新审批。", "The applicant will see your note. Review restarts from the first stage.");
+      decline.hidden = transfer || revise;
+      accept.textContent = transfer ? t("确认转交", "Delegate") : revise
+        ? t("退回修改", "Return for changes") : approveLabel(run);
+      caption.textContent = transfer ? t("转交理由（必填）", "Reason (required)") : revise
+        ? t("请说明要修改的内容（申请人可见）", "Requested changes (visible to applicant)") : original;
+    };
+    // Never publish an internal note accidentally when switching modes.
+    let prior = "review";
+    const notes = {};
+    choice.addEventListener("change", () => {
+      notes[prior] = note.value;
+      prior = choice.value;
+      note.value = notes[prior] || "";
+    });
+    choice.onchange();
+    (note.closest(".field") || caption).before(panel);
+  }
+  function decisionBody(run, root, yes, note) {
+    const choice = root.querySelector("#reviewAction")?.value || "review";
+    const body = { ...decisionKey(run), approve: yes && choice === "review", note: note.trim() };
+    if (choice !== "review") {
+      if (!yes || !body.note) throw Error(t("请填写处理原因。", "Enter a reason."));
+      if (choice === "transfer") {
+        body.transfer_to = root.querySelector("#transferTarget").value;
+        if (!body.transfer_to) throw Error(t("请选择接手人。", "Choose a reviewer."));
+      } else body.return_for_changes = true;
+    }
+    return body;
+  }
   function recoveryPanel(run, protectedReview) {
     if (!run.can_recover) return null;
     const panel = document.createElement("section");
@@ -285,8 +376,8 @@ const businessInbox = (() => {
     panel.translate = false;
     const waiting = run.status === "waiting";
     const title = run.external_reference ? t("已登记原单，以下为初次回执", "Verified externally. Original receipt below.") : {
-      waiting: forwards(run) ? t("本级通过后转交复核，暂不写入", "Approval forwards to the next reviewer. No write yet.") : t("审批通过后将发送写入请求", "Approval will send a write request"),
-      rejected: t("已拒绝，未发送写入请求", "Rejected. No write was sent."),
+      waiting: awaitingOthers(run) ? t("会签全员通过后才能继续", "All reviewers must sign off before proceeding") : forwards(run) ? t("本级通过后转交复核，暂不写入", "Approval forwards to the next reviewer. No write yet.") : t("审批通过后将发送写入请求", "Approval will send a write request"),
+      rejected: run.return_note ? t("已退回，未发送写入请求", "Returned. No write was sent.") : t("已拒绝，未发送写入请求", "Rejected. No write was sent."),
       processing: t("正在执行，请勿重复提交", "Processing. Do not resubmit."),
       failed: t("执行失败，请先核对业务系统", "Run failed. Check the destination before retrying."),
       succeeded: accepted(run)
@@ -588,7 +679,7 @@ const businessInbox = (() => {
       summary.latest !== (approvals.find((r) => r.status === "waiting")?.id ?? null) ||
       summary.count !== approvals.filter((r) => r.status === "waiting").length ||
       summary.progress !== approvals.reduce((sum, r) => r.status !== "waiting" ? sum :
-        sum + indexOf(r) + 5 * (attemptOf(r) - 1), 0) ||
+        sum + indexOf(r) + 5 * (attemptOf(r) - 1) + (r.decision_count || 0) + (r.handoff_count || 0), 0) ||
       approvals.some((r) => r.status === "processing" || r.can_recover) ||
       revision !== info?.business?.revision || previous !== businessCount ||
       (info && enabled(info) && revision == null)
@@ -601,7 +692,7 @@ const businessInbox = (() => {
   }
 
   return {
-    decisionKey, changed, approveLabel, progressPanel, recoveryPanel, bindRecovery, recoveryBody,
+    decisionKey, decisionBody, bindDecision, changed, approveLabel, progressPanel, recoveryPanel, bindRecovery, recoveryBody,
     load, poll, count, setBusiness, portal, status, accepted, workflowStatus, writePanel,
     officeName, officeSource, officeStatus, officeSummary, basisText, planningText, overdue, stage, formatTime,
     render: () => '<div class="page"><section id="business-inbox"></section></div>',

@@ -429,16 +429,200 @@ const connectorHub = (() => {
   const demo = (t) => orderPractice.isDemo(t) || !!dshTool(t)?.scenario;
   const reserved = (t) => demo(t) || !!dshTool(t);
   const origin = (t) => new URL(t.url).origin;
-  const key = (t) => dshTool(t)?.scenario ? "dsh-demo" : origin(t);
+  const key = (t) => dshTool(t)?.scenario ? "dsh-demo"
+    : t.preset === "department" ? origin(t) + " · WeCom"
+    : t.preset === "instance" ? origin(t) + " · DingTalk" : origin(t);
   const canProbe = (t) => !reserved(t) && read(t) && !t.mcp_tool;
   const checks = new Map();
   let selection = new Set(), previousScope, term = "", filter = "";
   const resetFilter = () => { term = ""; filter = ""; };
 
+  function presets() {
+    return {
+      feishu: {
+        name: ui("飞书", "Feishu"), icon: "send",
+        caption: ui("查审批、查任务、建任务", "Approvals and tasks"),
+        grant: ui("飞书租户令牌", "Feishu tenant access token"),
+        help: ui("使用本企业应用的 tenant_access_token，任务和审批分别授权。", "Use a tenant_access_token with the appropriate task or approval scopes."),
+        actions: ["approval", "task", "create_task"],
+      },
+      dingtalk: {
+        name: ui("钉钉", "DingTalk"), icon: "circle-check",
+        caption: ui("查审批进度与结论", "Approval decisions"),
+        grant: ui("钉钉应用令牌", "DingTalk app access token"),
+        help: ui("使用开通审批查询权限的企业应用 accessToken。", "Use an enterprise app accessToken with permission to read approvals."),
+        actions: ["instance"],
+      },
+      wecom: {
+        name: ui("企业微信", "WeCom"), icon: "workflow",
+        caption: ui("查部门与上级编号", "Look up departments"),
+        grant: ui("企业微信应用令牌", "WeCom access token"),
+        help: ui("使用有部门名称权限的应用 access_token。仅在发往企业微信官方地址时加入查询串。", "Use an access_token with department name access. Sent as a query parameter to WeCom only."),
+        actions: ["department"],
+      },
+      register: {
+        name: ui("客户需求台账", "Client requests"), icon: "file-text",
+        caption: ui("按编号查项目和标题", "Look up a request"),
+        grant: ui("台账服务令牌", "Register token"),
+        help: ui("使用已启动的只读客户台账服务的独立密钥。", "Use the dedicated key from the running read-only register service."),
+        actions: ["request"],
+      },
+      loopforge: {
+        name: "LoopForge", icon: "layers",
+        caption: ui("查项目知识、建交付单", "Knowledge and delivery"),
+        grant: ui("项目工作区令牌", "Workspace token"),
+        help: ui("使用已连接项目的工作区令牌，建议先用沙箱项目。", "Use a connected project's workspace token. Start in a sandbox."),
+        actions: ["knowledge", "delivery"],
+      },
+      followup: {
+        name: ui("客户回访台账", "Follow-ups"), icon: "workflow",
+        caption: ui("按交付单登记回访", "Plan a follow-up"),
+        grant: ui("回访台账令牌", "Follow-up service token"),
+        help: ui("使用客户回访服务的独立密钥。", "Use the dedicated token for the follow-up service."),
+        actions: ["contact"],
+      },
+    };
+  }
+  const presetFamily = (op) => op.preset && Object.values(presets()).find((s) => s.actions.includes(op.preset));
+  function presetCards() {
+    return `<section class="preset-cards" aria-label="${ui("预置连接器", "Preset connectors")}">
+      ${Object.entries(presets()).map(([id, item]) =>
+        `<button data-do="presetOpen:${id}">${I(item.icon, "blue")}
+          <span><b>${item.name}</b><small>${item.caption}</small></span>${I("chevron-right", "muted")}</button>`).join("")}
+    </section>`;
+  }
+
+  const drafts = new WeakMap();
+  async function openPreset(id) {
+    const family = presets()[id];
+    const root = $("connectionCatalog");
+    const catalog = await api("/tools/presets");
+    if (!root?.isConnected || $("dialog").open) return;
+    const system = catalog.systems.find((s) => s.id === id);
+    const operations = catalog.actions.filter((op) => op.system === id);
+    if (!system || !family || !operations.length) throw Error(ui("预置系统不可用", "Preset unavailable"));
+    const addr = system.fixed ? `<code class="hub-origin">${esc(system.origin)}</code>`
+      : field(ui("服务地址", "Service origin"),
+        `<input type="url" id="presetOrigin" maxlength="255" spellcheck="false" autocomplete="off" value="${esc(system.origin)}">`,
+        ui("仅填写协议、主机和端口。请确认服务归属，不要粘贴令牌或路径。", "Use only the scheme, host and port. Verify the service owner. Exclude tokens and paths."));
+    showDialog(ui("接入", "Connect") + " " + family.name,
+      `<section id="presetSetup">
+        ${addr}
+        <b>${ui("团队需要做什么？", "What should your team be able to do?")}</b>
+        <div class="preset-ops">${operations.map((op) => `<label class="tool-check">
+          <input type="checkbox" name="presetPick" value="${esc(op.id)}">
+          <span><b>${esc(op.name)}</b> ${tag(op.method === "GET" ? ui("查询", "Lookup") : ui("审批后写入", "Reviewed write"), op.method === "GET")}
+            <small>${esc(op.description)}</small><code>${esc(op.method + " " + op.path)}</code>
+            <small class="preset-exists" hidden>${ui("该地址已有操作，请到列表中核对。", "Already registered at this address. Review the existing entry.")}</small>
+          </span></label>`).join("")}</div>
+        <div id="presetAssignee" hidden>${field(ui("指派给", "Assign all tasks to"),
+          '<input id="presetOwner" autocomplete="off" maxlength="80" spellcheck="false" placeholder="ou_…">',
+          ui("填写当前飞书应用中的负责人 Open ID，审批后将向此人创建任务。", "The assignee's Open ID in this Feishu app. Approved tasks will go to this person."))}</div>
+        <div id="presetAccess">
+          ${id === "wecom" ? field(ui("允许团队查询的部门编号", "Department IDs your team may query"),
+            '<input id="presetDepartments" autocomplete="off" maxlength="1100" spellcheck="false" placeholder="8, 12">',
+            ui("最多 64 个正整数，以逗号或空格分隔。此列表对设计者和使用该字段的申请人可见，保存后不能扩大范围。", "Up to 64 positive integers, separated by commas or spaces. Designers and applicants who use this field can see the list. The scope is fixed once saved.")) : ""}
+          ${field(family.grant + ui("（可稍后设置）", " (optional)"),
+            '<input id="presetToken" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096">',
+            family.help + ui(" 请勿填写应用密钥。令牌只保存在运行内存中，过期或重启后需更新。", " Do not enter app secrets. In memory only. Renew after expiry or restart."))}
+          <p class="sm">${ui("保存后团队可使用这些操作。本次不访问外部系统，也不验证令牌。", "Saving makes these actions available to the team. No external calls or token verification yet.")}</p>
+        </div>
+      </section>`,
+      cancel() + btn(ui("查看已接入操作", "Show existing"), "", "presetExisting", "border")
+        + btn(ui("保存连接", "Save connection"), "check", "presetSave", "primary"));
+    drafts.set($("presetSetup"), {system, operations});
+    refreshPreset();
+  }
+
+  function readPreset() {
+    const {system, operations} = drafts.get($("presetSetup"));
+    const url = system.fixed ? system.origin : $("presetOrigin").value.trim().replace(/\/$/, "");
+    return {system, operations, url};
+  }
+  function refreshPreset() {
+    const {operations, url} = readPreset();
+    const boxes = all("#presetSetup input[name=presetPick]");
+    // Existing actions retain their identity and current grant. Registering
+    // a second operation must never silently rotate another one's token.
+    boxes.forEach((box, index) => {
+      const action = operations[index];
+      const exists = tools.some((t) => t.method === action.method && !t.mcp_tool && t.url === url + action.path);
+      box.disabled = exists;
+      if (exists) box.checked = false;
+      box.closest("label").querySelector(".preset-exists").hidden = !exists;
+    });
+    const available = boxes.filter((b) => !b.disabled);
+    if (available.length === 1 && operations.length === 1 && !available[0].dataset.defaulted) {
+      available[0].checked = true;
+      available[0].dataset.defaulted = "1";
+    }
+    $("presetAssignee").hidden = !boxes.some((b) => b.value === "create_task" && b.checked);
+    if ($("presetAssignee").hidden) $("presetOwner").value = "";
+    $("presetAccess").hidden = !available.length;
+    q('#dialog [data-do="presetSave"]').hidden = !available.length;
+    q('#dialog [data-do="presetExisting"]').hidden = available.length === boxes.length;
+  }
+  document.addEventListener("input", (event) => {
+    const el = event.target;
+    if (!el.closest("#presetSetup")) return;
+    q("#dialog .dialogError")?.remove();
+    if (el.id === "presetOrigin") $("presetToken").value = "";
+    if (el.id === "presetOrigin" || el.name === "presetPick") refreshPreset();
+  });
+  function showExisting() {
+    const {url} = readPreset();
+    $("dialog").close();
+    filter = $("hubFilter").value = "";
+    term = $("hubSearch").value = url;
+    refreshRows();
+  }
+  async function installPreset() {
+    const root = $("presetSetup");
+    const {system, url} = readPreset();
+    const actions = all("#presetSetup input[name=presetPick]:checked").map((b) => b.value);
+    if (!actions.length) throw Error(ui("请至少勾选一个操作。", "Select at least one action."));
+    if (!url) throw Error(ui("请填写服务地址。", "Enter the service origin."));
+    const assignee = $("presetOwner").value.trim();
+    if (actions.includes("create_task") && !assignee)
+      throw Error(ui("请填写飞书任务负责人的 Open ID。", "Enter the assignee's Feishu Open ID."));
+    const department_ids = $("presetDepartments")?.value.trim().split(/[\s,，]+/).filter(Boolean) || [];
+    if (system.id === "wecom" && (!department_ids.length || department_ids.length > 64 ||
+      new Set(department_ids).size !== department_ids.length || department_ids.some((v) => !/^[1-9][0-9]{0,14}$/.test(v))))
+      throw Error(ui("请填写 1 至 64 个不同的正整数部门编号，每个最多 15 位，不能以 0 开头。", "Enter 1–64 distinct department IDs, each 1–15 digits with no leading zero."));
+    const token = $("presetToken").value.trim();
+    $("presetToken").value = "";
+    const controls = all("#dialog button:enabled,#dialog input:enabled");
+    controls.forEach((el) => { el.disabled = true; });
+    let result;
+    try {
+      result = await api("/tools/presets", "POST", { system: system.id, actions, origin: url, assignee, token, department_ids });
+    } finally {
+      controls.forEach((el) => { el.disabled = false; });
+    }
+    if (!root.isConnected || !$("dialog").open) return;
+    $("dialog").close();
+    resetFilter();
+    await navigate(6);
+    const installed = result.tools.map((op) => registeredTool(op.id)).filter(Boolean);
+    if (!installed.length) return;
+    if (!token) {
+      term = $("hubSearch").value = url;
+      refreshRows();
+      return notify(ui("已登记。设置令牌后即可验证查询和设计流程。", "Registered. Add a token before checking or designing."));
+    }
+    const issue = selectionIssue([...chosen(), ...installed]);
+    if (issue) return notify(ui("已登记。", "Registered. ") + issue);
+    installed.forEach((op) => selection.add(op.id));
+    refreshRows();
+    const firstRead = installed.find(canProbe);
+    if (firstRead) probeDialog(firstRead);
+    else notify(ui("已勾选新操作。审批前不会发送写入请求。", "New actions selected. Writes require approval."));
+  }
+
   function systemName(t) {
     if (orderPractice.isDemo(t)) return ui("订单演练", "Order practice");
     if (dshTool(t)) return demo(t) ? ui("DSH 库存演练", "DSH practice") : ui("DSH 应用", "DSH apps");
-    return t.system_name || new URL(t.url).host;
+    return t.system_name || presetFamily(t)?.name || new URL(t.url).host;
   }
   function group(list) {
     const groups = new Map();
@@ -470,6 +654,7 @@ const connectorHub = (() => {
     if (filter === "failed") filter = "";
     const placeholder = ui("搜索系统、操作或用途", "Search systems and actions");
     return `<section id="connectionCatalog">
+      ${admin() ? presetCards() : ""}
       <div id="hubSelection" class="spread" aria-live="polite">${summary()}</div>
       ${tools.length ? `<div class="hub-filter flex">
         <label class="grow">${I("search", "muted")}<input id="hubSearch" type="search" autocomplete="off"
@@ -489,9 +674,10 @@ const connectorHub = (() => {
       : live.length ? ui(`${group(live).length} 个系统 · ${live.length} 个业务操作`, `${group(live).length} systems · ${live.length} actions`)
       : ui("接入第一个业务系统", "Connect your first system");
     const hint = missing.length ? ui("请先为已选操作设置令牌，或移除待授权操作。", "Configure a token or remove unavailable actions.")
+      : list.filter((t) => !read(t)).length > 1 ? ui("已选多个写入候选，设计时请指定本次流程唯一的写入目标。", "Several writes selected. Choose one destination in the designer.")
       : list.length ? list.map((t) => t.name).join(" · ")
-      : live.length ? ui("可选多项查询和一项写入。设计时不会调用业务系统。", "Choose lookups and one write. Designing makes no business calls.")
-      : admin() ? ui("导入接口文档或登记一个操作，接入后即可选择。", "Import an API or register one action to get started.")
+      : live.length ? ui("勾选候选操作，设计时确认查询顺序和一个写入目标。", "Select candidates, then confirm lookup order and one write in the designer.")
+      : admin() ? ui("选上方的预置系统，或导入其他业务系统的接口文档。", "Choose a preset above or import an API specification.")
       : ui("管理员接入系统后，你就可以在这里选择操作。", "Ask your admin to connect a system.");
     return `<div class="grow"><b>${scope}</b><p translate="no" class="sm ${missing.length ? "error" : ""}">${esc(hint)}</p></div>
       <div class="hub-actions">
@@ -548,7 +734,7 @@ const connectorHub = (() => {
   function fieldHint(t) {
     if (reserved(t)) return "";
     const incoming = t.request_schema
-      ? Object.values(t.request_schema).flatMap((spec) => Object.keys(spec.properties || {}))
+      ? Object.values(t.request_schema).flatMap((spec) => Object.keys(spec.properties || {}).filter((name) => spec.properties[name].const === undefined))
       : t.input_field ? [t.input_field] : [];
     const outgoing = (t.output_fields || [])
       .filter((path) => !t.result_pointer || path === t.result_pointer || path.startsWith(t.result_pointer + "/"))
@@ -585,6 +771,7 @@ const connectorHub = (() => {
       </div>
       <div class="hub-more">
         ${t.description ? `<p class="muted" translate="no">${esc(t.description)}</p>` : ""}
+        ${t.preset === "create_task" ? `<small>${ui("指派给", "Assign to")} <code>${esc(t.request_schema.body.properties.assignee.const)}</code></small>` : ""}
         ${fieldHint(t)}
         <details><summary>${ui("操作详情", "Action details")}</summary>
           ${toolInfo(t)}<small>工具 ID　<code>${esc(t.id)}</code></small>
@@ -604,8 +791,6 @@ const connectorHub = (() => {
   function selectionIssue(list) {
     if (list.some(demo) && list.some((t) => !demo(t)))
       return ui("请分开设计本地模拟与真实业务。", "Keep simulations and live systems separate.");
-    if (list.filter((t) => !read(t)).length > 1)
-      return ui("每个流程只能选一个写入目标。请先取消原来的写入操作。", "Deselect the previous write first. Each workflow supports one write.");
     if (list.length > 64) return ui("最多选择 64 个操作。", "Select at most 64 actions.");
   }
   document.addEventListener("input", (event) => {
@@ -657,7 +842,7 @@ const connectorHub = (() => {
           <span><b translate="no">${esc(op.name)}</b> · ${op.has_token ? ui("已设令牌", "Token set") : ui("待授权", "Token needed")}
             <code>${esc(toolMethod(op) + " " + op.url + (op.mcp_tool ? " · " + op.mcp_tool : ""))}</code></span>
         </label>`).join("")}</div>
-        ${tokenInput()}
+        ${tokenInput(t)}
       </div>`,
       (targets.some((op) => op.has_token) ? btn(ui("清空所选", "Revoke"), "", "hubRevoke:" + t.id, "error") : "") +
         cancel() + btn(ui("授权所选", "Apply token"), "check", "hubSet:" + t.id, "primary"),
@@ -687,7 +872,7 @@ const connectorHub = (() => {
     const list = [];
     for (const [group, spec] of Object.entries(t.request_schema)) {
       for (const [name, schema] of Object.entries(spec.properties)) {
-        if (schema.const !== undefined || schema.enum?.length === 1) continue;
+        if (schema.const !== undefined || (schema.enum?.length === 1 && t.preset !== "department")) continue;
         list.push({ name, type: schema.type, schema, group, field: name,
           required: schema.default === undefined && (group === "path" || spec.required?.includes(name)) });
       }
@@ -727,6 +912,7 @@ const connectorHub = (() => {
       transport: ui("请求失败或超时，请检查地址、证书和服务状态。", "Connection failed or timed out. Check the address, certificate and service."),
       pending: ui("系统已受理，尚未确认查询结果。", "The system accepted the request. The result is pending."),
       business: ui("业务系统返回失败，请核对测试数据和权限。", "The system reported a business error. Check the record and permissions."),
+      contract: ui("系统未确认成功或缺少业务字段。请核对授权范围、编号和预置接口版本。", "Missing success confirmation or required fields. Check scopes, record ID and API version."),
       format: ui("请核对返回的字段、结果路径和响应格式。", "Check the response format, fields and result pointer."),
       html: ui("接口返回了网页，请核对地址和登录状态。", "Received a web page. Check the endpoint and authentication."),
       response: ui("无法读取响应，请检查服务状态和响应大小。", "Check the service and response size."),
@@ -762,6 +948,7 @@ const connectorHub = (() => {
       controls.forEach((el) => { el.disabled = false; });
       output.textContent = "";
     }
+    if (!output.isConnected || !$("dialog").open || !$("hubResults")) return;
     const check = { ...result, time: new Date().toLocaleTimeString(fmLang === "en" ? "en-GB" : "zh-CN", { hour12: false }) };
     checks.set(t.id, check);
     refreshRows();
@@ -770,7 +957,13 @@ const connectorHub = (() => {
     output.innerHTML = probeSummary(check) + `<small> · ${check.ms} ms${fields}</small><p>${diagnosis(check)}</p>`;
   }
   async function action(action, id) {
-    if (action === "hubAll") {
+    if (admin() && action === "presetOpen") {
+      await openPreset(id);
+    } else if (admin() && action === "presetSave") {
+      await installPreset();
+    } else if (admin() && action === "presetExisting") {
+      showExisting();
+    } else if (action === "hubAll") {
       resetFilter();
       $("hubSearch").value = $("hubFilter").value = "";
       refreshRows();

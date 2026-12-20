@@ -42,6 +42,18 @@ pub struct ApprovalStage {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewers: Vec<String>,
+}
+
+impl ApprovalStage {
+    pub(crate) fn seats(&self) -> usize {
+        self.reviewers.len().max(1)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &String> {
+        self.reviewer.iter().chain(self.reviewers.iter())
+    }
 }
 
 // One gate keeps the frozen request and its sequence of reviews together.
@@ -84,15 +96,21 @@ impl ApprovalPrompt {
                     && !stage.label.chars().any(char::is_control),
                 "审批级别名称应为 1 到 48 字，不含首尾空格或控制字符"
             );
-            if let Some(name) = &stage.reviewer {
+            ensure!(
+                stage.reviewers.is_empty()
+                    || (stage.reviewer.is_none() && (2..=8).contains(&stage.reviewers.len())),
+                "会签须指定 2 至 8 人，不能同时设置单人审批"
+            );
+            for name in stage.names() {
                 ensure!(
-                    (1..=48).contains(&name.len())
-                        && name.bytes().all(|b| b.is_ascii_lowercase()
-                            || b.is_ascii_digit()
-                            || b"_-.".contains(&b)),
+                    (name == "@manager" && stage.reviewers.is_empty())
+                        || (1..=48).contains(&name.len())
+                            && name.bytes().all(|b| b.is_ascii_lowercase()
+                                || b.is_ascii_digit()
+                                || b"_-.".contains(&b)),
                     "请使用有效的团队审批账号"
                 );
-                ensure!(assigned.insert(name), "不同审批级别不能指定同一账号");
+                ensure!(assigned.insert(name), "一份申请中同一账号只能安排一次");
             }
         }
         Ok(())

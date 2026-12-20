@@ -272,6 +272,10 @@ impl Run {
             event.detail = format!("审批已通过 → {}", approval.next);
             self.status = "processing".into();
             self.answer.clear();
+        } else if approval.review.return_note.is_some() {
+            event.detail = "已退回申请人修改".into();
+            self.status = "rejected".into();
+            self.answer = "请按退回意见修改后重新提交。".into();
         } else {
             event.detail = "审批已拒绝".into();
             self.status = "rejected".into();

@@ -68,11 +68,13 @@ pub async fn waiting(State(app): State<App>) -> Reply {
     let summary = app
         .db(move |db| {
             Ok(db.query_row(
-                "SELECT count(*),max(id), coalesce(sum(
+                &format!("SELECT count(*),max(id), coalesce(sum(
                   coalesce(json_extract(data,'$.approval.stage_index'),0) +
-                  5*(coalesce(json_extract(data,'$.approval.attempt'),1)-1)),0)
-                 FROM runs WHERE json_extract(data,'$.status')='waiting' AND (?1 IS NULL OR owner=?1)",
-                [(user.role=="editor").then_some(user.name)],
+                  5*(coalesce(json_extract(data,'$.approval.attempt'),1)-1) +
+                  coalesce(json_array_length(data,'$.approval.decisions'),0) +
+                  coalesce(json_array_length(data,'$.approval.handoffs'),0)),0)
+                 FROM runs WHERE json_extract(data,'$.status')='waiting' AND (?1 IS NULL OR owner=?1) AND {}", crate::history::REVIEW_SCOPE),
+                params![(user.role=="editor").then_some(&user.name),(user.role=="reviewer").then_some(&user.name)],
                 |r| Ok(json!({"count":r.get::<_,i64>(0)?,"latest":r.get::<_,Option<i64>>(1)?,"progress":r.get::<_,i64>(2)?})),
             )?)
         })
@@ -118,7 +120,7 @@ pub fn stored(run: &Run, release: &Option<String>) -> String {
 // Never silently retarget the notification when the next stage opens.
 fn store_with_binding(run: &Run, release: &Option<String>, binding: Option<&str>) -> String {
     let mut data = json!(run);
-    if run.approval.is_some() && release.is_some() {
+    if release.is_some() {
         data["release"] = json!(release);
     }
     if run.status == "waiting"
@@ -168,25 +170,43 @@ pub fn receipt(result: &Value) -> Value {
 }
 
 pub async fn status(State(app): State<App>, Path((flow, id)): Path<(i64, i64)>) -> Reply {
-    let owner = crate::auth::principal();
-    let (raw, version) = app
+    let viewer = crate::auth::current();
+    let (raw, version, linked, upstream) = app
         .db(move |db| {
-            Ok(db
+            let tx = db.transaction()?;
+            let Some((raw, version, previous)) = tx
                 .query_row(
-                    "SELECT r.data,r.version FROM runs r JOIN workflows w ON r.workflow=w.id
+                    "SELECT r.data,r.version,l.previous
+             FROM runs r JOIN workflows w ON r.workflow=w.id LEFT JOIN request_links l ON l.child=r.id
              WHERE w.id=? AND r.id=? AND r.source='api' AND r.owner=?
              AND json_extract(w.published,'$.release')=json_extract(r.data,'$.release')",
-                    params![flow, id, owner],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                    params![flow, id, viewer.name],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<i64>>(2)?)),
                 )
-                .optional()?)
+                .optional()? else { return Ok(None) };
+            let upstream = match previous {
+                Some(run) => crate::directory::handoff(&tx, &viewer, None, run)?
+                    .filter(|h| h["target"] == flow && h["child"] == id),
+                None => None,
+            };
+            Ok(Some((raw, version, previous.is_some(), upstream)))
         })
         .await?
         .ok_or_else(missing)?;
     let mut result: Value = serde_json::from_str(&raw).context("无法读取运行结果")?;
     result["id"] = json!(id);
     result["version"] = json!(version);
-    Ok(Json(receipt(&result)))
+    let mut view = receipt(&result);
+    if let Some(h) = &upstream {
+        view["upstream"] = json!({"app": h["source"], "run": h["previous"]});
+    }
+    if view["return_note"].is_string() {
+        view["original_input"] = result["question"].clone();
+        if linked {
+            view["locked_input"] = json!(upstream.as_ref().map(|h| &h["input"]));
+        }
+    }
+    Ok(Json(view))
 }
 
 #[derive(Deserialize)]
@@ -198,6 +218,11 @@ pub struct Decision {
     #[serde(default)]
     note: String,
     credential: Option<String>,
+    #[serde(default)]
+    handoff_count: usize,
+    #[serde(default)]
+    return_for_changes: bool,
+    transfer_to: Option<String>,
 }
 
 // Check keys on the mandatory continuation before issuing any write.
@@ -275,10 +300,14 @@ struct Snapshot {
 }
 
 fn load(db: &Connection, id: i64) -> Result<Option<Snapshot>> {
-    let Some((raw,valid,owner,reviewer)) = db.query_row(
-        &format!("SELECT data,{CURRENT},owner,reviewer FROM runs WHERE id=? AND json_type(data,'$.approval')='object'"),
-        [id], |r| Ok((r.get::<_,String>(0)?, r.get(1)?,r.get(2)?,r.get(3)?))
+    let Some((raw,valid,owner,reviewer,workflow,live)) = db.query_row(
+        &format!("SELECT data,{CURRENT},owner,reviewer,workflow,source='api' FROM runs WHERE id=? AND json_type(data,'$.approval')='object'"),
+        [id], |r| Ok((r.get::<_,String>(0)?, r.get::<_,bool>(1)?, r.get::<_,String>(2)?,r.get(3)?,r.get(4)?,r.get::<_,bool>(5)?))
     ).optional()? else {return Ok(None)};
+    let valid = valid
+        && (!live
+            || owner == "automation"
+            || crate::directory::can_continue(db, workflow, id, &owner)?);
     let data: Value = serde_json::from_str(&raw)?;
     Ok(Some(Snapshot {
         release: data["release"].as_str().map(str::to_owned),
@@ -312,21 +341,19 @@ pub async fn decision(
         return Err(anyhow!("审批备注不能超过 2000 字").into());
     }
     let approve = input.approve;
-    let slot = if approve {
-        Some(app.slots.clone().try_acquire_owned().map_err(|_| {
-            Error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "同时最多运行 3 个任务".into(),
-            )
-        })?)
-    } else {
-        None
-    };
+    if input.transfer_to.is_some() || input.return_for_changes {
+        if approve || input.transfer_to.is_some() && input.return_for_changes {
+            return Err(anyhow!("请只提交一个审批决定").into());
+        }
+        if note.is_empty() {
+            return Err(anyhow!("请写明转交理由或需补充的内容").into());
+        }
+    }
+    let slots = app.slots.clone();
     // Once the transaction commits, finish even if a browser tab is closed.
     let user = crate::auth::current();
     let account_app = app.clone();
     tokio::spawn(async move {
-        let _slot = slot;
         let default = app.provider.read().await.clone();
         let keys = app.tool_keys.clone().read_owned().await;
         let claimed = app.db(move |db| {
@@ -337,28 +364,52 @@ pub async fn decision(
             let a = run.approval.as_mut().context("缺少审批记录")?;
             let review = &mut a.review;
             if input.stage_index.map_or(review.stages.len()>1, |n| n != review.stage_index)
-                || input.attempt.unwrap_or(1) != review.attempt {
-                return Ok(Err(Error(StatusCode::CONFLICT, "审批级别或处理轮次已变化，请刷新后重新核对".into())));
+                || input.attempt.unwrap_or(1) != review.attempt
+                || input.handoff_count != review.handoff_count() {
+                return Ok(Err(Error(StatusCode::CONFLICT, "审批人、级别或处理轮次已变化，请刷新后重新核对".into())));
             }
-            let cancel = review.can_cancel(Roster::for_admin(&tx, &user)?.as_ref(), &owner);
+            let cancel = (!valid && user.role=="admin") || review.can_cancel(Roster::for_admin(&tx, &user)?.as_ref(), &owner);
             if cancel {
-                ensure!(!approve && !note.is_empty(), "审批人配置已失效，管理员仅可填写原因并拒绝申请");
+                ensure!(!approve && !note.is_empty() && !input.return_for_changes && input.transfer_to.is_none(),
+                    "申请权限、流程或审批人配置已失效，管理员仅可填写原因并拒绝申请");
             } else if !review.can_decide(&user,&owner) || user.team && !stages::active(&tx, &user.name)? {
                 return Ok(Err(Error(StatusCode::FORBIDDEN, "请由本级审批人员处理，申请人和同轮已审批人员不能参与".into())));
             }
             let mut key = String::new();
-            if approve {
-                ensure!(valid, "工作流已修改、撤回或重新发布。请拒绝旧申请并重新提交");
-                check_reviewers(&tx, &review.stages, Some(&owner))?;
+            if approve || input.transfer_to.is_some() || input.return_for_changes {
+                ensure!(valid, "流程或申请权限已变更，请拒绝旧申请并重新提交");
+                review.validate(&tx, &owner)?;
+            }
+            if let Some(to) = input.transfer_to {
+                ensure!(user.team, "仅团队成员可以转交审批");
+                review.transfer(&tx, &owner, &user.name, to, note)?;
+                let raw = store_with_binding(&run,&release,binding.as_deref());
+                tx.execute("UPDATE runs SET data=? WHERE id=?",params![raw,id])?;
+                tx.commit()?;
+                return Ok(Ok(None));
+            }
+            if input.return_for_changes {
+                ensure!(review.attempt == 1 && owner != "automation" && release.is_some()
+                    && tx.query_row("SELECT source='api' FROM runs WHERE id=?", [id], |row|row.get::<_,bool>(0))?,
+                    "仅发布应用中尚未执行的申请可退回补充");
+                review.return_note = Some(note.clone());
             }
             review.vote(user.name.clone(), approve, note.clone(), stages::now()?);
-            if approve && !review.last() {
-                review.stage_index += 1;
+            if approve && (!review.stage_complete() || !review.last()) {
+                if review.stage_complete() { review.stage_index += 1; }
                 let raw = store_with_binding(&run,&release,binding.as_deref());
                 tx.execute("UPDATE runs SET data=?,reviewer=? WHERE id=?",params![raw,user.name,id])?;
                 tx.commit()?;
                 return Ok(Ok(None));
             }
+            // Intermediate votes never consume an execution permit. Only the
+            // transaction completing the last seat can claim the continuation.
+            let slot = if approve {
+                let Ok(permit) = slots.try_acquire_owned() else {
+                    return Ok(Err(Error(StatusCode::TOO_MANY_REQUESTS, "同时最多运行 3 个任务，请稍后确认终审".into())));
+                };
+                Some(permit)
+            } else { None };
             if approve {
                 ensure!(review.approved(), "审批记录与流程级别不匹配，无法执行");
                 if let Some(provider) = &run.provider {
@@ -380,9 +431,9 @@ pub async fn decision(
             let notice=claim_notice(&mut run,binding.as_deref())?;
             tx.execute("UPDATE runs SET data=?,reviewer=? WHERE id=?",params![stored(&run,&release),user.name,id])?;
             tx.commit()?;
-            Ok(Ok(approve.then_some((run,release,notice,key))))
+            Ok(Ok(slot.map(|permit| (run,release,notice,key,permit))))
         }).await??;
-        if let Some((mut run,release,notice,key)) = claimed {
+        if let Some((mut run,release,notice,key,_permit)) = claimed {
             // Notify about approval, not business success. The two requests
             // can proceed independently. The robot never gets business data.
             if let Some(bot)=notice {

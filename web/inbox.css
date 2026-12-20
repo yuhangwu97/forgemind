@@ -292,3 +292,17 @@
   .team-shell #decision footer { gap: 6px; }
   .team-shell #decision footer button { font-size: 14px; padding-inline: 9px; }
 }
+
+.review-path li small { display: block; margin: 2px 0 0; }
+.review-path li small.delegation { color: var(--ink); }
+.review-path .review-revision { margin: 6px 0; white-space: pre-wrap; }
+.fm-review-options {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 10px 0; border-top: 1px solid var(--line);
+}
+.fm-review-options select {
+  flex: 1 1 168px; max-width: 100%; padding: 9px 10px; margin: 0; color: var(--ink);
+  border: 1px solid var(--stroke, var(--line)); border-radius: 8px; background: var(--bg); font: inherit;
+}
+.fm-review-options small { flex: 1 0 100%; color: var(--muted); }
+.fm-review-options [hidden], #decision button[hidden], .panelfoot button[hidden] { display: none; }

@@ -111,10 +111,17 @@ pub async fn set_tokens(State(app): State<App>, Json(input): Json<Tokens>) -> Re
     let ids = app
         .db(move |db| {
             let mut seen = HashSet::new();
+            let mut via_dingtalk = None;
             for id in &input.tool_ids {
                 ensure!(seen.insert(id), "请勿重复选择操作");
                 let tool = lookup(db, id)?;
                 ensure!(tool.requires_token, "选中的操作未启用令牌授权");
+                ensure!(tool.preset != "department", "请单独设置企业微信应用令牌");
+                let ding = tool.preset == "instance";
+                ensure!(
+                    *via_dingtalk.get_or_insert(ding) == ding,
+                    "钉钉应用令牌和普通 Bearer 令牌需要分别设置"
+                );
                 ensure!(
                     origin(&tool)? == input.origin,
                     "请只选择同一协议、主机和端口下的操作"
@@ -168,9 +175,18 @@ pub async fn probe(
         return Err(anyhow!("查询与登记地址不一致，已停止").into());
     }
     let start = Instant::now();
+    if tool.preset == "department" {
+        let result = super::wecom::lookup(&app, &tool, req, token.as_deref()).await?;
+        let ok = result.department.is_some();
+        return Ok(Json(json!({
+            "ok":ok,"kind":result.kind,"http_status":result.status,
+            "ms":start.elapsed().as_millis() as u64,
+            "matched_fields":if ok {3} else {0},"declared_fields":3
+        })));
+    }
     let mut status = None;
     let mut matched = 0;
-    let kind = match http_response(req, token.as_deref(), None).await {
+    let kind = match http_response(&tool, req, token.as_deref(), None).await {
         Err(_) => "transport",
         Ok(response) => {
             let code = response.status();
@@ -190,7 +206,11 @@ pub async fn probe(
             } else if matches!(content_type.as_str(), "text/html" | "application/xhtml+xml") {
                 "html"
             } else if let Ok(data) = read_bytes(response).await {
-                let body = serde_json::from_slice::<Value>(&data).ok();
+                let body = if tool.preset.is_empty() {
+                    serde_json::from_slice::<Value>(&data).ok()
+                } else {
+                    super::presets::project(&tool, &data, token.as_deref()).ok()
+                };
                 matched = tool
                     .output_fields
                     .iter()
@@ -198,6 +218,8 @@ pub async fn probe(
                     .count();
                 if data.iter().all(u8::is_ascii_whitespace) {
                     "empty"
+                } else if !tool.preset.is_empty() && body.is_none() {
+                    "contract"
                 } else if body
                     .as_ref()
                     .is_some_and(|v| v["success"] == false || v["ok"] == false)

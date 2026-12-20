@@ -178,7 +178,7 @@ fn permitted(role: &str, method: &Method, path: &str) -> bool {
     if matches!(path, "/api/dsh/state" | "/api/dsh/{action}") {
         return matches!(role, "editor" | "reviewer");
     }
-    if path == "/api/published" || path.starts_with("/api/published/") {
+    if path == "/api/apps" || path == "/api/published" || path.starts_with("/api/published/") {
         return role != "reviewer";
     }
     match role {
@@ -328,6 +328,29 @@ pub async fn check(State(access): State<Access>, req: Request, next: Next) -> Re
     if !ui && !permitted(&identity.role, req.method(), path) {
         return reject(StatusCode::FORBIDDEN, "当前角色没有此权限");
     }
+    // Cover every nested published endpoint, including conversations,
+    // individual receipts and calls from API/MCP clients.
+    if identity.role != "admin" && (path.starts_with("/api/published/") || path == "/app/{id}") {
+        let id = req
+            .uri()
+            .path()
+            .split('/')
+            .nth(if ui { 2 } else { 3 })
+            .and_then(|v| v.parse::<i64>().ok());
+        let Some(id) = id else {
+            return crate::missing().into_response();
+        };
+        let viewer = identity.clone();
+        match access
+            .app
+            .db(move |db| crate::directory::can_use(db, id, &viewer))
+            .await
+        {
+            Ok(true) => (),
+            Ok(false) => return crate::missing().into_response(),
+            Err(_) => return reject(StatusCode::SERVICE_UNAVAILABLE, "无法确认应用访问范围"),
+        }
+    }
     USER.scope(identity, next.run(req)).await
 }
 #[derive(Deserialize)]
@@ -335,6 +358,14 @@ pub async fn check(State(access): State<Access>, req: Request, next: Next) -> Re
 struct Member {
     name: String,
     role: String,
+    #[serde(default)]
+    profile: crate::directory::Profile,
+}
+pub(crate) fn manager_for(db: &Connection, owner: &str) -> Result<Option<String>> {
+    Ok(db.query_row("SELECT p.manager FROM member_profiles p JOIN members m ON m.name=p.name
+        WHERE p.name=? AND m.digest IS NOT NULL AND (p.manager='admin' OR EXISTS(
+          SELECT 1 FROM members a WHERE a.name=p.manager AND a.role='reviewer' AND a.digest IS NOT NULL))",
+        [owner],|r|r.get(0)).optional()?)
 }
 fn team_only() -> Result<()> {
     ensure!(current().team, "请先启用团队模式");
@@ -343,15 +374,19 @@ fn team_only() -> Result<()> {
 async fn list(State(app): State<App>) -> Reply {
     team_only()?;
     let data=app.db(|db|{
-  let mut q=db.prepare("SELECT name,role,created,digest IS NOT NULL FROM members ORDER BY created DESC,name")?;
-  Ok(q.query_map([],|r|Ok(json!({"name":r.get::<_,String>(0)?,"role":r.get::<_,String>(1)?,"created":r.get::<_,i64>(2)?,"active":r.get::<_,bool>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?)
+  let mut q=db.prepare("SELECT m.name,m.role,m.created,m.digest IS NOT NULL,coalesce(p.department,''),coalesce(p.position,''),p.manager FROM members m LEFT JOIN member_profiles p ON m.name=p.name ORDER BY m.created DESC,m.name")?;
+  Ok(q.query_map([],|r|Ok(json!({"name":r.get::<_,String>(0)?,"role":r.get::<_,String>(1)?,"created":r.get::<_,i64>(2)?,"active":r.get::<_,bool>(3)?,"department":r.get::<_,String>(4)?,"position":r.get::<_,String>(5)?,"manager":r.get::<_,Option<String>>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?)
  }).await?;
     Ok(Json(json!(data)))
 }
 async fn add(State(app): State<App>, Json(mut member): Json<Member>) -> Reply {
     team_only()?;
     member.name = member.name.trim().to_ascii_lowercase();
-    let Member { name, role } = member;
+    let Member {
+        name,
+        role,
+        profile,
+    } = member;
     ensure_name(&name)?;
     if !matches!(role.as_str(), "editor" | "reviewer" | "runner") {
         return Err(anyhow::anyhow!("请选择有效角色").into());
@@ -359,13 +394,16 @@ async fn add(State(app): State<App>, Json(mut member): Json<Member>) -> Reply {
     let token = random()?;
     let digest = hash(&token);
     app.db(move |db| {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         ensure!(
-            db.execute(
+            tx.execute(
                 "INSERT OR IGNORE INTO members(name,role,digest) VALUES(?,?,?)",
                 params![name, role, digest.as_slice()]
             )? == 1,
             "用户名已使用，停用后保留历史身份"
         );
+        crate::directory::save_profile(&tx, &name, &profile)?;
+        tx.commit()?;
         Ok(())
     })
     .await?;

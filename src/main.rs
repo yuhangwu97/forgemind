@@ -5,6 +5,7 @@ mod conversation;
 mod dashboard;
 mod designer;
 mod diagnostics;
+mod directory;
 mod documents;
 mod drafts;
 mod dsh;
@@ -96,6 +97,7 @@ fn init() -> Result<App> {
  CREATE TABLE IF NOT EXISTS workflows(id INTEGER PRIMARY KEY AUTOINCREMENT,version INTEGER DEFAULT 1,flow TEXT NOT NULL, published TEXT);
  CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT,created INTEGER DEFAULT (unixepoch()),workflow INTEGER,version INTEGER,source TEXT,data TEXT NOT NULL);")?;
     auth::init(&db)?;
+    directory::init(&db)?;
     history::init(&db)?;
     dashboard::init(&db)?;
     versions::init(&db)?;
@@ -254,6 +256,7 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
     Router::new()
         .merge(web::routes())
         .merge(auth::routes())
+        .merge(directory::routes())
         .merge(providers::routes())
         .merge(dsh::routes())
         .merge(market::routes())
@@ -276,6 +279,10 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
         .route(
             "/api/openapi/preview",
             post(openapi::preview).layer(DefaultBodyLimit::max(7 * 1024 * 1024)),
+        )
+        .route(
+            "/api/tools/presets",
+            get(tools::presets).post(tools::install_preset),
         )
         .route("/api/tools/import", post(tools::import))
         .route("/api/mcp/discover", post(mcp_client::discover))

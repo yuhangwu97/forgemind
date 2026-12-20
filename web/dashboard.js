@@ -54,6 +54,7 @@ const dashboard = (() => {
     </div>`;
   }
   function metrics() {
+    const declined = Math.max(0,data.totals.rejected-data.operations.returned);
     const t = data.totals;
     const rate =
       data.success_rate == null
@@ -65,8 +66,8 @@ const dashboard = (() => {
         ui("运行总数", "Total runs"),
         number(t.total),
         ui(
-          `待审批 ${t.waiting} · 处理中 ${t.processing} · 拒绝 ${t.rejected}`,
-          `${t.waiting} waiting · ${t.processing} active · ${t.rejected} rejected`,
+          `待审批 ${t.waiting} · 处理中 ${t.processing} · 拒绝 ${declined}`,
+          `${t.waiting} waiting · ${t.processing} active · ${declined} rejected`,
         ),
       ],
       [
@@ -195,6 +196,23 @@ const dashboard = (() => {
         ${runs.join("") || none}
       </section></div>`;
   }
+  function operations() {
+    const b=data.operations;
+    if(!b.requests && !b.open.oldest.length) return "";
+    const duration=s=>s==null?"—":s<60?Math.round(s)+ui(" 秒"," s"):s<3600?
+      Math.floor(s/60)+ui(" 分钟"," min"):s<86400?(s/3600).toFixed(1)+ui(" 小时"," h"):(s/86400).toFixed(1)+ui(" 天"," d");
+    const metrics=[
+      [ui("审批申请","Requests"),b.requests,ui("退回 ","Returned ")+b.returned+ui(" · 重新提交 "," · Revised ")+b.revised],
+      [ui("平均审批用时","Mean review time"),duration(b.mean_review_seconds),ui("已作出决定 ","Decisions ")+b.decisions+ui(" · 转交 "," · Transfers ")+b.transfers],
+      [ui("写入成功","Successful writes"),b.writes,ui("已发起下一步 ","Follow-ups started ")+b.continued],
+      [ui("当前待处理","Open work"),b.open.waiting+b.open.edit+b.open.check,ui("审批 ","Review ")+b.open.waiting+ui(" · 修改 "," · Edits ")+b.open.edit+ui(" · 核对 "," · Check ")+b.open.check]
+    ];
+    const kind={check:ui("核对写入","Verify write"),edit:ui("待申请人修改","Needs changes"),waiting:ui("待审批","In review")};
+    return '<section class="dash-business"><div class="dash-heading"><h3>'+ui("业务办理","Business operations")+'</h3><small>'+
+      ui("按申请创建时间统计，待处理包含此前积压。","By submission date. Open work includes older requests.")+'</small></div>'+
+      '<div class="dash-business-grid">'+metrics.map(([label,value,hint])=>'<div><span>'+label+'</span><b>'+esc(value)+'</b><small>'+hint+'</small></div>').join("")+'</div>'+
+      b.open.oldest.map(r=>runLink(r,kind[r.kind]+" · "+esc(r.name),"#"+r.id+" · "+stamp(r.created)+(r.stage?" · "+esc(r.stage):""),ui("已提交 ","Age ")+duration(Math.max(0,data.now-r.created)))).join("")+'</section>';
+  }
   function render() {
     const period = day(0) + " – " + day(data.days - 1);
     const scope =
@@ -228,7 +246,8 @@ const dashboard = (() => {
       }
       </section>`;
     return `<div id="dash" class="page" translate="no">
-      <header><div><h2>${ui("运行概览", "Run overview")}</h2><p class="desc">${scope} · ${period} · UTC+8</p></div>${filters()}</header>
+      <header><div><h2>${ui("办理与执行概览","Workflow overview")}</h2><p class="desc">${scope} · ${period} · UTC+8</p></div>${filters()}</header>
+      ${operations()}
       ${metrics()}
       <div class="dash-overview">${data.totals.total ? trend() : noRuns}${backlog()}</div>
       ${data.totals.total ? failures() : ""}

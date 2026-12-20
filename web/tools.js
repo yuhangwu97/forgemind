@@ -32,7 +32,7 @@ function toolAuth(t) {
   const dsh = dshTool(t);
   if (dsh?.scenario) return ui("本地只读", "Local read only");
   if (dsh?.appId) return ui("按申请人授权", "Requester access");
-  return t.requires_token ? (t.has_token ? "已授权" : "待授权") : "无需令牌";
+  return t.requires_token ? (t.has_token ? ui("已设令牌", "Token set") : "待授权") : "无需令牌";
 }
 const toolPrompt = (t) =>
   window.fmLang === "en"
@@ -97,7 +97,7 @@ function toolInfo(t, preview = false) {
   <p><code>${esc(toolMethod(t))}</code>　${esc(toolTarget(t))}</p>
   ${dshTool(t)?.appId ? `<small>${ui("批准后以申请人身份调用应用，可能写入外部业务系统。", "Approval calls this app as the requester and may write to external systems.")}</small>` : ""}
   ${t.mcp_tool ? "<small>远端工具名　<code>" + esc(t.mcp_tool) + "</code></small>" : ""}
-  <small>${request} · ${t.result_pointer ? "提取 " + esc(t.result_pointer) : "返回全文"}</small>
+  <small>${request} · ${t.preset ? ui("仅返回预置业务字段", "Only preset business fields") : t.result_pointer ? "提取 " + esc(t.result_pointer) : "返回全文"}</small>
   ${t.body_template && !preview ? `<pre>${esc(t.body_template)}</pre>` : ""}
   ${t.request_schema && !preview ? mappingInfo(t.request_schema, t.input_example) : ""}
   <small translate="no">${esc(t.description)}</small>
@@ -124,11 +124,16 @@ function toolsPage() {
       "</div>",
   );
 }
-function tokenInput() {
+function tokenInput(tool) {
   return field(
-    "Bearer 令牌",
+    tool?.preset === "instance" ? ui("钉钉应用令牌", "DingTalk app access token")
+      : tool?.preset === "department" ? ui("企业微信应用令牌", "WeCom access token")
+      : ["approval", "task", "create_task"].includes(tool?.preset) ? ui("飞书租户令牌", "Feishu tenant access token")
+      : "Bearer 令牌",
     '<input type="password" id="toolToken" autocomplete="new-password" spellcheck="false" placeholder="只填写令牌本身">',
-    "令牌仅保存在运行时内存中，重启后需要重新设置。",
+    tool?.preset === "department"
+      ? ui("仅在发往企业微信官方地址的查询串中加入此令牌，重启后需重新设置。", "Sent as a query parameter to WeCom only. Set again after restart.")
+      : "令牌仅保存在运行时内存中，重启后需要重新设置。",
   );
 }
 function registerDialog() {
@@ -316,7 +321,7 @@ async function openReview(id) {
   <p class="sm" translate="no">${reviewSource(r)}${receipt || write ? "" : " · " + edge}</p>
   ${progress?.outerHTML || ""}
   ${waiting && !canDecide ? `<p class="review-readonly">${ui("请等待当前审批人处理。你可以随时回到这里查看进度。", "Waiting for the current reviewer. Check back here for updates.")}</p>` : ""}
-  ${r.can_cancel ? `<p class="error">${ui("审批人已不可用或人数不足。请填写原因，终止申请。不会发送业务请求。", "A reviewer is unavailable. Explain why you are closing this request. No write will be sent.")}</p>` : ""}
+  ${r.can_cancel ? `<p class="error">${ui("申请权限、流程或审批人已变更。请填写原因终止申请，不会发送业务请求。", "A reviewer is unavailable. Explain why you are closing this request. No write will be sent.")}</p>` : ""}
   ${request}
   ${notice ? `<h3>${esc(notice.title)}</h3><p class="${notice.warning ? "error" : "story"}">${esc(notice.label)}</p>${notice.text ? `<pre id="approvalMessage" translate="no">${esc(notice.text)}</pre>` : ""}` : ""}
   ${!a.preview ? `<h3>当前文本</h3><pre>${esc(a.text)}</pre>` : ""}
@@ -333,7 +338,7 @@ async function openReview(id) {
               "仅随本次审批请求提交。",
             )
           : "")
-      : waiting ? "" : `${a.stages?.length ? "" : `<h3 translate="no">${[a.decision == null ? ui("审批状态", "Review status") : a.decision ? ui("已通过", "Approved") : ui("已拒绝", "Rejected"),
+      : waiting ? "" : `${a.stages?.length ? "" : `<h3 translate="no">${[a.decision == null ? ui("审批状态", "Review status") : a.decision ? ui("已通过", "Approved") : businessInbox.workflowStatus(r),
           esc(r.reviewer || ""), a.decided_at && date(a.decided_at)].filter(Boolean).join(" · ")}</h3>
     ${a.note ? `<p class="story" translate="no">${esc(a.note)}</p>` : '<p class="story">无备注</p>'}`}
     ${r.status === "processing" ? '<p class="error">正在执行。若服务曾中断，请先核对外部系统的实际结果，系统不会自动重试。</p>' : ""}
@@ -354,13 +359,15 @@ async function openReview(id) {
         (recovery ? btn(ui("确认核对结果", "Confirm outcome"), "check", "resolveRun:" + id, "primary") : ""),
   );
   businessInbox.bindRecovery($("dialog"));
+  if (r.can_decide) businessInbox.bindDecision(r, $("dialog"), $("approvalNote"),
+    q("#dialog .panelfoot [data-do^='approve:']"), q("#dialog .panelfoot [data-do^='reject:']"));
 }
 async function decide(id, approve, recovery = false) {
   if (state.me.role === "editor") throw Error("当前角色没有此权限");
   const run = displayedReview;
   if (run?.id !== id) throw Error(ui("请重新打开申请。", "Reopen the request."));
   const body = recovery ? businessInbox.recoveryBody(run, $("dialog"))
-    : { ...businessInbox.decisionKey(run), approve, note: $("approvalNote").value.trim() };
+    : businessInbox.decisionBody(run, $("dialog"), approve, $("approvalNote").value);
   if (!recovery && state.approver_protected) {
     body.credential = $("approvalCredential").value;
     $("approvalCredential").value = "";
@@ -441,7 +448,7 @@ async function toolAction(action) {
     case "toolToken":
       showDialog(
         "设置令牌",
-        `<b translate="no">${esc(t.name)}</b>${toolInfo(t)}` + tokenInput(),
+        `<b translate="no">${esc(t.name)}</b>${toolInfo(t)}` + tokenInput(t),
         (t.has_token ? btn("清空令牌", "", "clearToken:" + id, "error") : "") +
           btn("取消", "", "close", "border") +
           btn("更新令牌", "check", "commitToken:" + id, "primary"),

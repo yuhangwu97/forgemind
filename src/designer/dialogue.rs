@@ -228,7 +228,7 @@ pub(super) fn merge(q: &mut Request) -> Result<()> {
             "上一轮需求无效 / Invalid prior requirement"
         );
     }
-    if !labels.is_empty() {
+    if !labels.is_empty() && !q.answers.review_confirmed {
         let append = previous.is_some()
             && ["追加", "增加", "再加", "加上", "再由"]
                 .iter()
@@ -243,41 +243,40 @@ pub(super) fn merge(q: &mut Request) -> Result<()> {
                 }
                 .into(),
                 reviewer: None,
+                reviewers: vec![],
             });
         }
         for label in labels {
-            let reviewer = q
-                .stages
-                .iter()
-                .find(|s| s.label == label)
-                .and_then(|s| s.reviewer.clone());
+            let existing = q.stages.iter().find(|s| s.label == label);
             stages.push(ApprovalStage {
                 label: label.into(),
-                reviewer,
+                reviewer: existing.and_then(|s| s.reviewer.clone()),
+                reviewers: existing.map(|s| s.reviewers.clone()).unwrap_or_default(),
             });
         }
         ensure!(
             q.stages
                 .iter()
-                .filter_map(|s| s.reviewer.as_ref())
-                .all(|who| stages.iter().any(|s| s.reviewer.as_ref() == Some(who))),
+                .filter(|s| s.reviewer.is_some() || !s.reviewers.is_empty())
+                .all(|s| stages.contains(s)),
             "已有指定审批人，请在审批设置中调整级次和人选 / Edit assigned reviews in the approval settings"
         );
         q.stages = stages;
-    } else if [
-        "两级审批",
-        "二级审批",
-        "多级审批",
-        "三级审批",
-        "四级审批",
-        "五级审批",
-        "两级审核",
-        "多级审核",
-        "two-stage approval",
-        "multi-stage approval",
-    ]
-    .iter()
-    .any(|word| message.contains(word))
+    } else if !q.guided
+        && [
+            "两级审批",
+            "二级审批",
+            "多级审批",
+            "三级审批",
+            "四级审批",
+            "五级审批",
+            "两级审核",
+            "多级审核",
+            "two-stage approval",
+            "multi-stage approval",
+        ]
+        .iter()
+        .any(|word| message.contains(word))
     {
         bail!(
             "请写明审批顺序，例如「先由部门主管初审，再由财务复核」 / Specify the stages, e.g. Approval order: Manager → Finance"
@@ -294,7 +293,9 @@ pub(super) fn merge(q: &mut Request) -> Result<()> {
         None => rest,
         Some(prior) if rest.is_empty() => prior.into(),
         Some(prior) => {
-            if let Some(revised) = replace_threshold(prior, &rest)? {
+            if q.answers.filter.is_none()
+                && let Some(revised) = replace_threshold(prior, &rest)?
+            {
                 revised
             } else {
                 // Place additions on the main path before any fallback.

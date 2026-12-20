@@ -157,6 +157,9 @@ async fn remove_flow(State(app): State<App>, Path(id): Path<i64>, Json(r): Json<
 
 #[derive(Deserialize)]
 struct Publish {
+    audience: Option<crate::directory::Audience>,
+    handoff_only: Option<bool>,
+    handoff: Option<crate::directory::Handoff>,
     expected_provider: Option<Provider>,
     // 0 means unpublished. Legacy clients do not send this precondition.
     expected_published: Option<i64>,
@@ -180,16 +183,25 @@ async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<
                 let flow: Flow = serde_json::from_str(&raw)?;
                 flow.validate()?;
                 drafts::check_bindings(&tx, &flow)?;
+                let prior_gate:bool=tx.query_row("SELECT json_extract(published,'$.handoff_only') IS 1 FROM workflows WHERE id=?",[id],|r|r.get(0))?;
+                if input.handoff_only.unwrap_or(prior_gate) {
+                    ensure!(flow.graph.as_ref().is_some_and(|g|g.nodes.iter().any(|n|matches!(n.action,crate::graph::Action::Approval{..})))
+                        && crate::designer::published_form(&flow,&crate::tools::catalog(&tx)?).is_some(),"仅接续应用需要审批和表单");
+                }
+                if let Some(h)=&input.handoff {
+                    crate::directory::check_handoff(&tx,id,&flow,h)?;
+                }
                 let selected = crate::providers::resolve(&tx, route, default, &keys, flow.uses_model())?;
                 if input.expected_provider.is_some_and(|current| current != selected.provider) {
                     return Ok(0);
                 }
                 Some(selected.provider)
             } else { None };
-            let sql = "UPDATE workflows SET published = CASE WHEN ?
+            let sql = "UPDATE workflows SET published = CASE WHEN ?1
             THEN json_object('release',lower(hex(randomblob(16))),'version',version,'flow',json(flow),
-                'provider',json(?),'provider_route',provider_route)
-            END WHERE id=? AND version=?
+                'provider',json(?2),'provider_route',provider_route,
+                'handoff_only',coalesce(?7,json_extract(published,'$.handoff_only'),0))
+            END WHERE id=?3 AND version=?4
             AND (?5 IS NULL OR coalesce(json_extract(published,'$.version'),0)=?5)
             AND (?6 IS NULL OR coalesce(json_extract(published,'$.release'),'')=?6)";
             let n = tx.execute(
@@ -200,9 +212,15 @@ async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<
                     id,
                     input.version,
                     input.expected_published,
-                    input.expected_revision
+                    input.expected_revision,input.handoff_only
                 ],
             )?;
+            if n==1 && input.enabled {
+                if let Some(p)=&input.audience {crate::directory::save_audience(&tx,id,p)?;}
+                if let Some(h)=input.handoff {
+                    tx.execute("UPDATE workflows SET published=json_set(published,'$.handoff',json(?)) WHERE id=?", params![serde_json::to_string(&h)?,id])?;
+                }
+            }
             tx.commit()?;
             Ok(n)
         })
@@ -214,17 +232,9 @@ async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<
 }
 
 async fn published(State(app): State<App>) -> Reply {
+    let viewer = crate::auth::current();
     let list = app
-        .db(|db| {
-            let mut stmt = db.prepare(
-                "SELECT id,json_extract(published,'$.flow.name') FROM workflows
-               WHERE published IS NOT NULL ORDER BY id",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok(json!({"id": r.get::<_,i64>(0)?, "name": r.get::<_,String>(1)?}))
-            })?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-        })
+        .db(move |db| crate::directory::list(&*db.transaction()?, &viewer, false))
         .await?;
     Ok(Json(json!(list)))
 }
@@ -250,7 +260,8 @@ async fn my_requests(State(app): State<App>, Path(id): Path<i64>) -> Reply {
                 "id": row.get::<_,i64>(0)?, "created": row.get::<_,i64>(1)?,
                 "question": run["question"], "status": public["status"],
                 "stage_label": public["stage_label"], "external_reference": public["external_reference"],
-                "accepted": public["accepted"],
+                "accepted": public["accepted"], "return_note":public["return_note"],"revision_id":public["revision_id"],
+                "required_count":public["required_count"],"signed_count":public["signed_count"],
             }));
         }
         Ok(requests)
@@ -294,6 +305,8 @@ async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
                     _ => None,
                 })
             }) {
+                info["handoff_only"]=json!(db.query_row("SELECT json_extract(published,'$.handoff_only') IS 1 FROM workflows WHERE id=?",[id],|r|r.get::<_,bool>(0))?);
+                info["has_handoff"]=json!(db.query_row("SELECT json_type(published,'$.handoff') IS 'object' FROM workflows WHERE id=?",[id],|r|r.get::<_,bool>(0))?);
                 info["review_steps"] = json!(stages.iter().map(|s| &s.label).collect::<Vec<_>>());
             }
             if flow.graph.is_some()

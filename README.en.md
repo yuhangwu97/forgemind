@@ -14,6 +14,8 @@
 
 [Try the sales example →](https://yuhangwu97.github.io/forgemind/?lang=en#demo) The demo runs entirely in your browser with sample data. No account, install or model key required.
 
+**Follow one request across three systems.** Start with an incomplete brief and answer guided questions about lookups, conditions, field sources and reviewers. Route a qualifying request to the applicant’s manager, then require everyone on a joint review to sign. After delivery is created, carry its ID into a separately approved follow-up. Both receipts stay linked. The [guided setup](docs/designer.md#需求只说了一半也能继续) works without a model. The [connector catalog](docs/connectors.md) includes presets for Feishu, DingTalk, WeCom and three business services. Administrators supply credentials and access scopes.
+
 **[Connect a customer register to a delivery system](docs/designer.md#跨系统办理客户需求)** · Choose a lookup and a write in Connectors. Describe the task, then add “Approval order: Account manager → Delivery lead” in the next turn. Assign separate reviewers in a team workspace. Applicants can reopen their requests and check the resulting ticket ID. If the write fails, verify the destination before recording an existing ticket or restarting review on the same request.
 
 ## What could your team run?
