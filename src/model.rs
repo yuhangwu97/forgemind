@@ -7,6 +7,8 @@ use reqwest::{Client, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod advisor;
+pub use advisor::advise;
 mod designer;
 mod edit;
 mod structure;

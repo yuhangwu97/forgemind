@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+mod queries;
+pub use queries::ReadPolicy;
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
@@ -25,6 +28,8 @@ pub struct Flow {
     pub steps: Vec<Step>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<Graph>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_policy: Option<ReadPolicy>,
     pub top_k: usize,
     #[serde(default)]
     pub retrieval: Mode,
@@ -43,6 +48,7 @@ impl Flow {
                 vec![Step::Retrieve]
             },
             graph: None,
+            read_policy: None,
             top_k: 3,
             retrieval: Mode::Keyword,
             document_ids: vec![],
@@ -64,7 +70,11 @@ impl Flow {
         if let Some(graph) = &self.graph {
             ensure!(self.steps.is_empty(), "图工作流的 steps 必须为空数组");
             graph.validate()?;
+            if let Some(policy) = self.read_policy {
+                policy.validate()?;
+            }
         } else {
+            ensure!(self.read_policy.is_none(), "查询策略只适用于节点图");
             ensure!(
                 matches!(
                     self.steps.as_slice(),
@@ -209,6 +219,7 @@ struct Active {
     step: &'static str,
     id: Option<String>,
     since: Instant,
+    failure_event: Option<Event>,
 }
 impl Active {
     fn new(step: &'static str, id: Option<&str>) -> Self {
@@ -216,6 +227,7 @@ impl Active {
             step,
             id: id.map(str::to_owned),
             since: Instant::now(),
+            failure_event: None,
         }
     }
 }
@@ -618,6 +630,21 @@ impl Run {
                 .find(|n| n.id == current)
                 .context("未找到工作流节点")?;
             *active = Active::new(node.action.step(), Some(current));
+            if let Some(policy) = self.flow.read_policy
+                && matches!(&node.action, Action::Tool { method, .. } if method == "GET")
+                && let Some(next) = self
+                    .run_reads(
+                        app,
+                        graph.read_batch(current, policy.parallelism),
+                        policy,
+                        &mut frame,
+                        active,
+                    )
+                    .await?
+            {
+                current = next;
+                continue;
+            }
             current = &node.next;
             let detail = match &node.action {
                 Action::Branch {
@@ -625,13 +652,26 @@ impl Run {
                     value,
                     otherwise,
                 } => {
-                    let yes = op.matches(&frame.text, !self.hits.is_empty(), value.as_deref())?;
+                    let cross_check = matches!(op, graph::Op::MatchesField);
+                    let yes = if cross_check {
+                        graph.matches_field(
+                            &node.id,
+                            value.as_deref().context("缺少核对字段")?,
+                            &frame.vars,
+                        )?
+                    } else {
+                        op.matches(&frame.text, !self.hits.is_empty(), value.as_deref())?
+                    };
                     if !yes {
                         current = otherwise
                     }
                     format!(
                         "{} → {current}",
-                        if yes {
+                        if cross_check && yes {
+                            "条件成立 · 两项查询的字段一致"
+                        } else if cross_check {
+                            "条件不成立 · 两项查询的字段为空或不一致，停止办理"
+                        } else if yes {
                             "条件成立"
                         } else {
                             "条件不成立"
@@ -818,7 +858,11 @@ async fn execute(app: &App, mut run: Run, key: &str, run_id: Option<i64>) -> Run
     };
     match result {
         Err(e) => {
-            run.note(&active, e.to_string());
+            if let Some(event) = active.failure_event.take() {
+                run.events.push(event);
+            } else {
+                run.note(&active, e.to_string());
+            }
             run.error = Some(e.to_string());
             run.status = "failed".into();
         }

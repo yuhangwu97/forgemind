@@ -7,14 +7,18 @@ const inputFields = (() => {
   const esc = (v) => String(v).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
   const labels = {
-    department_id:"企业微信部门编号",parentId:"上级部门编号",
+    contract_id:"合同编号",level:"服务等级",remaining:"剩余次数",department_id:"企业微信部门编号",parentId:"上级部门编号",
     instance_id:"飞书审批实例编号", processInstanceId:"钉钉审批实例编号", task_guid:"飞书任务 GUID",
     delivery_id:"交付单号", id: "编号", title: "标题", name: "名称", goal: "目标", criteria: "验收条件",
     description: "说明", amount: "金额", quantity: "数量", message: "消息",
     email: "邮箱", reason: "原因", date: "日期", status: "状态", content: "内容",
     request_id: "需求编号", customer_id: "客户编号", project_id: "项目编号", order_id: "订单编号",
   };
-  const label = ({ name }) => ui(Object.hasOwn(labels, name) ? labels[name] : name, name);
+  const label = ({ name }) => {
+    const base = name.replace(/_\d+$/, "");
+    const suffix = base === name ? "" : "（" + name.slice(base.length+1) + "）";
+    return ui(Object.hasOwn(labels, base) ? labels[base]+suffix : name, name);
+  };
   function optionsOf(field) {
     return field.schema.enum || (field.type === "boolean" ? [true, false] : null);
   }

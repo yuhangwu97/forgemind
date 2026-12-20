@@ -1,0 +1,34 @@
+openapi: 3.0.3
+info:
+  title: 服务合同
+  version: 1.0.0
+servers:
+  - url: http://127.0.0.1:18892
+security:
+  - contractAccess: []
+components:
+  securitySchemes:
+    contractAccess:
+      type: http
+      scheme: bearer
+paths:
+  /contracts/{contract_id}:
+    get:
+      summary: 查询服务合同
+      description: 按合同编号查看所属项目、服务等级和剩余次数，用于判断本次需求能否办理。
+      parameters:
+        - name: contract_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 合同可用服务
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project_id: {type: string}
+                  level: {type: string}
+                  remaining: {type: integer}

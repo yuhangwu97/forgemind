@@ -90,11 +90,60 @@ const examples = {
     example: "examples/source-lookup.yaml",
   },
 };
-let current = examples.sales;
+const contracts = [
+  { id: "HT-101", project: "A", remaining: 3 },
+  { id: "HT-102", project: "A", remaining: 0 },
+  { id: "HT-103", project: "B", remaining: 6 },
+];
+let selected = contracts[0];
+function contractCase({ id, project, remaining }) {
+  const mismatch = project !== "A";
+  const reason = mismatch
+    ? t("需求属于项目 A，合同属于项目 B。请换成同一项目的合同。", "The request belongs to project A and the contract to project B. Choose a contract for project A.")
+    : !remaining
+      ? t("这份合同的服务次数已用尽。请核对续约情况或换一份合同。", "This contract has no visits left. Check its renewal or choose another contract.")
+      : "";
+  return {
+    prompt: t("客户要改上门时间。项目一致、服务次数有余量时，交给主管确认后建单。",
+      "A customer wants to reschedule a visit. Ask the manager to approve a ticket only if the project matches and visits remain."),
+    steps: [
+      [t("查询需求", "Request"), t("CX-204 · 项目 A", "CX-204 · Project A")],
+      [t("核对合同", "Contract"), t("项目 "+project+" · 剩余 "+remaining+" 次", "Project "+project+" · "+remaining+" visits left")],
+      [t("主管确认", "Manager review"), t("核对改约需求", "Check visit change")],
+      [t("创建交付单", "Create ticket"), t("等待批准", "Awaiting approval")],
+    ],
+    reason,
+    review: t(id+" 属于项目 A，还有 "+remaining+" 次服务。是否创建改约交付单？",
+      id+" is for project A with "+remaining+" visits left. Open a rescheduling ticket?"),
+    success: t("交付单已创建", "Ticket created"),
+    receipt: t("交付单 DL-204 已关联 CX-204，可用这个单号登记回访。", "Ticket DL-204 links to CX-204. Use its ID to register a follow-up."),
+    result: "DL-204",
+    example: "docs/execution.md",
+  };
+}
+for (const item of contracts) {
+  const button = document.createElement("button");
+  const terms = document.createElement("span");
+  terms.textContent = t("项目 ", "Project ") + item.project + " · " + item.remaining + t(" 次", " visits");
+  button.append(item.id, terms);
+  button.setAttribute("aria-pressed", String(item === selected));
+  button.onclick = () => {
+    selected = item;
+    for (const option of $("contracts").querySelectorAll("button"))
+      option.setAttribute("aria-pressed", String(option === button));
+    render();
+  };
+  $("contracts").append(button);
+}
+let scenario = "contract";
 const cases = document.querySelectorAll("[data-case]");
 function render(decision) {
+  const isContract = scenario === "contract";
+  $("contracts").hidden = !isContract;
+  const current = isContract ? contractCase(selected) : examples[scenario];
+  const ineligible = Boolean(current.reason);
   const readOnly = !current.review;
-  const waiting = !readOnly && !decision;
+  const waiting = !ineligible && !readOnly && !decision;
   const stopped = decision === "reject";
   $("prompt").textContent = current.prompt;
   $("nodes").replaceChildren();
@@ -104,30 +153,36 @@ function render(decision) {
     const name = document.createElement("strong");
     const detail = document.createElement("small");
     const pending = waiting && i >= 2;
-    const blocked = stopped && i >= 2;
-    node.className = blocked ? "blocked" : pending ? (i === 2 ? "review" : "idle") : "done";
-    mark.textContent = pending ? "0" + (i + 1) : blocked ? "–" : "✓";
+    const blocked = (stopped || ineligible) && i >= 2;
+    if (ineligible && i === 1) {
+      node.className = "mismatch";
+      mark.textContent = "!";
+    } else {
+      node.className = blocked ? "blocked" : pending ? (i === 2 ? "review" : "idle") : "done";
+      mark.textContent = pending ? "0" + (i + 1) : blocked ? "–" : "✓";
+    }
     name.textContent = title;
-    detail.textContent = i < 2 || readOnly || waiting ? value : i === 2
+    detail.textContent = i < 2 || readOnly || waiting ? value
+      : ineligible ? t("未执行","Skipped") : i === 2
       ? (stopped ? t("已拒绝","Rejected") : t("已通过","Approved"))
       : (stopped ? t("未执行","Skipped") : current.result);
     node.append(mark, name, detail);
     $("nodes").append(node);
   });
-  $("state").textContent = waiting ? t("轮到你决定了", "Your decision") :
+  $("state").textContent = ineligible ? t("条件未满足，未送审", "Stopped before review") : waiting ? t("轮到你决定了", "Your decision") :
     stopped ? t("流程已停止", "Workflow stopped") : current.success;
-  $("explain").textContent = waiting ? current.review : stopped
+  $("explain").textContent = ineligible ? current.reason : waiting ? current.review : stopped
     ? t("已记录拒绝，未执行后续动作。可以重新试跑，比较两条路径。", "Decision recorded. No further action was taken. Try again to compare outcomes.")
     : current.receipt;
   $("approve").hidden = $("reject").hidden = !waiting;
-  $("reset").hidden = waiting || readOnly;
-  $("sample").hidden = !readOnly;
+  $("reset").hidden = ineligible || waiting || readOnly;
+  $("sample").hidden = !(readOnly || (isContract && !waiting));
   $("sample").href = repo + current.example;
 }
 for (const button of cases) {
   button.onclick = () => {
     for (const item of cases) item.setAttribute("aria-pressed", String(button === item));
-    current = examples[button.dataset.case];
+    scenario = button.dataset.case;
     render();
   };
 }

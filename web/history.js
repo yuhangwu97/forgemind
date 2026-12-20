@@ -171,8 +171,8 @@ const runHistory = (() => {
     return page(
       "最近运行",
       ui(
-        "点开记录，查看当时的回答、引用和运行轨迹。",
-        "Open a run to inspect its answer, sources and trace.",
+        "点开记录，查看办理结果、查询耗时和重试情况。",
+        "Open a run to review results, lookup times and retries.",
       ),
       `${
         fromDashboard

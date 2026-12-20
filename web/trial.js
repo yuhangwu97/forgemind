@@ -153,6 +153,65 @@ function runTag(r) {
   );
 }
 const inspectingRun = (i = tab) => i === 5 || i === 10;
+
+// Read only the saved trace. Connector names and results can change after a
+// run. Older snapshots keep their original per-step details below.
+function lookupSummary(run) {
+  if (!run.flow.read_policy) return "";
+  const reads = new Set(run.flow.graph?.nodes.filter((n) =>
+    n.kind === "tool" && n.method === "GET").map((n) => n.id));
+  const groups = [];
+  for (const ev of run.events) {
+    if (ev.step !== "tool" || !reads.has(ev.node_id)) continue;
+    const parallel = /^并行查询 ([1-4])\/([2-4]) · (.+) · 全组用时 (\d+) ms · (.*)$/su.exec(ev.detail);
+    const single = !parallel && /^查询 (.+?) · (.*)$/su.exec(ev.detail);
+    if (!parallel && !single) continue;
+    const size = parallel ? +parallel[2] : 1;
+    const position = parallel ? +parallel[1] : 1;
+    const name = parallel ? parallel[3] : single[1];
+    const ms = parallel ? +parallel[4] : ev.ms;
+    const detail = parallel ? parallel[5] : single[2];
+    const retry = /^已重试 ([12]) 次 · /.exec(detail);
+    const retries = retry ? +retry[1] : 0;
+    const ok = /^返回 \d+ 字$/.test(detail.slice(retry?.[0].length || 0));
+    // The first failure is recorded last for diagnostics, even if it was
+    // the first query in its group. Restore the original business order.
+    let group = groups.at(-1);
+    if (!group || group.size !== size || group.ms !== ms ||
+        group.rows.some((row) => row.position === position)) {
+      group = { size, ms, rows: [] };
+      groups.push(group);
+    }
+    group.rows.push({ name, position, retries, ms: ev.ms, ok });
+  }
+  if (!groups.length) return "";
+  const failed = groups.some((g) => g.rows.some((row) => !row.ok));
+  let help = "";
+  if (run.error && (failed || run.events.at(-1)?.step === "map")) {
+    if (run.approval?.write_receipt || (run.approval?.decision && run.approval.tool && run.approval.tool.method !== "GET"))
+      help = ui("写入可能已完成。先到目标系统核对原单，勿重复提交。", "A write may already be complete. Verify the record before resubmitting.");
+    else if (!failed)
+      help = ui("查询已返回，请核对结果中是否包含流程需要的字段。", "Check that the responses contain the fields this workflow needs.");
+    else if (/401|403|授权|令牌|凭据/.test(run.error))
+      help = ui("请管理员在连接器中心核对授权和可见范围，再验证查询。", "Ask an admin to check access and verify the lookup in Connectors.");
+    else if (/400|404|422/.test(run.error))
+      help = ui("请检查申请中的编号、信息格式及原系统中是否有对应记录。", "Check the submitted IDs, field formats and records in the source system.");
+    else
+      help = ui("后续步骤已停止。请在连接器中心单独验证失败的查询，再决定是否重新办理。", "Processing stopped. Verify the failed lookup in Connectors before starting again.");
+  }
+  return groups.map(({ size, ms, rows }) => {
+    const heading = size > 1 ? ui("同时查询", "Concurrent lookups") : ui("逐项查询", "Single lookup");
+    const retries = rows.reduce((sum, row) => sum + row.retries, 0);
+    return `<section class="lookup-result" translate="no">
+      <header><strong>${heading} · ${time(ms)}</strong><span>${ui("重试次数", "Retries")} ${retries}</span></header>
+      ${rows.sort((a,b) => a.position - b.position).map((row) =>
+        `<div class="lookup-row"><span class="${row.ok ? "lookup-ok" : "error"}">${row.ok ? ui("成功", "OK") : ui("失败", "Failed")}</span>
+          <b>${esc(row.name)}${row.retries ? `<small>${ui(`重试 ${row.retries} 次`, `Retries ${row.retries}`)}</small>` : ""}</b>
+          <span>${time(row.ms)}</span></div>`
+      ).join("")}</section>`;
+  }).join("") + (help ? `<p class="lookup-help">${help}</p>` : "");
+}
+
 function answer() {
   const r = last;
   const failedStep = r.events.at(-1)?.step;
@@ -197,6 +256,7 @@ function answer() {
   return `${question}<div class="identity">${glyph("bot", "#8656eb")}<b class="trunc" translate="no">${esc(r.flow.name)}</b>${tag("v" + r.version)}</div><small>${esc(engine || "本地工作流")} · #${r.id}</small>
  ${r.approval ? `<div class="review-link">${runTag(r)}${btn(review, "circle-check", "review:" + r.id, r.status === "waiting" ? "primary" : "border")}</div>` : ""}
  ${write?.outerHTML || ""}
+ ${lookupSummary(r)}
  ${r.error ? `<p class="error" style="margin-top:15px">${esc(r.error)}</p><div class="diagnostic-links">${diagnostics.button(r)}${help}</div>` : write ? "" : receipt || `<div class="answer" id="answerText">${r.status === "waiting" ? "已暂停，等待人工审批。" : r.status === "processing" ? "正在执行，请勿重复提交。" : content}</div>`}
  ${r.hits.length ? `<div class="sources"><small>检索来源 · ${r.hits.length}</small>${r.hits.map((h, i) => `<button class="doc" data-do="src:${i}">${I("file-text", "blue")}<span class="trunc">[${i + 1}] ${esc(h.name)} · 第 ${h.chunk} 段</span>${I("arrow-up-right")}</button>`).join("")}</div>` : ""}
  ${receipt && !inspectingRun() ? `<div class="practice-next">${btn(ui("查看运行记录", "Run history"), "activity", "nav:5", "blue")}${tab === 1 ? btn(ui("回到画布", "View canvas"), "workflow", "dismiss", "border") : ""}</div>` : ""}
@@ -222,6 +282,7 @@ function trace() {
   const r = last;
   return `<div class="scroll"><div class="spread"><b>运行 #${r.id}</b>${runTag(r)}</div><p class="muted" style="margin:10px 0 20px">${time(r.ms)}${r.tokens == null ? "" : ` · ${r.tokens} tokens`}${r.estimated_cny == null ? "" : ` · ≈ ¥${Number(r.estimated_cny.toPrecision(4))}`} · v${r.version}</p>
  ${diagnostics.button(r)}
+ ${lookupSummary(r)}
  ${flowUses(r.flow, "retrieve") ? `<div class="sm">检索设置 · ${retrievalLabel(r.flow, true)} · Top ${r.flow.top_k}</div>${r.hits.map((h, i) => item(esc(h.name) + " · 第 " + h.chunk + " 段", rankInfo(h), "file-text", "src:" + i)).join("")}` : ""}
  ${r.events.map((ev, i) => `<details ${i === 1 || (r.error && i === r.events.length - 1) ? "open" : ""}><summary><span class="flex">${I("chevron-right", "chev")}${nodes[ev.step][0]}${ev.node_id ? ` <small class="trunc">${esc(ev.node_id)}</small>` : ""}<span class="grow"></span>${time(ev.ms)}</span><div class="water"><i style="background:${nodes[ev.step][2]};width:${(100 * ev.ms) / Math.max(r.ms, 1)}%"></i></div></summary><pre>${esc(ev.detail)}</pre></details>`).join("")}
  <details><summary>运行配置快照</summary><pre>${esc(JSON.stringify(r.flow, null, 2))}</pre></details></div>`;

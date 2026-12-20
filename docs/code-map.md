@@ -10,6 +10,11 @@
 | 业务工作台、安装应用 | [market.js](../web/market.js) 的 `launchpad`、`card` | `GET /api/market` 和 `POST /api/market/{id}` → [market.rs](../src/market.rs)，可选服务状态见 [dsh.rs](../src/dsh.rs) |
 | 我的应用、发布范围与回执接续 | [app-library.js](../web/app-library.js)、[workspace.js](../web/workspace.js)、[published.js](../web/published.js) | [directory.rs](../src/directory.rs) 处理 `/api/apps`、成员资料和回执关联，[execution.rs](../src/execution.rs) 校验提交 |
 | 对话澄清、条件与会签 | [designer.js](../web/designer.js)、[graph.js](../web/graph.js)、[inbox.js](../web/inbox.js) | [guide.rs](../src/designer/guide.rs) 补齐选择，[compiler.rs](../src/designer/compiler.rs) 生成流程，[stages.rs](../src/approvals/stages.rs) 处理多级审批与转交 |
+| 顾问建议与条件试算 | [designer.js](../web/designer.js) | `POST /api/designer/advice`、`POST /api/designer/rehearse` → [候选与试算](../src/designer/advisor.rs)、[模型建议](../src/model/advisor.rs) |
+| 企业应用授权与续期 | [connectors.js](../web/connectors.js) | `PUT /api/tools/connection` → [connection.rs](../src/tools/connection.rs) |
+| 跨系统核对、并发与重试 | [graph.js](../web/graph.js)、[trial.js](../web/trial.js) | [graph.rs](../src/graph.rs) 校验字段来源和路径，[queries.rs](../src/runtime/queries.rs) 调度独立查询 |
+| 发布审核与退回 | [release.js](../web/release.js) | [release.rs](../src/release.rs) 记录版本和意见，[workflows.rs](../src/workflows.rs) 在发布事务内复核 |
+| 调岗、停用影响与工时估算 | [workspace.js](../web/workspace.js)、[dashboard.js](../web/dashboard.js) | [organization.rs](../src/directory/organization.rs)、[value.rs](../src/dashboard/value.rs) |
 | 连接器预置操作 | [tools.js](../web/tools.js) | `/api/tools/presets` → [presets.rs](../src/tools/presets.rs) 和 [wecom.rs](../src/tools/wecom.rs) |
 | 快速开始、预览订单 | [start.js](../web/start.js)、[practice.js](../web/practice.js)、[designer.js](../web/designer.js) | `POST /api/designer/practice` → [practice.rs](../src/practice.rs)，`POST /api/designer/preview` → [designer.rs](../src/designer.rs) |
 | 从接口生成运行表单 | [input-fields.js](../web/input-fields.js)、[run-form.js](../web/run-form.js)、[published.js](../web/published.js) | [编译器](../src/designer/compiler.rs)生成字段映射，[form.rs](../src/designer/form.rs)从草稿和发布快照还原输入契约 |

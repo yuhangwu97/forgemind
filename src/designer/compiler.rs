@@ -5,6 +5,7 @@ use crate::{
     Flow,
     graph::{Action, ApprovalPrompt, Graph, JsonField, Mapping, Node, Op},
     practice,
+    runtime::ReadPolicy,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::HashSet;
@@ -47,7 +48,7 @@ impl Builder {
 
     // An AND chain exits on the first miss. An OR chain jumps ahead to
     // the shared action on the first match. Neither path duplicates a write.
-    fn filter(&mut self, filter: &Filter, names: &[String]) {
+    fn filter(&mut self, filter: &Filter, comparisons: &[(String, String)]) {
         let otherwise = format!("exit{}", self.exits.len() + 1);
         self.exits.push(Node {
             id: otherwise.clone(),
@@ -57,12 +58,12 @@ impl Builder {
             next: "output".into(),
         });
         let start = self.nodes.len();
-        for (i, (rule, name)) in filter.rules.iter().zip(names).enumerate() {
+        for (i, (rule, (name, value))) in filter.rules.iter().zip(comparisons).enumerate() {
             self.template(variable(name));
             self.push(Action::Branch {
                 op: rule.op,
-                value: Some(rule.value.clone()),
-                otherwise: if filter.any && i + 1 < names.len() {
+                value: Some(value.clone()),
+                otherwise: if filter.any && i + 1 < comparisons.len() {
                     format!("n{}", self.nodes.len() + 2)
                 } else {
                     otherwise.clone()
@@ -105,6 +106,7 @@ struct Stage {
     args: Vec<JsonField>,
     found: Option<String>,
     compare: Option<String>,
+    independent: bool,
 }
 impl Stage {
     fn bind(&mut self, stage: usize, p: &str) -> String {
@@ -352,10 +354,16 @@ fn stages(q: &Request, plan: &Plan<'_>, form: &mut Form) -> Result<Vec<Stage>> {
             }
         }
         if !missing.is_empty() {
+            // Two independent lookups may both take form inputs. Do not
+            // assume one should consume data from the other. Require the
+            // user to confirm this in the guided mapping dialog.
+            stages[i].independent =
+                t.method == "GET" && stages[i].args.is_empty() && q.answers.bindings.is_some();
             // A totally unrelated read must not be silently discarded before
             // asking the user to fill out an independent write.
             ensure!(
                 !stages[i].args.is_empty()
+                    || stages[i].independent
                     || stages[i - 1].compare.is_some()
                     || i + 1 == tools.len() && q.answers.filter.is_some()
                     || stages[i - 1].found.is_some(),
@@ -399,21 +407,78 @@ pub(super) fn build(
     let mut filters = vec![];
     let mut internal = HashSet::new();
     if let Some(filter) = &q.answers.filter {
-        for rule in &filter.rules {
+        let mut bind_source = |source: &super::guide::Source| -> Result<String> {
             let index = plan
                 .tools
                 .iter()
-                .position(|t| t.id == rule.source.tool_id && t.method == "GET")
+                .position(|t| t.id == source.tool_id && t.method == "GET")
                 .context("请重新选择判断字段 / Select a query field")?;
             let stage = &mut stages[index];
             let prior_len = stage.fields.len();
-            let name = stage.bind(index, &rule.source.pointer);
+            let name = stage.bind(index, &source.pointer);
             // A field used only in a guard must not be copied to an
             // external message just because it was needed for comparison.
             if plan.tools.last().is_some_and(|t| text_input(t)) && stage.fields.len() != prior_len {
                 internal.insert(name.clone());
             }
-            filters.push(name);
+            Ok(name)
+        };
+        for rule in &filter.rules {
+            let left = bind_source(&rule.source)?;
+            let right = match rule.op {
+                Op::MatchesField => {
+                    let other = rule.compare.as_ref().context("请选择另一项查询的字段")?;
+                    ensure!(
+                        !filter.any
+                            && rule.value.is_empty()
+                            && other.tool_id != rule.source.tool_id,
+                        "跨系统核对需要两项不同的查询，且必须全部满足"
+                    );
+                    bind_source(other)?
+                }
+                _ => rule.value.clone(),
+            };
+            filters.push((left, right));
+        }
+    }
+    let independent = stages.iter().any(|s| s.independent);
+    let combined = independent && plan.tools.iter().all(|t| t.method == "GET");
+    if combined {
+        // Use only declared projections. Distinguish identically named
+        // fields instead of replacing an earlier system's result.
+        for (i, t) in plan.tools.iter().enumerate() {
+            if let Some(pointer) = q.pointers.get(&t.id) {
+                stages[i].bind(i, pointer);
+            } else {
+                for pointer in outputs(t) {
+                    stages[i].bind(i, pointer);
+                }
+            }
+            ensure!(
+                !stages[i].fields.is_empty(),
+                "请指定「{}」需要汇总的返回字段 / Choose a field to include",
+                t.name
+            );
+        }
+        ensure!(
+            stages.iter().map(|stage| stage.fields.len()).sum::<usize>() <= 31,
+            "汇总的字段较多，请为每个查询选择所需字段 / Select fewer fields for the combined result"
+        );
+    } else if independent {
+        for (i, t) in plan
+            .tools
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.method == "GET")
+        {
+            let next = plan.tools[i + 1];
+            ensure!(
+                !stages[i].fields.is_empty()
+                    || text_input(next)
+                    || stages[i + 1].args.iter().any(|f| f.value == "{{text}}"),
+                "「{}」的结果没有用于后续办理，请设置条件、带入字段或移除该查询 / Connect the unused query",
+                t.name
+            );
         }
     }
     if form.fields.len() > initial {
@@ -431,7 +496,7 @@ pub(super) fn build(
                 .context("未找到输入对应的工具")?;
             let name = format!("input_{}", i + 1);
             stages[index].args.push(JsonField {
-                name: f.name.clone(),
+                name: f.parameter.as_ref().unwrap_or(&f.name).clone(),
                 value: variable(&name),
             });
             fields.push(Mapping {
@@ -504,6 +569,23 @@ pub(super) fn build(
             });
             for m in &stage.fields {
                 if internal.contains(&m.name) {
+                    continue;
+                }
+                if combined {
+                    let display = format!("{} · {}", t.name, leaf(&m.pointer));
+                    let name = if display.chars().count() <= 64
+                        && !display.contains(['{', '}'])
+                        && !display.chars().any(char::is_control)
+                        && !values.iter().any(|f| f.name == display)
+                    {
+                        display
+                    } else {
+                        m.name.clone()
+                    };
+                    values.push(JsonField {
+                        name,
+                        value: variable(&m.name),
+                    });
                     continue;
                 }
                 let name = leaf(&m.pointer);
@@ -649,5 +731,35 @@ pub(super) fn build(
         start: "n1".into(),
         nodes: graph.nodes,
     });
+    if independent
+        && plan
+            .tools
+            .iter()
+            .filter(|t| t.method == "GET")
+            .all(|t| ReadPolicy::eligible(t))
+        && !super::intent::has(
+            &q.requirement.to_lowercase(),
+            &[
+                "依次",
+                "逐个",
+                "串行",
+                "按顺序",
+                "先后",
+                "sequential",
+                "in order",
+                "serially",
+                "one at a time",
+            ],
+        )
+    {
+        flow.read_policy = Some(ReadPolicy {
+            parallelism: 3,
+            timeout_seconds: 20,
+            retries: 0,
+        });
+        if flow.read_groups().is_empty() {
+            flow.read_policy = None;
+        }
+    }
     Ok((flow, form))
 }

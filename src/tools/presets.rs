@@ -1,6 +1,10 @@
 //! Reviewed connector contracts. The browser selects action IDs, never an
 //! arbitrary URL, HTTP verb, token transport or response mapping.
-use super::{Registration, Request, Tool, decode, endpoint, register, validate_token, wecom};
+use super::{
+    Registration, Request, Tool,
+    connection::{Application, Grant},
+    decode, endpoint, register, validate_token, wecom,
+};
 use crate::{App, Reply, openapi};
 use anyhow::{Context, Result, bail, ensure};
 use axum::{Json, extract::State};
@@ -124,6 +128,8 @@ pub struct Install {
     department_ids: Vec<String>,
     #[serde(default)]
     token: String,
+    #[serde(default)]
+    application: Option<Application>,
 }
 
 fn origin(system: &str, input: &str) -> Result<String> {
@@ -263,8 +269,22 @@ fn select(input: &Install) -> Result<Vec<(&'static Action, Registration)>> {
         .collect()
 }
 
-pub async fn install_preset(State(app): State<App>, Json(input): Json<Install>) -> Reply {
+pub async fn install_preset(State(app): State<App>, Json(mut input): Json<Install>) -> Reply {
     let selected = select(&input)?;
+    let grant = if let Some(application) = input.application.take() {
+        if !input.token.is_empty() {
+            return Err(anyhow::anyhow!("只能选择一种授权方式").into());
+        }
+        let host = origin(&input.system, input.origin.trim())?;
+        application.check_public(&host)?;
+        application.check_public(&input.assignee)?;
+        for id in &input.department_ids {
+            application.check_public(id)?;
+        }
+        Some(Grant::new(&input.system, application, &host).await?)
+    } else {
+        None
+    };
     let mut keys = app.tool_keys.write().await;
     let mut installed = app
         .db(move |db| {
@@ -293,13 +313,31 @@ pub async fn install_preset(State(app): State<App>, Json(input): Json<Install>) 
             Ok(installed)
         })
         .await?;
-    if !input.token.is_empty() {
+    if let Some(grant) = grant {
+        for tool in &mut installed {
+            keys.bind(&tool.id, grant.clone());
+            tool.has_token = true;
+        }
+    } else if !input.token.is_empty() {
         for tool in &mut installed {
             keys.insert(tool.id.clone(), input.token.clone());
             tool.has_token = true;
         }
     }
     Ok(Json(json!({"tools":installed})))
+}
+
+pub(super) fn check_grant(tool: &Tool, system: &str) -> Result<()> {
+    let action = ACTIONS
+        .iter()
+        .find(|a| a.id == tool.preset && a.system == system)
+        .context("请选择同一个企业系统的预置操作")?;
+    let host = origin(system, "")?;
+    ensure!(
+        tool.method == action.method && tool.url == format!("{host}{}", action.path),
+        "预置操作已变更，请重新接入"
+    );
+    Ok(())
 }
 
 pub(super) fn check_target(tool: &Tool, request: &Request) -> Result<()> {
@@ -340,6 +378,11 @@ pub(super) fn project(tool: &Tool, data: &[u8], token: Option<&str>) -> Result<V
     );
     let result = match tool.preset.as_str() {
         "task" | "create_task" | "approval" => {
+            if body["code"] == 99991663 {
+                return Err(anyhow::anyhow!(super::AccessRejected(
+                    "飞书访问令牌失效，请核对应用授权".into()
+                )));
+            }
             ensure!(
                 body["code"].as_i64() == Some(0),
                 "飞书未确认成功，请核对令牌、应用权限与数据范围"

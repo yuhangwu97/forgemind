@@ -8,18 +8,22 @@ use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
     extract::{Query, State},
-    routing::get,
+    routing::{get, put},
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+mod value;
+
 const DAY: i64 = 86_400;
 const OFFSET: i64 = 8 * 3600; // Same calendar as daily automation triggers.
 
 pub fn routes() -> Router<App> {
-    Router::new().route("/api/dashboard", get(overview))
+    Router::new()
+        .route("/api/dashboard", get(overview))
+        .route("/api/dashboard/baseline", put(value::save))
 }
 
 pub fn init(db: &Connection) -> Result<()> {
@@ -29,7 +33,7 @@ pub fn init(db: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS runs_by_date
          ON runs(created DESC, id DESC, owner, workflow)",
     )?;
-    Ok(())
+    value::init(db)
 }
 
 #[derive(Deserialize)]
@@ -198,7 +202,7 @@ fn snapshot(
         .map(|(count, run)| json!({"count":count, "latest":run}))
         .collect();
     let finished = totals.succeeded + totals.failed;
-    Ok(json!({
+    let mut report = json!({
         "days":days, "start":start, "now":now, "offset":OFFSET,
         "workflow":workflow, "workflows":choices(db,today - 29 * DAY,now,owner)?,
         "totals":totals, "daily":daily,
@@ -207,7 +211,13 @@ fn snapshot(
         "tokens":(reported > 0).then_some(tokens), "reported":reported,
         "operations":operations(db,owner,workflow,start,now)?,
         "backlog":backlog(db,owner,workflow)?, "failure_nodes":nodes, "recent_failures":recent,
-    }))
+    });
+    // Editors may inspect their own runs. Team-wide labor inputs and
+    // estimates never leave the workspace through their dashboard.
+    if owner.is_none() {
+        report["impact"] = value::impact(db, workflow, start, now)?;
+    }
+    Ok(report)
 }
 
 async fn overview(State(app): State<App>, Query(filter): Query<Filter>) -> Reply {
@@ -280,5 +290,6 @@ fn operations(
         }));
     }
     metrics["open"] = groups;
+    metrics["bottlenecks"] = Value::Array(value::bottlenecks(db, owner, workflow, start, now)?);
     Ok(metrics)
 }

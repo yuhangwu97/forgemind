@@ -73,6 +73,7 @@ const workflowEdits = (() => {
         greater_than: ">",
         contains: ui("包含", "Contains"),
         equals: "=",
+        matches_field: ui("与查询字段一致", "Matches lookup field"),
         has_hits: ui("检索有结果", "Has matches"),
         not_empty: ui("非空", "Not empty"),
       }[n.op],

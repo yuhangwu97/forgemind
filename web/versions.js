@@ -31,6 +31,7 @@ const workflowVersions = (() => {
     steps: ui("执行方式", "Steps"),
     top_k: "Top K",
     retrieval: ui("检索方式", "Retrieval"),
+    read_policy: ui("查询安排", "Lookup settings"),
     document_ids: ui("文档范围", "Document scope"),
     temperature: ui("温度", "Temperature"),
     prompt: ui("提示词", "Prompt"),
@@ -49,6 +50,15 @@ const workflowVersions = (() => {
     notify: ui("审批通知", "Notify"),
   });
   function describe(key, value) {
+    if (key === "read_policy") {
+      if (!value) return ui("沿用连接器设置", "Use connector defaults");
+      const { parallelism, timeout_seconds, retries } = value;
+      const mode = parallelism === 1
+        ? ui("逐项查询", "One at a time")
+        : ui(`最多同时查 ${parallelism} 项`, `Up to ${parallelism} at once`);
+      return mode + ui(` · 每次 ${timeout_seconds} 秒 · 重试 ${retries} 次`,
+        ` · ${timeout_seconds} s per attempt · Retries ${retries}`);
+    }
     if (value == null) return "—";
     if (key === "document_ids") {
       if (!value.length) return ui("全部文档", "All documents");
@@ -69,6 +79,8 @@ const workflowVersions = (() => {
         ? value.map(typeName).join(" → ")
         : ui("节点图", "Graph");
     if (key === "kind") return typeName(value);
+    if (key === "op" && value === "matches_field")
+      return ui("与另一项查询的字段一致", "Matches another lookup field");
     if (key === "tool_ids")
       return value.map((id) => describe("tool_id", id)).join("\n");
     if (key === "tool_id") {
@@ -108,6 +120,7 @@ const workflowVersions = (() => {
       "name",
       "steps",
       "retrieval",
+      "read_policy",
       "document_ids",
       "top_k",
       "temperature",

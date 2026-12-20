@@ -22,6 +22,7 @@ mod openapi;
 mod practice;
 mod providers;
 mod rag;
+mod release;
 mod retrieval;
 mod runtime;
 mod tools;
@@ -51,7 +52,7 @@ struct App {
     path: Arc<PathBuf>,
     provider: Arc<RwLock<(Provider, String)>>,
     slots: Arc<Semaphore>,
-    tool_keys: Arc<RwLock<std::collections::HashMap<String, String>>>,
+    tool_keys: Arc<RwLock<tools::Keyring>>,
     embedder: Option<embedding::Embedder>,
     index: Arc<retrieval::Index>,
 }
@@ -101,6 +102,7 @@ fn init() -> Result<App> {
     history::init(&db)?;
     dashboard::init(&db)?;
     versions::init(&db)?;
+    release::init(&db)?;
     providers::init(&db)?;
     market::init(&db)?;
     automation::init(&db)?;
@@ -256,6 +258,7 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
     Router::new()
         .merge(web::routes())
         .merge(auth::routes())
+        .merge(release::routes())
         .merge(directory::routes())
         .merge(providers::routes())
         .merge(dsh::routes())
@@ -275,6 +278,8 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
         )
         .route("/api/state", get(workspace::state))
         .route("/api/designer/preview", post(designer::preview))
+        .route("/api/designer/advice", post(designer::advise))
+        .route("/api/designer/rehearse", post(designer::rehearse))
         .route("/api/designer/practice", post(practice::install))
         .route(
             "/api/openapi/preview",
@@ -288,6 +293,8 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
         .route("/api/mcp/discover", post(mcp_client::discover))
         .route("/api/tools", get(tools::list).post(tools::create))
         .route("/api/tools/tokens", put(tools::set_tokens))
+        .route("/api/tools/connection", put(tools::connect))
+        .route("/api/tools/{id}/refresh", post(tools::refresh))
         .route("/api/tools/system", put(tools::name_system))
         .route("/api/tools/{id}/probe", post(tools::probe))
         .route("/api/tools/{id}", axum::routing::delete(tools::remove))

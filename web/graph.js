@@ -134,7 +134,44 @@ window.GraphCanvas = (() => {
       })
       .join("");
   }
+  // Cross-system checks are configured together in the designer. The left
+  // projection and the branch must not be edited as two unrelated literals.
+  function fieldCheck(flow, node) {
+    const list = flow.graph.nodes;
+    const branch = node.kind === "template" ? list.find((n) => n.id === node.next) : node;
+    if (branch?.op !== "matches_field") return;
+    const left = list.find((n) => n.next === branch.id && n.kind === "template");
+    const leftVar = /^\{\{\s*vars\.([\w]+)\s*\}\}$/.exec(left?.text || "")?.[1];
+    function source(name) {
+      const map = list.find((n) => n.kind === "map" && n.fields.some((f) => f.name === name));
+      const pointer = map?.fields.find((f) => f.name === name)?.pointer;
+      const read = list.find((n) => n.kind === "tool" && n.next === map?.id);
+      const tool = read && registeredTool(read.tool_id);
+      return {
+        title: tool?.name || ui("查询步骤", "Lookup") + " " + (read?.id || "—"),
+        label: pointer ? inputFields.label({name: pointer.split("/").at(-1)}) : name || "—",
+        pointer: pointer || "",
+      };
+    }
+    const message = list.find((n) => n.id === branch.otherwise)?.text;
+    return { first: source(leftVar), second: source(branch.value), message };
+  }
+  function comparisonPanel({first, second, message}) {
+    return panelHead(ui("跨系统字段核对", "Cross-system check")) +
+      `<section class="scroll g-comparison">
+        <p>${ui("两项查询的字段都有值且一致时才能继续。", "Both lookups must return the same non-empty identifier.")}</p>
+        ${[first, second].map((item) => `<div><b>${esc(item.title)}</b>
+          <span>${esc(item.label)} <code>${esc(item.pointer)}</code></span></div>`).join("")}
+        <b>${ui("核对未通过时停止办理", "Stop when the check fails")}</b>
+        <p>${esc(message || "—")}</p>
+        <small>${ui("此处仅供查看。请在对话设计的「办理条件」中选择核对字段。", "Read only. Select both fields together in the designer’s Conditions step.")}</small>
+      </section>`;
+  }
   function summary(flow, n) {
+    const check = fieldCheck(flow, n);
+    if (check) return n.kind === "template"
+      ? ui("核对字段 · ", "Check field · ") + check.first.label
+      : ui("一致才办理 · ", "Must match · ") + check.first.label + " = " + check.second.label;
     switch (n.kind) {
       case "input":
         return "用户问题";
@@ -199,6 +236,8 @@ window.GraphCanvas = (() => {
           const source = link?.index === i;
           const outlets = ports(n)
             .map(([key, x, label]) => {
+              if (fieldCheck(flow, n))
+                return label ? `<span class="g-port split" style="left:${x-1}px">${label}</span>` : "";
               const selected = source && link.field === key;
               const title = label
                 ? "连接「" + label + "」分支"
@@ -382,10 +421,53 @@ window.GraphCanvas = (() => {
       return stage;
     });
   }
+  const ordinaryRead = (n) => {
+    if (n.kind !== "tool" || n.method !== "GET") return false;
+    const t = registeredTool(n.tool_id);
+    return t && !t.mcp_tool && !dshTool(t) && !orderPractice.isDemo(t);
+  };
+  function queryBudget(timeout, retries) {
+    const seconds = timeout * (retries + 1) + [0, .3, .9][retries];
+    return ui(
+      `每项查询最多等待约 ${seconds} 秒，全部成功后再继续。`,
+      `Allow up to about ${seconds} s per lookup. All must succeed to continue.`
+    );
+  }
+  function querySettings(flow) {
+    const policy = flow.read_policy;
+    const count = flow.graph.nodes.filter(ordinaryRead).length;
+    if (!count && !policy) return "";
+    const choices = [
+      [0, ui("沿用连接器设置", "Use connector defaults")],
+      [1, ui("逐项查询", "One at a time")],
+      ...[2, 3, 4].map((n) => [n, ui(`最多同时查 ${n} 项`, `Up to ${n} at once`)]),
+    ];
+    return '<section class="g-queries"><h3>' + ui("整个流程的查询方式", "Lookup settings for this workflow") + "</h3>" +
+      field(ui("查询安排", "Scheduling"), select("queryParallelism", choices, policy?.parallelism || 0),
+        ui("只合并互不依赖的查询。需要上一步结果或条件判断时，系统会自动等待。", "Only independent lookups run together. Dependencies and conditions still run in order.")) +
+      '<div id="queryLimits"' + (policy ? "" : " hidden") + ">" +
+      field(ui("每次最多等待", "Wait per attempt"), select("queryTimeout", Array.from({length:20}, (_,i) =>
+        [i+1, ui((i+1)+" 秒", (i+1)+" s")]), policy?.timeout_seconds ?? 20)) +
+      field(ui("临时故障", "Temporary failure"), select("queryRetries", [
+        [0, ui("直接停止", "Stop")],
+        [1, ui("再试 1 次", "Retry once")],
+        [2, ui("再试 2 次", "Retry twice")],
+      ], policy?.retries ?? 0),
+      ui("仅重试超时、连接失败或部分服务暂不可用的查询。写入和审批不会自动重试。", "Retry only timeouts, connection failures and temporary outages. Writes and approvals are never retried automatically.")) +
+      '<small id="queryBudget" class="g-budget">' +
+      esc(queryBudget(policy?.timeout_seconds ?? 20, policy?.retries ?? 0)) + '</small></div></section>';
+  }
+  function updateLimits() {
+    if (!$("queryParallelism")) return;
+    $("queryLimits").hidden = +$("queryParallelism").value === 0;
+    $("queryBudget").textContent = queryBudget(+$("queryTimeout").value, +$("queryRetries").value);
+  }
   function editor(flow, i) {
     const list = allNodes(flow),
       n = list[i],
       k = n.kind;
+    const check = fieldCheck(flow, n);
+    if (check) return comparisonPanel(check);
     let body = "";
     if (k === "input")
       body = field(
@@ -460,6 +542,7 @@ window.GraphCanvas = (() => {
           ? `<p class="story">用当前文本查询知识库，不改变文本。未命中时继续执行，可在下游用「检索有结果」判断。</p><p class="empty">${retrievalLabel(flow)} · Top ${flow.top_k}</p>`
           : `<p class="story">使用当前文本与最近一次检索的资料生成回答，替换当前文本。若检索未命中则跳过模型，返回未命中提示。</p><p class="empty">${esc((entry.provider || state.provider).model)} · 温度 ${flow.temperature}</p>`) +
         btn("调整共享配置", "settings-2", "config", "border");
+    if (k === "input" || ordinaryRead(n)) body += querySettings(flow);
     const targets = list
       .filter(
         (t) =>
@@ -484,6 +567,14 @@ window.GraphCanvas = (() => {
   }
   function read(flow, i) {
     if (q(".graph-editor")?.dataset.editor !== String(i)) return;
+    if ($("queryParallelism")) {
+      const parallelism = +$("queryParallelism").value;
+      if (parallelism) flow.read_policy = {
+        parallelism, timeout_seconds: +$("queryTimeout").value,
+        retries: +$("queryRetries").value,
+      };
+      else delete flow.read_policy;
+    }
     if (i === 0) {
       flow.graph.start = $("graph-start").value;
       return;
@@ -522,6 +613,7 @@ window.GraphCanvas = (() => {
     }
   }
   document.addEventListener("input", (e) => {
+    if (e.target.closest(".g-queries")) updateLimits();
     if (e.target.closest("#graphStages")) syncReviewers();
     if (e.target.id === "reviewCount") {
       const count = +e.target.value;

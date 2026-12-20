@@ -69,7 +69,7 @@ pub async fn name_system(State(app): State<App>, Json(input): Json<SystemName>) 
         return Err(anyhow!("系统名称请使用 48 字以内的单行文本").into());
     }
     let keys = app.tool_keys.read().await;
-    if keys.values().any(|secret| name.contains(secret)) {
+    if keys.contains_secret(&name) {
         return Err(anyhow!("系统名称不能包含令牌").into());
     }
     app.db(move |db| {
@@ -156,13 +156,27 @@ pub async fn probe(
     Path(id): Path<String>,
     Json(input): Json<Probe>,
 ) -> Reply {
+    // A credential replacement, revocation or deletion while the probe was
+    // pending must not make the new connection look verified.
+    let generation = app.tool_keys.read().await.generation;
+    let Json(mut result) = probe_lookup(&app, &id, input).await?;
+    let mut keys = app.tool_keys.write().await;
+    if keys.generation != generation {
+        return Err(crate::conflict());
+    }
+    result["checked_at"] = json!(super::connection::now());
+    keys.checks.insert(id, result.clone());
+    Ok(Json(result))
+}
+
+async fn probe_lookup(app: &App, id: &str, input: Probe) -> Reply {
     let _slot = app.slots.clone().try_acquire_owned().map_err(|_| {
         Error(
             StatusCode::TOO_MANY_REQUESTS,
             "当前任务较多，请稍后再试".into(),
         )
     })?;
-    let (tool, token) = resolved(&app, &id, "GET").await?;
+    let (tool, token) = resolved(app, id, "GET").await?;
     if !tool.mcp_tool.is_empty() {
         return Err(anyhow!("只允许验证已登记的 HTTP 查询操作").into());
     }
@@ -176,7 +190,7 @@ pub async fn probe(
     }
     let start = Instant::now();
     if tool.preset == "department" {
-        let result = super::wecom::lookup(&app, &tool, req, token.as_deref()).await?;
+        let result = super::wecom::lookup(app, &tool, req, token.as_deref()).await?;
         let ok = result.department.is_some();
         return Ok(Json(json!({
             "ok":ok,"kind":result.kind,"http_status":result.status,
@@ -199,7 +213,10 @@ pub async fn probe(
                 .unwrap_or_default()
                 .trim()
                 .to_ascii_lowercase();
-            if !code.is_success() {
+            if code == StatusCode::UNAUTHORIZED {
+                super::connection::expire(app, id, token.as_deref()).await;
+                "http"
+            } else if !code.is_success() {
                 "http"
             } else if code == StatusCode::ACCEPTED {
                 "pending"
@@ -209,7 +226,14 @@ pub async fn probe(
                 let body = if tool.preset.is_empty() {
                     serde_json::from_slice::<Value>(&data).ok()
                 } else {
-                    super::presets::project(&tool, &data, token.as_deref()).ok()
+                    let projected = super::presets::project(&tool, &data, token.as_deref());
+                    if projected
+                        .as_ref()
+                        .is_err_and(|e| e.is::<super::AccessRejected>())
+                    {
+                        super::connection::expire(app, id, token.as_deref()).await;
+                    }
+                    projected.ok()
                 };
                 matched = tool
                     .output_fields

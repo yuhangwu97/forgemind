@@ -14,6 +14,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod organization;
+
 pub fn init(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS member_profiles(
       name TEXT PRIMARY KEY, department TEXT NOT NULL, position TEXT NOT NULL, manager TEXT);
@@ -23,18 +25,19 @@ pub fn init(db: &Connection) -> Result<()> {
       PRIMARY KEY(owner, workflow));
       CREATE TABLE IF NOT EXISTS request_links(previous INTEGER PRIMARY KEY, child INTEGER UNIQUE NOT NULL);
       CREATE INDEX IF NOT EXISTS runs_by_app_user ON runs(owner,workflow,id DESC) WHERE source='api';")?;
-    Ok(())
+    organization::init(db)
 }
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .merge(organization::routes())
         .route("/api/apps", get(apps))
         .route("/api/members/{name}/profile", put(set_profile))
         .route("/api/published/{id}/favorite", put(star))
         .route("/api/published/{id}/handoff/{run}", get(next_step))
 }
 
-#[derive(Deserialize, Serialize, Default)]
+#[derive(Deserialize, Serialize, Default, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Profile {
     department: String,
@@ -60,9 +63,13 @@ pub fn save_profile(db: &Connection, name: &str, p: &Profile) -> Result<()> {
                 SELECT EXISTS(SELECT 1 FROM line WHERE person=?)", [m,name],|r|r.get(0))?;
         ensure!(!cycle, "汇报关系不能形成循环");
     }
+    write_profile(db, name, p)
+}
+
+fn write_profile(db: &Connection, name: &str, p: &Profile) -> Result<()> {
     db.execute("INSERT INTO member_profiles(name,department,position,manager) VALUES(?,?,?,?)
           ON CONFLICT(name) DO UPDATE SET department=excluded.department,position=excluded.position,manager=excluded.manager",
-          params![name,label(&p.department)?,label(&p.position)?,manager])?;
+          params![name,label(&p.department)?,label(&p.position)?,p.manager.as_deref().filter(|s|!s.is_empty())])?;
     Ok(())
 }
 async fn set_profile(

@@ -32,6 +32,12 @@ function toolAuth(t) {
   const dsh = dshTool(t);
   if (dsh?.scenario) return ui("本地只读", "Local read only");
   if (dsh?.appId) return ui("按申请人授权", "Requester access");
+  if (t.connection) return ({
+    ready: ui("已授权 · 自动续期", "Auto-renew on"),
+    due: ui("下次调用自动续期", "Renew on next call"),
+    refreshing: ui("正在续期", "Renewing"),
+    error: ui("授权异常 · 请重新连接", "Reconnect required"),
+  })[t.connection.state] || ui("待核实", "Check access");
   return t.requires_token ? (t.has_token ? ui("已设令牌", "Token set") : "待授权") : "无需令牌";
 }
 const toolPrompt = (t) =>
@@ -448,7 +454,8 @@ async function toolAction(action) {
     case "toolToken":
       showDialog(
         "设置令牌",
-        `<b translate="no">${esc(t.name)}</b>${toolInfo(t)}` + tokenInput(t),
+        `<b translate="no">${esc(t.name)}</b>${toolInfo(t)}` +
+          (t.connection ? `<p class="story">${ui("本操作当前使用企业应用授权。切换手动令牌或清空授权后，本操作将停止自动续期。共用授权的其他操作不受影响。", "Replacing or clearing this grant stops auto-renew for this action only.")}</p>` : "") + tokenInput(t),
         (t.has_token ? btn("清空令牌", "", "clearToken:" + id, "error") : "") +
           btn("取消", "", "close", "border") +
           btn("更新令牌", "check", "commitToken:" + id, "primary"),

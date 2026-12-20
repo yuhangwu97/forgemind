@@ -24,12 +24,13 @@ const appMarket = (() => {
   const description = (item) => ui(item.description, descriptions[item.id] || item.description);
   const fieldName = (label) => ui(label, labels[label] || label);
   const name = (item) => ui(item.name, names[item.id] || item.name);
-  let stockSource, connected, published = [];
+  let stockSource, connected, published = [], releases = [];
   const ready = (item) => item.id === "stock" ? !!stockSource : !!item.workflowId;
   let items = [], query = "", category = "", installed = false, form;
 
   async function load() {
-    const [catalog, service, apps] = await Promise.all([api("/market"), api("/dsh/state").catch(() => null), api("/apps")]);
+    const [catalog, service, apps, updated] = await Promise.all([api("/market"), api("/dsh/state").catch(() => null), api("/apps"), state.me.team ? api("/state") : null]);
+    releases = updated?.flows || state.flows;
     published = apps;
     dshStudio.rememberCatalog(service);
     if (service?.connected) businessInbox.setBusiness(service.business);
@@ -117,6 +118,7 @@ const appMarket = (() => {
     const categories = [...new Set(items.map((i) => i.category))];
     return `<div class="page" id="app-market" translate="no">
       ${launchpad()}
+      ${releaseDesk.shelf(releases)}
       ${publishedApps()}
       <div class="market-filter">
         <h2>${ui("业务模板", "Templates")}</h2>

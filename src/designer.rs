@@ -1,5 +1,7 @@
 //! Plan against a bounded snapshot of registrations. Only the model request
 //! may leave this endpoint. Saving and executing use their usual separate APIs.
+mod advisor;
+pub use advisor::{advise, rehearse};
 pub(crate) mod compiler;
 mod dialogue;
 mod form;
@@ -236,6 +238,7 @@ pub async fn preview(State(app): State<App>, Json(mut q): Json<Request>) -> Repl
         .await?;
     Ok(Json(json!({
         "flow":checked,
+        "read_groups":checked.read_groups(),
         "effective_requirement":q.requirement,
         "sample":form.sample,
         "input_format":form.format,

@@ -4,7 +4,7 @@ const designerAction = (() => {
   let session, paused;
   const demo = orderPractice.isDemo;
   const live = (t) => !demo(t) && !dshTool(t)?.scenario;
-  const ready = (t) => !t.requires_token || t.has_token;
+  const ready = (t) => !t.requires_token || (t.has_token && t.connection?.state!=="error");
   // Match the preview endpoint's default scope. Never combine practice tools
   // and a live catalog in a preselected example.
   function defaultTools() {
@@ -121,7 +121,9 @@ const designerAction = (() => {
     const go = q('[data-do="design-preview"]');
     save.hidden = !preview || !!changed;
     save.disabled = Boolean(changed);
-    go.className = changed || !preview ? "primary" : "border";
+    const advice=q('[data-do="design-advise"]');
+    advice.hidden=preview || asking;
+    go.className = !advice.hidden ? "border" : changed || !preview ? "primary" : "border";
     go.hidden = asking && session.question.blocked;
     go.innerHTML = asking ? I("send") + ui("确认并继续", "Confirm & continue")
       : !preview ? I("spark") + ui("生成预览", "Generate preview")
@@ -181,16 +183,14 @@ const designerAction = (() => {
     tools = await api("/tools");
     const defaults = defaultTools();
     // Never silently grant a draft access to other newly registered tools.
-    const singleWrite = defaults.filter((op) => op.method !== "GET").length === 1;
-    const ids = confirmedIds ?? paused?.settings.ids ?? defaults.filter((t) =>
-      t.method === "GET" || singleWrite).map((t) => t.id);
+    const ids = confirmedIds ?? paused?.settings.ids ?? defaults.map((t) => t.id);
     if (confirmedIds && ((!ids.length && !paused) || ids.length > 64 || ids.some((id) => !pick(id) || !ready(pick(id)))))
       throw Error(ui("所选操作不可用，请检查连接和授权。", "Check the selected operations and their credentials."));
     const admin = state.me.role === "admin";
     const practice = admin || orderPractice.select(tools);
     const starter = practice || orderPractice.select(tools, true);
     showDialog(
-      I("spark", "blue") + " " + ui("AI 生成工作流", "AI workflow designer"),
+      I("spark", "blue") + " " + ui("流程顾问", "Workflow advisor"),
       `
       <div id="design-layout" translate="no">
       <section id="design-form">
@@ -209,7 +209,7 @@ const designerAction = (() => {
         <div class="spread design-connect"><b>${ui("业务系统", "Business systems")}</b>
         ${btn(ui("连接与授权", "Manage connections"), "plug", "design-connect", "blue")}</div>
         <small id="design-selection"></small>
-        <details id="design-tools" ${!confirmedIds && (paused || tools.length > ids.length && defaults.length) ? "open" : ""}><summary>${ui("选择接口", "Select tools")} <span id="design-count"></span></summary><div id="design-list">${toolRows(ids)}</div></details>
+        <details id="design-tools" ${paused ? "open" : ""}><summary>${ui("调整可用操作", "Choose operations")} <span id="design-count"></span></summary><div id="design-list">${toolRows(ids)}</div></details>
         <div class="design-mode"><label for="design-mode">${ui("生成方式", "Planner")}</label>${select(
           "design-mode",
           [
@@ -222,6 +222,7 @@ const designerAction = (() => {
       </section>
       <section id="design-result" aria-live="polite"></section></div>`,
       `<span id="design-status" class="grow" role="status"></span>` +
+        btn(ui("帮我梳理", "Advise me"),"spark","design-advise","primary") +
         btn(
           ui("生成预览", "Generate preview"),
           "spark",
@@ -248,9 +249,23 @@ const designerAction = (() => {
     invalidate();
     $("design-form").addEventListener("input", invalidate);
     $("design-form").addEventListener("change", invalidate);
+    $("design-result").addEventListener("change",({target})=>{
+      const w=session?.question;
+      if(w?.kind!=="conditions" || !target.id.startsWith("design-rule-"))return;
+      const i=Number(target.id.split("-").at(-1));
+      const next=$("design-rule-op-"+i)?.value==="matches_field";
+      if(next || $("design-compare-"+i)){
+        const filter=readFilter(w,false);
+        if(next)filter.any=false;
+        w.answers.filter=filter;
+        showQuestion();
+        $(target.id)?.focus();
+      }
+    });
     // Keep user overrides through invalidation and retries, never in storage.
     $("design-result").addEventListener("input", ({ target }) => {
       const { flow, sample } = session.preview || {};
+      if (target.closest("#advisor-try")) $("try-outcome").replaceChildren();
       if (target.id === "design-name")
         session.name = target.value === flow.name ? undefined : target.value;
       if (target.id === "design-sample")
@@ -467,6 +482,7 @@ const designerAction = (() => {
   // Questions belong to the unsaved turn. The last complete plan stays
   // untouched until every answer passes the current server-side catalog.
   const comparisons = () => [
+    ["matches_field",ui("与另一字段相同","matches field")],
     ["equals", ui("等于", "equals")], ["contains", ui("包含", "contains")],
     ["greater_than", ui("高于", "above")], ["less_than", ui("低于", "below")],
   ];
@@ -481,13 +497,120 @@ const designerAction = (() => {
     return (tool ? name(tool) : ui("原查询", "Original query")) + " · " + path.join(" / ");
   };
   const conditionText = (filter) => filter.rules.map((r) =>
-    [sourceLabel(r.source), comparisons().find(([op]) => op === r.op)?.[1], r.value].join(" ")
+    r.compare
+      ? ui(sourceLabel(r.source) + " 与 " + sourceLabel(r.compare) + " 一致",
+           sourceLabel(r.source) + " matches " + sourceLabel(r.compare))
+      : [sourceLabel(r.source), comparisons().find(([op]) => op === r.op)?.[1], r.value].join(" ")
   ).join(filter.any ? ui(" 或 ", " OR ") : ui(" 且 ", " AND "));
   const sourceIndex = (sources, item) => sources.findIndex((s) =>
     item && s.tool_id === item.tool_id && s.pointer === item.pointer);
   const fieldOptions = (sources) => sources.map((s, i) => [i, sourceLabel(s)]);
   function readOperations() {
     return [...all(".design-read select").map((el) => el.value), $("design-write")?.value].filter(Boolean);
+  }
+  const decisionNotes = () => ({
+    no_match:ui("现有操作还不能覆盖需求。选择可用操作，或请管理员接入系统。","Choose available operations or connect the missing system."),
+    multiple:ui("可能有多个写入目标。先选当前步骤，其他操作可在发布时接续办理。","Choose one write here and link the next application when publishing."),
+    destination:ui("还缺少匹配的写入目标，先确认最终应在哪个系统建单。","Confirm the destination before continuing."),
+    confirm_write:ui("下面是候选操作。请核对是否确实需要写入。","Confirm whether this request should change business data."),
+    condition:ui("继续后请核对办理条件，尤其是例外情况。","Confirm the conditions and exceptions in the next steps."),
+    approval:ui("写入前需要审批。下一步可以指定主管或安排会签。","Choose reviewers before any write."),
+    readonly:ui("已按原文限制为只读。","Restricted to reads by your brief."),
+  });
+  function recommendation(advice) {
+    if (!advice) return "";
+    const review = advice.operations.map(pick).filter(Boolean);
+    const names = review.map(t=>name(t));
+    if (review.some(t=>t.method!=="GET")) names.splice(names.length-1,0,ui("审批","Review"));
+    const missing=advice.missing_systems.length ? ui("确认是否需要连接 ","Check connections for ")+advice.missing_systems.join(" · ") : "";
+    const links=[...new Set(advice.links.map(item=>fieldName(item.field)))];
+    const notes=[missing,...advice.checks.map(v=>decisionNotes()[v])].filter(Boolean);
+    if(advice.ambiguous.length) notes.push(ui("有多个来源，请指定 ","Select the source of ")+advice.ambiguous.map(fieldName).join(" · "));
+    const source=advice.source==="ai" ? ui("AI 建议","AI suggestion") : ui("本地规则建议","Local suggestion");
+    const line=(text,cls="")=>text?'<p class="'+cls+'">'+esc(text)+'</p>':"";
+    return '<section class="advisor-summary"><strong>'+I("spark")+" "+source+'</strong>'+
+      line(names.join(" → "),"suggested-path")+
+      (links.length?line(ui("可自动带入 ","Can carry ")+links.join("、")):"")+
+      line(advice.risk ? ui("留意 · ","Check · ")+advice.risk:"")+
+      notes.map(n=>line(n,"advisor-attention")).join("")+
+      '<label for="advisor-detail">'+esc(advice.question||ui("还要补充哪些办理要求？","Any further requirements?"))+'</label>'+
+      '<div class="advisor-reply"><input id="advisor-detail" maxlength="300" placeholder="'+ui("可补充条件和审批要求","Add rules or reviewers")+'">'+
+      btn(ui("补充并更新","Refine"),"rotate-ccw","design-refine","border")+'</div></section>';
+  }
+  async function consult(refine) {
+    const s=session, layout=$("design-layout");
+    const request=$("design-request"), extra=$("advisor-detail")?.value.trim();
+    if (refine && !extra) return $("advisor-detail").focus();
+    if (refine) {
+      const revised=request.value.trim()+"\n"+extra;
+      if (revised.length>1000) throw Error(ui("请把需求精简到 1000 字以内。","Limit the brief to 1,000 characters."));
+      request.value=revised;
+    }
+    const requirement=request.value.trim();
+    if(!requirement) { request.focus(); throw Error(ui("先说说你想解决的问题。","Describe what you need.")); }
+    const {ids,mode}=options();
+    if (/^(?:仅审批|只审批|仅审核|只需要主管审批|仅需主管审批|review only)|(?:知识库|knowledge base)/i.test(requirement) && !/创建|提交到|写入|登记|新增|更新|同步|create|update|write/i.test(requirement)) {
+      restoreOptions({ids:[],mode:"local",pointers:{}});
+      dismissQuestion();
+      await design(); return;
+    }
+    dismissQuestion();
+    const controller=new AbortController();
+    s.controller=controller;
+    layout.inert=true;
+    all("#dialog .panelfoot button").forEach(b=>b.disabled=true);
+    $("design-status").textContent=ui("正在梳理目标、可用操作与例外情况…","Reviewing the goal, available steps and exceptions…");
+    try {
+      const advice=await api("/designer/advice","POST",{requirement,mode,tool_ids:ids,language:fmLang,
+        expected_provider:mode==="ai"?state.provider:undefined},controller.signal);
+      if(!layout.isConnected || session!==s) return;
+      const hasRead=advice.operations.some(id=>pick(id)?.method==="GET");
+      s.question={kind:"operations",advice,answers:{advised:true,operations:advice.operations.length ? advice.operations:undefined},
+        needs_write:advice.needs_write,no_write:advice.no_write};
+      // Unclear write destinations must stay unselected.
+      if(!hasRead && !advice.operations.length) s.question.answers.operations=[];
+      showQuestion();
+      $("design-tools").open=false;
+    } catch(err) {
+      if(session===s && layout.isConnected) {
+        $("design-help").textContent=ui("可调整操作或切换到本地规则后再梳理。","Adjust the selection or use local rules.");
+        throw err;
+      }
+    } finally {
+      if(session===s && layout.isConnected){
+        layout.inert=false;
+        s.controller=null;
+        all("#dialog .panelfoot button").forEach(b=>b.disabled=false);
+        invalidate();
+      }
+    }
+  }
+  function rehearsal(plan) {
+    const filter=plan.answers?.filter;
+    if(!filter?.rules.length) return "";
+    const sources=[];
+    for (const rule of filter.rules) for(const source of [rule.source,rule.compare]) if (source && sourceIndex(sources,source)<0) sources.push(source);
+    return '<details id="advisor-try"><summary>'+ui("试算办理条件","Try the conditions")+'</summary><small>'+
+      ui("假设查询返回以下内容。不会访问外部系统、创建申请或写入。","Use hypothetical values. No external calls, requests or writes.")+
+      '</small>'+sources.map((s,i)=>'<label>'+esc(sourceLabel(s))+'<input maxlength="256" id="try-'+i+'"></label>').join("")+
+      btn(ui("查看会走哪条路","See outcome"),"play","design-try","border")+'<div aria-live="polite" id="try-outcome"></div></details>';
+  }
+  async function tryValues(){
+    const filter=session.preview.answers.filter, result=$("try-outcome"), items=all("#advisor-try input");
+    const values=items.map(e=>e.value);
+    if (values.some(v=>!v.trim())) throw Error(ui("请填入每个假设值。","Enter each hypothetical value."));
+    const check=await api("/designer/rehearse","POST",{filter,values});
+    if (!result.isConnected || items.some((e,i)=>e.value!==values[i])) return;
+    result.innerHTML=check.matches.map((ok,i)=>{
+      const rule = filter.rules[i];
+      const title = ok ? ui("符合", "Pass") : ui("未满足", "Fail");
+      const explanation = rule.compare
+        ? sourceLabel(rule.source) + ui(" 与 ", " and ") + sourceLabel(rule.compare)
+          + (ok ? ui(" 一致", " match") : ui(" 不一致", " differ"))
+        : conditionText({rules:[rule]});
+      return '<p><b class="'+(ok?"try-met":"try-unmet")+'">'+title+'</b>'+esc(explanation)+'</p>';
+    }).join("")+
+      '<strong>'+esc(check.passes?ui("满足条件，将继续后续步骤。","Passes. The workflow continues.") : ui("到此结束 · ","Stops here · ")+filter.otherwise)+'</strong>';
   }
   function operationQuestion(w) {
     const available = selected().map(pick).filter(ready);
@@ -503,7 +626,7 @@ const designerAction = (() => {
     w.blocked = missing;
     const why = w.reason?.split(" / ");
     const reason = why?.[fmLang === "en" ? 1 : 0] || why?.[0] || "";
-    return `<b>${ui("先查什么，最后要做什么？", "What should happen, in order?")}</b>
+    return recommendation(w.advice)+`<b>${ui("先查什么，最后要做什么？", "What should happen, in order?")}</b>
       <small>${esc(reason || ui("按办理顺序选择，系统只会使用你确认的操作。", "Choose the operations in order. Only confirmed steps will be used."))}</small>
       ${order.map((id,i) => `<div class="design-read">
         <label>${ui("查询 ", "Read ")}${i + 1}
@@ -556,18 +679,24 @@ const designerAction = (() => {
         ${btn(ui("连接与授权", "Manage connections"), "plug", "design-connect", "blue")}`;
     }
     const rules = filter?.rules || [{op:"equals", value:""}];
+    const matchable=new Set(sources.map(s=>s.tool_id)).size>1;
+    const pair=matchable && commonId(sources);
+    const matching=rules.some(r=>r.op==="matches_field");
     return `<b>${ui("什么情况下才继续？", "When should the workflow continue?")}</b>
       <small>${ui("确认所有条件。未满足时提前结束，不提交审批，也不写入。", "Confirm all conditions. Otherwise the flow stops before review and writing.")}</small>
+      ${w.optional && !matching ? btn(ui("不设筛选，所有申请都继续","Continue all requests"),"","design-all","border") : ""}
       ${!filter && !w.answers.filter ? `<small>${ui("未自动填入条件。请对照需求添加每一项，再选择全部或任一满足。","Add each rule from the request, then choose all or any.")}</small>` : ""}
       ${filter && !w.answers.filter ? `<small>${ui("已按原文预填部分内容，请逐项核对并补全。", "Some details were filled from your request. Review and complete every condition.")}</small>` : ""}
       ${w.external_approval ? `<p class="design-warn">${ui("请按原系统返回的状态或审批结论判断，填写准确的原值。满足后仍要完成本流程的人工审批。", "Use the exact status or decision from the original system. This workflow still requires human approval.")}</p>` : ""}
       <label>${ui("继续办理的条件", "Continue when")}
-        ${select("design-condition-join", [["all",ui("全部满足","All match")],["any",ui("任一满足","Any match")]],filter?.any ? "any" : "all")}</label>
+        ${select("design-condition-join", [["all",ui("全部满足","All match")],...matching?[]:[["any",ui("任一满足","Any match")]]],!matching && filter?.any ? "any" : "all")}</label>
+      ${matching ? '<small>'+ui("跨系统核对要求两边的值相同，且其他条件都满足。","Field matches require identical values and all other conditions to pass.")+'</small>' : pair && rules.length<4 ? btn(ui("增加核对 · ","Verify ")+esc(fieldName(pair.source.pointer.slice(1)))+ui("必须一致"," across both systems"),"plus","design-match","blue") : ""}
       ${rules.map((rule,i) => `<div class="design-rule">
         <label>${ui("判断字段 ", "Field ")}${i + 1}${select("design-rule-source-" + i,
           [[-1,ui("选择查询结果中的字段", "Choose a query field")], ...fieldOptions(sources)],sourceIndex(sources,rule.source))}</label>
-        <label><span class="design-reader">${ui("比较方式", "Comparison")}</span>${select("design-rule-op-" + i,comparisons(),rule.op)}</label>
-        <input aria-label="${ui("条件值","Value")}" id="design-rule-value-${i}" maxlength="128" value="${esc(rule.value)}" placeholder="${ui("填写条件值","Enter a value")}">
+        <label><span class="design-reader">${ui("比较方式", "Comparison")}</span>${select("design-rule-op-" + i,comparisons().filter(([op])=>matchable||op!=="matches_field"),rule.op)}</label>
+        ${rule.op==="matches_field"? '<label><span class="design-reader">'+ui("另一系统的字段","Other field")+'</span>'+select("design-compare-"+i,[[-1,ui("选择另一查询的字段","Select another field")],...fieldOptions(sources).filter(([j])=>sources[j].tool_id!==rule.source?.tool_id)],sourceIndex(sources,rule.compare))+'</label>':
+          '<input aria-label="'+ui("条件值","Value")+'" id="design-rule-value-'+i+'" maxlength="128" value="'+esc(rule.value)+'" placeholder="'+ui("填写条件值","Enter a value")+'">'}
         ${rules.length > 1 ? ib("x","design-drop-rule:"+i,ui("移除条件","Remove condition")) : ""}
       </div>`).join("")}
       ${rules.length < 4 ? btn(ui("增加条件", "Add condition"),"plus","design-more-rule","blue") : ""}
@@ -575,11 +704,23 @@ const designerAction = (() => {
         <input id="design-otherwise" maxlength="200" value="${esc(filter?.otherwise ?? ui("未满足办理条件，本次未提交。","Conditions not met. Nothing was submitted."))}">
       </label>`;
   }
+  function commonId(sources) {
+    for (const source of sources) {
+      if(!/^\/(?:project|customer|order|account|contract|client|supplier|member|employee)_?id$/i.test(source.pointer))continue;
+      const compare=sources.find(s=>s.tool_id!==source.tool_id && s.pointer===source.pointer);
+      if(compare) return {op:"matches_field",source,compare,value:""};
+    }
+  }
   function readFilter(w, validate) {
     const rules = all(".design-rule").map((el,i) => {
       const source = w.guide.sources[$("design-rule-source-" + i).value];
       const op = $("design-rule-op-" + i).value;
-      const value = $("design-rule-value-" + i).value.trim();
+      if (op==="matches_field") {
+        const compare=w.guide.sources[$("design-compare-"+i)?.value];
+        if(validate && (!source||!compare||compare.tool_id===source.tool_id)) throw Error(ui("请选择两个不同查询的字段。","Choose fields from different reads."));
+        return {source,op,compare,value:""};
+      }
+      const value = $("design-rule-value-" + i)?.value.trim()||"";
       if (validate && (!source || !value)) throw Error(ui("请为每个条件选择字段并填写条件值。", "Choose a field and enter a value for each condition."));
       if (validate && ["less_than","greater_than"].includes(op) && !Number.isFinite(Number(value)))
         throw Error(ui("高于或低于需要填写数字。", "Enter a number for above or below."));
@@ -653,6 +794,7 @@ const designerAction = (() => {
   function answer(w) {
     const answers = structuredClone(w.answers);
     if (w.kind === "operations") {
+      if ($("advisor-detail")?.value.trim()) throw Error(ui("还有补充内容，请先点「补充并更新」。","Apply your additional requirements first."));
       const operations = readOperations();
       if (!operations.length || all(".design-read select").some((el) => !el.value))
         throw Error(ui("请选择每步操作，或移除多余的查询。", "Choose each operation or remove unused reads."));
@@ -662,13 +804,17 @@ const designerAction = (() => {
         throw Error(ui("请勿重复选择同一操作。", "Choose each operation only once."));
       answers.operations = operations;
       delete answers.bindings;
+      delete answers.all_requests;
     }
     if (w.kind === "review") {
       stageAdvice(true);
       w.stages = readStages();
       answers.review_confirmed = true;
     }
-    if (w.kind === "conditions") answers.filter = readFilter(w,true);
+    if (w.kind === "conditions") {
+      if (w.all && w.optional) { delete answers.filter; answers.all_requests=true; }
+      else { answers.filter = readFilter(w,true); delete answers.all_requests; }
+    }
     if (w.kind === "bindings") {
       answers.bindings = w.guide.fields.map((f,i) => ({
         ...f, source: w.guide.sources[$("design-binding-"+i).value] || null,
@@ -679,7 +825,12 @@ const designerAction = (() => {
   function adjustQuestion(action) {
     const w = session.question;
     const [cmd, arg] = action.split(":");
-    if (cmd === "design-back") {
+    if (cmd==="design-match") {
+      const match=commonId(w.guide.sources), filter=readFilter(w,false);
+      if(!match||filter.rules.length>=4)return;
+      if(filter.rules.length===1 && !filter.rules[0].source && !filter.rules[0].value)filter.rules.length=0;
+      filter.rules.push(match); filter.any=false; w.answers.filter=filter;
+    } else if (cmd === "design-back") {
       if (w.previous) session.question = w.previous;
       else dismissQuestion();
     } else if (cmd.endsWith("read")) {
@@ -707,7 +858,7 @@ const designerAction = (() => {
       retrieve: ui("检索知识库", "Knowledge search"),
       branch: ui("条件分支", "Condition"),
     };
-    const ops = { equals: "=", contains: ui("包含","contains"), less_than: "<", greater_than: ">" };
+    const ops = { equals: "=", contains: ui("包含","contains"), less_than: "<", greater_than: ">", matches_field: "=" };
     let shownFilter = false;
     const list = plan.flow.graph.nodes,
       lookup = new Map(list.map((n) => [n.id, n]));
@@ -854,6 +1005,8 @@ const designerAction = (() => {
       `<div class="spread"><b>${ui("流程预览", "Preview")} · ${count} ${ui("个节点", "nodes")}</b><small>${source}</small></div>
     <p id="design-stale" class="design-warn" hidden>${ui("这是上次预览。更新后才能保存。", "Last preview. Apply changes before saving.")}</p>
     ${plan.warnings.map((w) => `<p class="design-warn">${esc(w)}</p>`).join("")}
+    ${(plan.read_groups||[]).map(group=>'<p class="advisor-parallel">'+ui("可同时查询 · ","Concurrent lookups · ")+esc(group.map(id=>{const node=plan.flow.graph.nodes.find(n=>n.id===id);return pick(node?.tool_id)?.name||id;}).join(" + "))+'</p>').join("")}
+    ${rehearsal(plan)}
     <div id="design-tune" class="design-examples">
       ${plan.guide?.can_filter ? btn(ui("办理条件", "Conditions"), "workflow", "design-tune:conditions", "blue") : ""}
       ${plan.guide?.fields?.length ? btn(ui("字段来源", "Field sources"), "list-tree", "design-tune:bindings", "blue") : ""}
@@ -1073,6 +1226,14 @@ const designerAction = (() => {
     )
       return true;
     q("#dialog .dialogError")?.remove();
+    if (action === "design-advise" || action === "design-refine") { await consult(action==="design-refine"); return true; }
+    if (action === "design-all" && session.question?.optional) {
+      const question=session.question;
+      question.all=true;
+      try { await design(); } finally { question.all=false; }
+      return true;
+    }
+    if (action === "design-try") { await tryValues(); return true; }
     if (action === "design-guide") {
       $("design-mode").value = "local";
       const request = $("design-request");
@@ -1093,7 +1254,7 @@ const designerAction = (() => {
       showQuestion();
       invalidate();
     }
-    if (/^design-(back|more-rule|more-read|drop-rule:|drop-read:)/.test(action)) adjustQuestion(action);
+    if (/^design-(back|match|more-rule|more-read|drop-rule:|drop-read:)/.test(action)) adjustQuestion(action);
     if (action === "designer") {
       await open();
       showStatus();

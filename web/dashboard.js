@@ -196,11 +196,24 @@ const dashboard = (() => {
         ${runs.join("") || none}
       </section></div>`;
   }
+  const duration=s=>s==null?"—":s<60?Math.round(s)+ui(" 秒"," s"):s<3600?
+      Math.floor(s/60)+ui(" 分钟"," min"):s<86400?(s/3600).toFixed(1)+ui(" 小时"," h"):(s/86400).toFixed(1)+ui(" 天"," d");
+  function bottlenecks() {
+    const rows=data.operations.bottlenecks;
+    if (!rows?.length) return "";
+    return '<details class="dash-stages"><summary>'+ui("审批环节用时","Review stages")+
+      ' · '+esc(rows[0].stage||ui("人工审批","Review"))+
+      (rows[0].waiting?ui(" 最久已等 "," longest wait ")+duration(rows[0].longest_wait):
+        ui(" 平均 "," average ")+duration(rows[0].mean_seconds))+'</summary>'+
+      '<small>'+ui("优先展示等待最久的环节，再按已处理平均用时排序，最多 3 项。首级从提交或重新送审时估算，会签按整级计。",
+        "Up to three stages by pending age, then mean elapsed time. The first starts at submission or reopening. Joint reviews count once.")+'</small>'+
+      rows.map(r=>'<div class="dash-stage"><span>'+flow(r)+' · '+(r.index+1)+' '+esc(r.stage||ui("人工审批","Review"))+'</span>'+
+        '<span>'+ui("已处理 ","Reviewed ")+r.finished+ui(" · 平均 "," · Avg ")+duration(r.mean_seconds)+'</span>'+
+        '<span>'+ui("待处理 ","Pending ")+r.waiting+ui(" · 最久 "," · Max ")+duration(r.longest_wait)+'</span></div>').join("")+'</details>';
+  }
   function operations() {
     const b=data.operations;
     if(!b.requests && !b.open.oldest.length) return "";
-    const duration=s=>s==null?"—":s<60?Math.round(s)+ui(" 秒"," s"):s<3600?
-      Math.floor(s/60)+ui(" 分钟"," min"):s<86400?(s/3600).toFixed(1)+ui(" 小时"," h"):(s/86400).toFixed(1)+ui(" 天"," d");
     const metrics=[
       [ui("审批申请","Requests"),b.requests,ui("退回 ","Returned ")+b.returned+ui(" · 重新提交 "," · Revised ")+b.revised],
       [ui("平均审批用时","Mean review time"),duration(b.mean_review_seconds),ui("已作出决定 ","Decisions ")+b.decisions+ui(" · 转交 "," · Transfers ")+b.transfers],
@@ -211,7 +224,95 @@ const dashboard = (() => {
     return '<section class="dash-business"><div class="dash-heading"><h3>'+ui("业务办理","Business operations")+'</h3><small>'+
       ui("按申请创建时间统计，待处理包含此前积压。","By submission date. Open work includes older requests.")+'</small></div>'+
       '<div class="dash-business-grid">'+metrics.map(([label,value,hint])=>'<div><span>'+label+'</span><b>'+esc(value)+'</b><small>'+hint+'</small></div>').join("")+'</div>'+
-      b.open.oldest.map(r=>runLink(r,kind[r.kind]+" · "+esc(r.name),"#"+r.id+" · "+stamp(r.created)+(r.stage?" · "+esc(r.stage):""),ui("已提交 ","Age ")+duration(Math.max(0,data.now-r.created)))).join("")+'</section>';
+      b.open.oldest.map(r=>runLink(r,kind[r.kind]+" · "+esc(r.name),"#"+r.id+" · "+stamp(r.created)+(r.stage?" · "+esc(r.stage):""),ui("已提交 ","Age ")+duration(Math.max(0,data.now-r.created)))).join("")+bottlenecks()+'</section>';
+  }
+  const money = cents => "¥"+(cents/100).toLocaleString(fmLang==="en"?"en-US":"zh-CN",{minimumFractionDigits:2,maximumFractionDigits:2});
+  const savedTime = minutes => Math.abs(minutes)<60 ? number(minutes)+ui(" 分钟"," min") :
+    number(Math.round(minutes/60*100)/100)+ui(" 小时"," h");
+  function impact() {
+    const summary=data.impact;
+    if (!summary?.rows.length) return "";
+    const ready=summary.covered>0;
+    const rows=summary.rows.filter(r=>r.writes || r.baseline || data.workflow);
+    const editable=summary.rows.some(r=>r.editable);
+    const details=rows.map(r=>{
+      const b=r.baseline;
+      return '<div class="dash-stage"><span>'+esc(r.name)+' · '+r.writes+ui(" 单"," writes")+'</span>'+
+        '<small>'+(b?b.manual_minutes+' → '+b.remaining_minutes+ui(" 分钟 · "," min · ")+money(b.hourly_cost_cents)+ui("/小时","/h"):ui("未设置基准","No baseline"))+'</small>'+
+        '<span>'+(b?savedTime(r.minutes_saved)+' · '+money(r.cost_saved_cents):"—")+'</span>'+
+        (r.editable?btn(ui("设置","Edit"),"","dashboard:baseline:"+r.workflow,"blue"):ui("历史","History"))+'</div>';
+    }).join("");
+    return '<section class="dash-business dash-impact"><div class="dash-heading"><h3>'+ui("预计节省人力","Estimated labor savings")+'</h3><div class="flex">'+
+      (editable?btn(ui("设置业务基准","Set baseline"),"","dashboard:baseline","blue"):"")+
+      (rows.length?btn(ui("导出明细","Export"),"download","dashboard:export","blue"):"")+'</div></div>'+
+      (ready?'<div class="impact-totals"><b>'+savedTime(summary.minutes_saved)+'</b><b>'+money(summary.cost_saved_cents)+'</b></div>':
+        '<p>'+ui("填写每单办理前后的人工分钟数和时薪，估算节省的工时与成本。","Enter staff minutes per request before and after, plus an hourly cost.")+'</p>')+
+      '<small>'+ui("已纳入 "+summary.covered+" / "+summary.writes+" 笔成功写入。只计算已发布应用，排除试运行、仅受理和未设基准的单据。",
+      summary.covered+" / "+summary.writes+" successful published writes covered. Test runs, accepted-only responses and missing baselines are excluded.")+'</small>'+
+      (details?'<details class="dash-stages"><summary>'+ui("查看计算依据与分项","Calculation and breakdown")+'</summary>'+
+      '<small>'+ui("单量 × 每单减少的人工分钟数 ÷ 60 × 时薪。用当前基准重算整个周期，负数表示增加。请分开核算接续表单，避免重复计算。",
+      "Writes × minutes saved per write ÷ 60 × hourly cost. Current estimates apply to the whole period. Negative values indicate extra work. Avoid overlapping effort between linked apps.")+'</small>'+details+'</details>':"")+'</section>';
+  }
+  function estimateDialog(id) {
+    const rows=data.impact.rows.filter(r=>r.editable);
+    const selected=rows.find(r=>r.workflow===id)||rows.find(r=>!r.baseline&&r.writes)||rows[0];
+    if (!selected) return;
+    showDialog(ui("设置业务基准","Set labor baseline"),
+      field(ui("工作流","Workflow"),select("impact-flow",rows.map(r=>[r.workflow,"#"+r.workflow+" · "+r.name]),selected.workflow))+
+      '<div id="impact-inputs"></div><p id="impact-result" aria-live="polite"></p>'+
+      '<p class="desc">'+ui("只计实际人工操作用时，不含等待审批的时间。保存后按新基准重算整个周期。估算未扣除软件等其他成本。",
+      "Count hands-on staff time only. Saving recalculates the whole period. Software and other costs are excluded.")+'</p>',
+      btn(ui("清除基准","Clear baseline"),"","dashboard:clear","error")+
+      btn(ui("保存并重算","Save and recalculate"),"check","dashboard:save","primary"));
+    const picker=$("impact-flow");
+    picker.onchange=()=>{
+      const row=rows.find(r=>r.workflow===Number(picker.value)), b=row.baseline;
+      const input=(label,id,value,min,max,step=1)=>field(label,'<input id="impact-'+id+'" type="number" required min="'+min+'" max="'+max+'" step="'+step+'" value="'+(value??"")+'">');
+      const host=$("impact-inputs");
+      host.innerHTML=input(ui("原来每单人工用时（分钟）","Staff minutes before"),"before",b?.manual_minutes,1,1440)+
+        input(ui("现在每单人工用时（分钟）","Staff minutes now"),"after",b?.remaining_minutes,0,1440)+
+        input(ui("每小时人工成本（元）","Hourly cost (CNY)"),"cost",b?b.hourly_cost_cents/100:null,0,100000,0.01);
+      q('[data-do="dashboard:clear"]').hidden=!b;
+      host.oninput=()=>{
+        const draft=readBaseline();
+        const minutes=draft && (draft.manual_minutes-draft.remaining_minutes)*row.writes;
+        const raw=minutes * (draft?.hourly_cost_cents||0);
+        $("impact-result").textContent=draft?ui("本期 "+row.writes+" 单，预计节省 ",row.writes+" writes · estimated savings ")+
+          savedTime(minutes)+" · "+money(Math.sign(raw)*Math.round(Math.abs(raw)/60)):
+          ui("请填写三项数据，预览本期估算。","Fill all three inputs to preview the estimate.");
+        q('[data-do="dashboard:save"]').disabled=!draft;
+      };
+      host.oninput();
+    };
+    picker.onchange();
+  }
+  function readBaseline() {
+    const fields=all("#impact-inputs input");
+    if (fields.length!==3 || fields.some(el=>!el.validity.valid)) return null;
+    const [manual_minutes,remaining_minutes,cost]=fields.map(el=>el.valueAsNumber);
+    return {manual_minutes,remaining_minutes,hourly_cost_cents:Math.round(cost*100)};
+  }
+  async function saveBaseline(clear) {
+    const row=data.impact.rows.find(r=>r.workflow===Number($("impact-flow").value));
+    const baseline=clear?null:readBaseline();
+    if (!clear&&!baseline) return;
+    if (clear&&!fmConfirm(ui("清除此工作流的基准？以后将不再计入估算。","Clear this workflow baseline and exclude it from estimates?"))) return;
+    await api("/dashboard/baseline","PUT",{workflow:row.workflow,expected_revision:row.revision,baseline});
+    $("dialog").close();
+    await load();
+    $("surface").innerHTML=render();
+    bind();
+    q(".dash-impact")?.scrollIntoView({block:"nearest"});
+    notify(ui("业务基准已更新","Labor baseline updated"));
+  }
+  function exportImpact() {
+    const from=epoch=>new Date((epoch+data.offset)*1000).toISOString().slice(0,19).replace("T"," ");
+    const headers=ui("起始时间,截至时间,工作流编号,名称,成功写入,原每单分钟,现每单分钟,时薪元,节省分钟,预计节省元,基准更新时间",
+      "Start,End,Workflow ID,Name,Writes,Minutes before,Minutes after,Hourly CNY,Minutes saved,Estimated CNY,Updated").split(",");
+    downloadTable("forgemind-value-UTC8-"+from(data.now).slice(0,10),[headers,...data.impact.rows
+      .filter(r=>r.writes||r.baseline||data.workflow).map(r=>[from(data.start),from(data.now),r.workflow,r.name,r.writes,
+        r.baseline?.manual_minutes,r.baseline?.remaining_minutes,r.baseline?r.baseline.hourly_cost_cents/100:"",
+        r.minutes_saved,r.baseline?r.cost_saved_cents/100:"",r.updated?from(r.updated):""])]);
   }
   function render() {
     const period = day(0) + " – " + day(data.days - 1);
@@ -248,6 +349,7 @@ const dashboard = (() => {
     return `<div id="dash" class="page" translate="no">
       <header><div><h2>${ui("办理与执行概览","Workflow overview")}</h2><p class="desc">${scope} · ${period} · UTC+8</p></div>${filters()}</header>
       ${operations()}
+      ${impact()}
       ${metrics()}
       <div class="dash-overview">${data.totals.total ? trend() : noRuns}${backlog()}</div>
       ${data.totals.total ? failures() : ""}
@@ -293,6 +395,9 @@ const dashboard = (() => {
   async function action(a) {
     if (!a.startsWith("dashboard:")) return false;
     const [, field, value] = a.split(":");
+    if (field==="baseline") { estimateDialog(Number(value)); return true; }
+    if (field==="save" || field==="clear") { await saveBaseline(field==="clear"); return true; }
+    if (field==="export") { exportImpact(); return true; }
     const filters = q("#dash .dash-filters");
     filters.inert = true;
     try {

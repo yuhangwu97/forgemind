@@ -131,7 +131,7 @@ function pageActions() {
       `<span class="sm flex" id="saved">${dirty ? "未保存" : ""}</span>` +
       btn(ui("版本", "Versions"), "layers", "versions", "border", ui("版本管理", "Version history")) +
       btn(busy ? "运行中" : "试运行", "play", "run", "primary") +
-      (state.me.role === "admin" ? btn("发布", "upload", "publish", "border") : "")
+      (state.me.role === "admin" ? btn("发布", "upload", "publish", "border") : btn(ui("申请发布","Request release"),"upload","release-submit","border"))
     );
   if (tab === 11)
     return btn(ui("进入画布", "Open canvas"), "workflow", "nav:1", "border");

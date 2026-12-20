@@ -56,6 +56,8 @@
   font-size: 13px;
 }
 .fm-inbox .inbox-filters small { margin-left: auto; }
+.fm-inbox .inbox-filters .inbox-time-basis { flex: 1 0 100%; line-height: 1.6; }
+.fm-inbox .inbox-filters select { max-width: 100%; }
 .fm-inbox .inbox-warning {
   background: var(--wash);
   color: var(--ink);
@@ -115,10 +117,48 @@
 }
 .fm-inbox .inbox-person { grid-area: 1 / 2 / 3; }
 .fm-inbox .inbox-step { grid-area: 1 / 3 / 3; }
-.fm-inbox .inbox-entry button {
+.fm-inbox .inbox-actions {
   grid-area: 1 / 4 / 3;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fm-inbox .inbox-entry button {
   min-width: 88px;
   padding-inline: 10px;
+}
+.fm-inbox .inbox-elapsed { color: var(--ink); font-variant-numeric: tabular-nums; }
+.fm-inbox .inbox-actions .inbox-remind {
+  color: var(--blue);
+  font-size: 13px;
+  padding: 2px 8px;
+  height: auto;
+  min-height: 30px;
+  border: none;
+}
+.fm-inbox .inbox-reminder:not([hidden]) {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: 8px 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  background: var(--wash, var(--sub));
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: 8px;
+}
+.fm-inbox .inbox-reminder textarea {
+  flex: 1 0 100%;
+  width: 100%;
+  margin: 0;
+  padding: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.5;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  resize: vertical;
 }
 .fm-inbox .inbox-person small,
 .fm-inbox .inbox-step small {
@@ -255,7 +295,9 @@
   .fm-inbox .inbox-person { grid-area: 3 / 1 / 4 / -1; }
   .fm-inbox .inbox-person small { display: inline; margin-left: 8px; }
   .fm-inbox .inbox-step { grid-area: 4 / 1; }
-  .fm-inbox .inbox-entry button { grid-area: 4 / 2; min-height: 42px; }
+  .fm-inbox .inbox-actions { grid-area: 4 / 2; }
+  .fm-inbox .inbox-entry button, .fm-inbox .inbox-actions .inbox-remind { min-height: 42px; }
+  .fm-inbox .inbox-reminder textarea { min-height: 9em; }
   .fm-inbox .inbox-filters input { flex-basis: 100%; max-width: none; }
 }
 .review-path, .recovery {

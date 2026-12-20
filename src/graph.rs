@@ -14,6 +14,19 @@ pub struct Graph {
     pub nodes: Vec<Node>,
 }
 
+/// Logical path of a single read. A batch starts *at* a GET. Later reads
+/// must rebuild all arguments from the same input snapshot.
+pub(crate) struct ReadStep<'a> {
+    pub arguments: Option<&'a Node>,
+    pub query: &'a Node,
+    pub extract: Option<&'a Node>,
+}
+impl<'a> ReadStep<'a> {
+    pub fn next(&self) -> &'a str {
+        &self.extract.unwrap_or(self.query).next
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Node {
     pub id: String,
@@ -213,6 +226,7 @@ impl Action {
                     Op::LessThan | Op::GreaterThan => {
                         number(value)?;
                     }
+                    Op::MatchesField => check_variable(value)?,
                     Op::HasHits | Op::NotEmpty => {
                         ensure!(value.is_empty(), "has_hits 和 not_empty 不接受比较值")
                     }
@@ -308,6 +322,7 @@ fn check_variable(name: &str) -> Result<()> {
 pub enum Op {
     Contains,
     Equals,
+    MatchesField,
     LessThan,
     GreaterThan,
     HasHits,
@@ -327,6 +342,9 @@ impl Op {
         Ok(match self {
             Self::Contains => value.is_some_and(|v| text.contains(v)),
             Self::Equals => value == Some(text),
+            // The designer's rehearsal supplies two literal values. A live
+            // graph must resolve the two named variables first.
+            Self::MatchesField => !text.trim().is_empty() && value == Some(text),
             Self::LessThan => number(text)? < number(value.unwrap_or_default())?,
             Self::GreaterThan => number(text)? > number(value.unwrap_or_default())?,
             Self::HasHits => has_hits,
@@ -336,6 +354,138 @@ impl Op {
 }
 
 impl Graph {
+    fn only_parent(&self, id: &str) -> Result<&Node> {
+        let mut parents = self.nodes.iter().filter(|n| {
+            n.next == id || matches!(&n.action, Action::Branch { otherwise, .. } if otherwise == id)
+        });
+        let parent = parents.next().context("字段核对缺少上游节点")?;
+        ensure!(
+            parents.next().is_none(),
+            "字段核对的输入必须来自唯一的上游节点"
+        );
+        Ok(parent)
+    }
+
+    fn comparison_left(&self, id: &str) -> Result<&str> {
+        let Action::Template { text } = &self.only_parent(id)?.action else {
+            anyhow::bail!("核对前请先选择一个查询字段")
+        };
+        let pieces = parse(text)?;
+        let [Piece::Variable(name)] = pieces.as_slice() else {
+            anyhow::bail!("字段核对只支持一个查询字段，不支持拼接文本")
+        };
+        Ok(*name)
+    }
+
+    // A guard is meaningful only if its input fields are always available
+    // and there is no alternative path that reaches approval without it.
+    fn bypasses(&self, required: &str, target: &str) -> bool {
+        let mut seen = HashSet::new();
+        let mut pending = vec![self.start.as_str()];
+        while let Some(id) = pending.pop() {
+            if id == required || !seen.insert(id) {
+                continue;
+            }
+            if id == target {
+                return true;
+            }
+            if let Some(n) = self.nodes.iter().find(|n| n.id == id) {
+                pending.push(&n.next);
+                if let Action::Branch { otherwise, .. } = &n.action {
+                    pending.push(otherwise);
+                }
+            }
+        }
+        false
+    }
+
+    fn comparison_source(&self, name: &str, branch: &str) -> Result<&str> {
+        let mut mappings = self.nodes.iter().filter(|n| {
+            matches!(
+                &n.action, Action::Map { fields } if fields.iter().any(|f| f.name == name)
+            )
+        });
+        let mapping = mappings.next().context("核对字段已移除，请重新选择")?;
+        ensure!(
+            mappings.next().is_none() && !self.bypasses(&mapping.id, branch),
+            "核对字段必须在每条路径上来自同一个查询"
+        );
+        let Action::Tool { tool_id, method } = &self.only_parent(&mapping.id)?.action else {
+            anyhow::bail!("核对字段必须来自只读查询结果")
+        };
+        ensure!(method == "GET", "核对字段必须来自只读查询结果");
+        Ok(tool_id)
+    }
+
+    pub(crate) fn matches_field(&self, id: &str, right: &str, vars: &Variables) -> Result<bool> {
+        // Do not coerce null/false or a JSON object into an identifier.
+        // Numeric IDs can match the same decimal string, preserving zeroes
+        // in textual IDs. Whitespace and case are significant.
+        let identifier = |name: &str| match vars.get(name) {
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(n.to_string()),
+            _ => None,
+        };
+        let left = self.comparison_left(id)?;
+        match (identifier(left), identifier(right)) {
+            (Some(a), Some(b)) => Op::MatchesField.matches(&a, false, Some(&b)),
+            _ => Ok(false),
+        }
+    }
+
+    /// Stop at any control edge, external operation or data dependency. The
+    /// actual connection type is checked again before starting any request.
+    pub(crate) fn read_batch(&self, first: &str, limit: usize) -> Vec<ReadStep<'_>> {
+        let node = |id: &str| self.nodes.iter().find(|n| n.id == id);
+        let mut current = node(first);
+        let mut arguments = None;
+        let mut outputs = HashSet::new();
+        let mut tools = HashSet::new();
+        let mut group = vec![];
+        while let Some(query) = current {
+            let Action::Tool { method, tool_id } = &query.action else {
+                break;
+            };
+            if method != "GET" || !tools.insert(tool_id) {
+                break;
+            }
+            let extract = node(&query.next).filter(|n| matches!(n.action, Action::Map { .. }));
+            if let Some(Action::Map { fields }) = extract.map(|n| &n.action) {
+                outputs.extend(fields.iter().map(|f| f.name.as_str()));
+            }
+            let step = ReadStep {
+                arguments,
+                query,
+                extract,
+            };
+            let next = step.next();
+            group.push(step);
+            if group.len() >= limit {
+                break;
+            }
+            let Some(args) = node(next) else { break };
+            // Match the runtime's template parser, including spaces and
+            // repeated references. {{text}} always means the previous result.
+            let independent = |text: &str| {
+                parse(text).is_ok_and(|pieces| {
+                    pieces.iter().all(|p| match p {
+                        Piece::Text => false,
+                        Piece::Variable(name) => !outputs.contains(name),
+                        _ => true,
+                    })
+                })
+            };
+            match &args.action {
+                Action::Template { text } if independent(text) => (),
+                Action::Json { fields } if fields.iter().all(|f| independent(&f.value)) => (),
+                _ => break,
+            }
+            arguments = Some(args);
+            current = node(&args.next);
+        }
+        group
+    }
+
     pub fn uses_model(&self) -> bool {
         self.nodes.iter().any(|n| {
             matches!(
@@ -416,6 +566,27 @@ impl Graph {
                 "节点 {} 无法从起点到达",
                 node.id
             );
+            if let Action::Branch {
+                op: Op::MatchesField,
+                value,
+                otherwise,
+            } = &node.action
+            {
+                let left = self.comparison_left(&node.id)?;
+                let right = value.as_deref().context("请指定第二个核对字段")?;
+                ensure!(
+                    self.comparison_source(left, &node.id)?
+                        != self.comparison_source(right, &node.id)?,
+                    "请从两个不同的查询中选择要核对的字段"
+                );
+                ensure!(nodes.get(otherwise.as_str()).is_some_and(|n| n.next == "output"
+                    && matches!(&n.action, Action::Template { text } if !text.contains("{{"))),
+                    "字段不一致时必须结束办理并返回固定提示");
+                ensure!(
+                    approval.is_none_or(|target| !self.bypasses(&node.id, target)),
+                    "所有审批路径必须先通过字段核对"
+                );
+            }
         }
         Ok(())
     }

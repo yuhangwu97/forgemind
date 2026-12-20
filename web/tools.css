@@ -485,7 +485,50 @@ dialog:has(#connectorSource) {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
-  margin: 0 0 18px;
+  margin: 0 0 4px;
+}
+.managed-import {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+#managedSetup > .grant-fields,
+#managedSetup > .managed-active {
+  max-height: none;
+  overflow: visible;
+}
+.grant-fields p, .managed-active p {
+  margin: 6px 0 12px;
+}
+.grant-fields small, .managed-active small, .hub-more > small {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.6;
+}
+.managed-active {
+  padding: 12px;
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  background: var(--wash);
+}
+.managed-steps {
+  padding-inline-start: 22px;
+  line-height: 1.7;
+}
+.managed-steps li {
+  margin: 8px 0;
+}
+dialog:has(#managedSetup) {
+  width: min(580px, 94vw);
+}
+dialog:has(#managedSetup) .panelfoot {
+  flex-wrap: wrap;
+}
+@media (max-width: 520px) {
+  .grant-fields .tool-pair { display: block; }
 }
 .preset-cards button {
   display: grid;

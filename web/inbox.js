@@ -70,6 +70,16 @@ const businessInbox = (() => {
         year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
       })
     : "";
+  const waitSeconds = (r, now) => r.created > 0 && r.created <= now ? now - r.created : null;
+  function waitLabel(seconds) {
+    if (seconds == null) return t("请核对申请时间", "Check creation time");
+    const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
+    const days = Math.floor(hours / 24);
+    const duration = days ? t(`${days} 天 ${hours % 24} 小时`, `${days}d ${hours % 24}h`)
+      : hours ? t(`${hours} 小时 ${minutes % 60} 分`, `${hours}h ${minutes % 60}m`)
+        : minutes ? t(`${minutes} 分钟`, `${minutes}m`) : t("不足 1 分钟", "< 1m");
+    return t("已等待 ", "Waiting ") + duration;
+  }
   const pending = (o) => o.status === "pending_approval" || o.status === "running" || o.fulfillment?.remaining > 0;
   const actionable = (o) => !!(o.canReview || o.canReconcile ||
     (o.fulfillment?.remaining && (o.fulfillment.canTrack || o.fulfillment.canReceive)));
@@ -117,6 +127,7 @@ const businessInbox = (() => {
             : run.reviewer || (run.source === "api" ? t("已发布", "Published") : t("试运行", "Trial run")));
     return {
       type: "workflow", id: run.id, todo, active: !!run.can_recover || ["waiting", "processing"].includes(run.status),
+      waiting: run.status === "waiting", reviewerUnavailable: run.can_cancel,
       reconcile: run.can_recover, exception: !run.external_reference && (run.status === "failed" || accepted(run)),
       title: run.name, label: t("工作流", "Workflow"), number: "#" + run.id,
       summary, owner: run.owner, created: run.created, status: workflowStatus(run), next,
@@ -133,6 +144,7 @@ const businessInbox = (() => {
       : f ? t(`已收 ${f.received} 件`, `${f.received} received`) : "";
     return {
       type: "office", id: o.runId, todo, active: pending(o), reconcile: o.canReconcile,
+      waiting: o.status === "pending_approval",
       title: officeName(o), label: officeSource(o), number: f ? o.reference : o.requestId,
       shipping: !!(o.sku || f), incoming, late: overdue(f), receipt: incoming && f.canReceive, track: incoming && f.canTrack,
       summary: officeSummary(o), owner: o.owner, created: o.created, status: officeStatus(o),
@@ -435,6 +447,43 @@ const businessInbox = (() => {
     return panel;
   }
 
+  // Use only the run number. Titles, inputs, people and internal URLs stay in the inbox.
+  function reminder(item, actions, id) {
+    const caption = t("催办文案", "Reminder");
+    const toggle = element(actions, "button", "inbox-remind", caption);
+    toggle.type = "button";
+    toggle.setAttribute("aria-label", caption + " #" + id);
+    toggle.setAttribute("aria-expanded", "false");
+    const box = element(item, "div", "inbox-reminder");
+    box.hidden = true;
+    toggle.onclick = () => {
+      box.hidden = !box.hidden;
+      toggle.setAttribute("aria-expanded", String(!box.hidden));
+      if (box.hidden || box.hasChildNodes()) return;
+      const message = element(box, "textarea", "");
+      message.readOnly = true;
+      message.rows = 3;
+      message.setAttribute("aria-label", caption + " #" + id);
+      message.value = t(`您好，请在 ForgeMind 审批中心查看申请 #${id}，如需您审批，请核对后处理。若已处理，请忽略。谢谢！`,
+        `Please check request #${id} in your ForgeMind approval inbox. If it’s assigned to you, please review it. If already handled, please disregard. Thank you!`);
+      const copy = element(box, "button", "inbox-outline", t("复制文案", "Copy text"));
+      copy.type = "button";
+      const hint = element(box, "small", "", t("请核对当前审批人后自行发送。", "Check the current reviewer and send it yourself."));
+      hint.setAttribute("role", "status");
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(message.value);
+          hint.textContent = t("已复制，未发送。请核对当前审批人后自行发送。", "Copied. Nothing was sent. Check the reviewer before sending.");
+        } catch {
+          message.focus();
+          message.select();
+          hint.textContent = t("请按 Ctrl+C、⌘C 或长按复制，核对审批人后自行发送。",
+            "Use Ctrl+C, ⌘C or touch and hold to copy. Check the reviewer before sending.");
+        }
+      };
+    };
+  }
+
   function createList(me, onOpen) {
     const views = [
       ["all", t("全部", "All"), () => true],
@@ -445,8 +494,9 @@ const businessInbox = (() => {
       ["pending", t("未办结", "Open"), (r) => r.active],
       ["closed", t("已办结", "Closed"), (r) => !r.active],
     ];
-    let rows = [], query = "", type = "all", view = "all", page = 0;
-    let root, tabs, search, source, counter, list, pager, warning = "";
+    const supportsWait = (id) => ["all", "todo", "pending", "sent"].includes(id);
+    let rows = [], query = "", type = "all", view = "all", page = 0, hours = "";
+    let root, tabs, search, source, age, basis, counter, list, pager, warning = "";
 
     function button(parent, label, command, style = "") {
       const control = element(parent, "button", style, label);
@@ -455,7 +505,7 @@ const businessInbox = (() => {
       else if (command.startsWith("inbox:")) control.onclick = () => action(command);
       return control;
     }
-    function row(r) {
+    function row(r, now) {
       const item = element(list, "li", "inbox-entry");
       const text = element(item, "div", "inbox-subject");
       element(text, "span", "inbox-label", r.label);
@@ -465,6 +515,7 @@ const businessInbox = (() => {
       const who = element(item, "div", "inbox-person");
       element(who, "span", "", r.owner);
       element(who, "small", "", formatTime(r.created));
+      if (r.waiting) element(who, "small", "inbox-elapsed", waitLabel(waitSeconds(r, now)));
       const step = element(item, "div", "inbox-step");
       element(step, "span", r.late ? "failed" : r.todo ? "attention" : r.failed ? "failed" : "", r.status);
       if (r.next) element(step, "small", "", r.next);
@@ -474,8 +525,11 @@ const businessInbox = (() => {
         : r.reconcile ? t("核对回执", "Check receipt")
         : r.todo ? t("审核", "Review") : r.active ? t("查看进度", "Progress") : t("查看详情", "Details");
       const command = r.type === "office" ? "business-order:" + encodeURIComponent(r.id) : "review:" + r.id;
-      const control = button(item, label, command, r.todo ? "primary" : "inbox-outline");
+      const actions = element(item, "div", "inbox-actions");
+      const control = button(actions, label, command, r.todo ? "primary" : "inbox-outline");
       if (onOpen) control.onclick = () => onOpen(r, control);
+      if (r.type === "workflow" && r.waiting && !r.reviewerUnavailable && Number.isSafeInteger(r.id) && r.id > 0)
+        reminder(item, actions, r.id);
     }
     function draw() {
       if (!root?.isConnected) return;
@@ -486,16 +540,22 @@ const businessInbox = (() => {
       if (!hasShipping && view === "receiving") view = "all";
       if (!hasOffice && type === "office") source.value = type = "all";
       source.hidden = !hasOffice;
+      const now = Math.floor(Date.now() / 1000);
+      age.hidden = !supportsWait(view);
+      if (age.hidden) age.value = hours = "";
       search.placeholder = hasShipping
         ? t("搜索商品、供应商、单号或申请人", "Search applicant, SKU, ID or workflow")
         : t("搜索工作流、申请内容、编号或申请人", "Search workflow, request, ID or applicant");
       search.setAttribute("aria-label", search.placeholder);
       const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
       const hits = rows.filter((r) => (type === "all" || r.type === type) &&
-        tokens.every((term) => r.index.includes(term)));
+        tokens.every((term) => /^#\d+$/.test(term) ? r.number === term : r.index.includes(term)));
+      const timed = hours === "" ? hits : hits.filter((r) => r.waiting &&
+        (hours === "0" || waitSeconds(r, now) >= Number(hours) * 3600));
+      if (hours !== "") timed.sort((a, b) => (waitSeconds(b, now) ?? -1) - (waitSeconds(a, now) ?? -1));
       let filtered;
       views.forEach(([id, title, match], i) => {
-        const group = hits.filter(match);
+        const group = (supportsWait(id) ? timed : hits).filter(match);
         const control = tabs.children[i];
         control.hidden = (id === "receiving" && !hasShipping) || (id === "exceptions" && !needsCheck);
         control.textContent = title;
@@ -503,6 +563,10 @@ const businessInbox = (() => {
         control.setAttribute("aria-pressed", String(id === view));
         if (view === id) filtered = group;
       });
+      basis.hidden = hours === "" && !filtered.some((r) => r.waiting);
+      basis.textContent = (hours === "" ? "" : t("仅待审批，等待最久优先。", "Pending approvals only, oldest first. ")) +
+        t("从申请创建起计时，含之前各级审批和转交。按设备时间计算，刷新可更新。",
+          "Age starts at request creation and includes earlier steps and handoffs. Refresh to update using your device clock.");
       page = Math.max(0, Math.min(page, Math.ceil(filtered.length / pageSize) - 1));
       const from = page * pageSize;
       list.replaceChildren();
@@ -510,15 +574,16 @@ const businessInbox = (() => {
       counter.textContent = filtered.length
         ? t(`共 ${filtered.length} 项`, `${filtered.length} requests`)
         : t("共 0 项", "No requests");
-      for (const r of filtered.slice(from, from + pageSize)) row(r);
+      for (const r of filtered.slice(from, from + pageSize)) row(r, now);
       if (!filtered.length) {
         const empty = element(list, "li", "inbox-empty");
-        const message = type !== "all" || tokens.length
+        const message = hours !== "" ? t("当前筛选范围内没有达到所选等待时长的待审批申请。", "No pending approvals match this wait time and your filters.")
+          : type !== "all" || tokens.length
           ? t("没有匹配的申请。", "No matching requests.")
           : view === "todo" ? t("当前没有需要你处理的单据。", "Nothing needs your review right now.")
             : t("当前范围内暂无申请。", "No requests in this view.");
         element(empty, "span", "", message);
-        if (view !== "all" || type !== "all" || query)
+        if (view !== "all" || type !== "all" || query || hours !== "")
           button(empty, t("查看全部", "Show all"), "inbox:reset", "inbox-outline");
       }
       if (filtered.length > pageSize) {
@@ -549,11 +614,20 @@ const businessInbox = (() => {
         ["office", t("业务单据", "Business")], ["workflow", t("工作流", "Workflows")]])
         element(source, "option", "", title).value = key;
       source.value = type;
+      age = element(filters, "select", "inbox-age");
+      age.setAttribute("aria-label", t("审批时效", "Approval wait time"));
+      for (const [key, title] of [["", t("审批时效 · 不限", "Any wait time")],
+        ["0", t("待审批 · 等待最久优先", "Pending · Oldest first")],
+        ...[1, 4, 24, 72].map((h) => [String(h), t(`待审批 ≥ ${h} 小时`, `Pending ≥ ${h}h`)])])
+        element(age, "option", "", title).value = key;
+      age.value = hours;
       counter = element(filters, "small", "");
       counter.setAttribute("role", "status");
-      search.oninput = source.onchange = () => {
+      basis = element(filters, "small", "inbox-time-basis");
+      search.oninput = source.onchange = age.onchange = () => {
         query = search.value;
         type = source.value;
+        hours = age.value;
         page = 0;
         draw();
       };
@@ -571,6 +645,7 @@ const businessInbox = (() => {
       const [, name, id] = a.split(":");
       if (name === "reset") {
         search.value = query = "";
+        age.value = hours = "";
         source.value = type = view = "all";
         page = 0;
       } else if (name === "view" && views.some(([key]) => key === id)) {
@@ -595,6 +670,7 @@ const businessInbox = (() => {
       if (!views.some(([id]) => id === scope)) return;
       view = scope;
       query = "";
+      hours = "";
       type = "all";
       page = 0;
     }

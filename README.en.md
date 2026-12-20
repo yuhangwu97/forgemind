@@ -12,7 +12,9 @@
 
 **ForgeMind is a self-hosted AI workflow studio.** Describe the task, connect your documents and APIs, and inspect the steps on a canvas. Before a write, a reviewer can see the destination and the exact request. Approval lets the workflow continue. Rejection stops it.
 
-[Try the sales example →](https://yuhangwu97.github.io/forgemind/?lang=en#demo) The demo runs entirely in your browser with sample data. No account, install or model key required.
+[Try the contract check →](https://yuhangwu97.github.io/forgemind/?lang=en#demo) The demo runs entirely in your browser with sample data. No account, install or model key required.
+
+**Catch a mismatched contract before it reaches a reviewer.** Describe the process to the workflow advisor, choose the available operations and try two different project IDs with a positive service balance. The preview explains why the request stops, without calling either system. During a run, independent lookups can run in parallel. Editors can request release to a team and administrators can review the impact before publishing. [Walk through the contract example](docs/execution.md) (Chinese).
 
 **Follow one request across three systems.** Start with an incomplete brief and answer guided questions about lookups, conditions, field sources and reviewers. Route a qualifying request to the applicant’s manager, then require everyone on a joint review to sign. After delivery is created, carry its ID into a separately approved follow-up. Both receipts stay linked. The [guided setup](docs/designer.md#需求只说了一半也能继续) works without a model. The [connector catalog](docs/connectors.md) includes presets for Feishu, DingTalk, WeCom and three business services. Administrators supply credentials and access scopes.
 

@@ -424,14 +424,15 @@ window.connectorAction = (() => {
 // operation IDs, and the server rechecks every target independently.
 const connectorHub = (() => {
   const admin = () => state.me.role === "admin";
-  const available = (t) => !t.requires_token || t.has_token;
+  const available = (t) => !t.requires_token || (t.has_token && t.connection?.state !== "error");
   const read = (t) => t.method === "GET";
   const demo = (t) => orderPractice.isDemo(t) || !!dshTool(t)?.scenario;
   const reserved = (t) => demo(t) || !!dshTool(t);
   const origin = (t) => new URL(t.url).origin;
   const key = (t) => dshTool(t)?.scenario ? "dsh-demo"
     : t.preset === "department" ? origin(t) + " · WeCom"
-    : t.preset === "instance" ? origin(t) + " · DingTalk" : origin(t);
+    : t.preset === "instance" ? origin(t) + " · DingTalk"
+    : ["approval", "task", "create_task"].includes(t.preset) ? origin(t) + " · Feishu" : origin(t);
   const canProbe = (t) => !reserved(t) && read(t) && !t.mcp_tool;
   const checks = new Map();
   let selection = new Set(), previousScope, term = "", filter = "";
@@ -489,7 +490,60 @@ const connectorHub = (() => {
       ${Object.entries(presets()).map(([id, item]) =>
         `<button data-do="presetOpen:${id}">${I(item.icon, "blue")}
           <span><b>${item.name}</b><small>${item.caption}</small></span>${I("chevron-right", "muted")}</button>`).join("")}
-    </section>`;
+    </section><div class="managed-import">
+      <span>${ui("已有金蝶、用友或内部系统？", "Kingdee, Yonyou or another internal system?")}</span>
+      ${btn(ui("使用企业网关接入", "Connect a business gateway"), "", "erpGateway", "blue")}
+    </div>`;
+  }
+
+  // The two official credential fields are only sent to our server. It pins
+  // the grant host. An optional OAuth gateway must share the registered origin.
+  const identities = () => ({
+    feishu: ["App ID", "App Secret", ui("从飞书开放平台的企业自建应用获取，应用需已发布并开通所选权限。", "Use a published custom Feishu app with the required scopes.")],
+    dingtalk: ["AppKey", "AppSecret", ui("从钉钉开放平台的企业内部应用获取，需开通审批实例读取权限。", "Use a DingTalk internal app allowed to read approvals.")],
+    wecom: ["CorpID", "Secret", ui("填写企业 ID 和自建应用密钥，核对企业可信 IP 与部门可见范围。", "Use the corporation ID and app secret. Check trusted IPs and department access.")],
+    oauth2: ["Client ID", "Client Secret", ui("仅支持 OAuth 2.0 客户端凭据模式，使用 HTTP Basic。请核对网关归属。", "OAuth 2.0 client credentials with HTTP Basic only. Verify the gateway first.")],
+  });
+  function grantSystem(t) {
+    if (!t.requires_token || t.mcp_tool || reserved(t)) return "";
+    if (!t.preset) return "oauth2";
+    return Object.keys(identities()).find((k) => presets()[k]?.actions.includes(t.preset)) || "";
+  }
+  function appFields(system, host) {
+    const [id, secret, hint] = identities()[system];
+    const gateway = system === "oauth2"
+      ? field(ui("授权地址", "Token endpoint"),
+          select("grantURL", ["/oauth/token","/oauth2/token","/connect/token"].map((suffix)=>[host+suffix, host+suffix]), host+"/oauth/token")) +
+        field(ui("权限范围（可选）", "Scope (optional)"),
+          '<input id="grantScope" autocomplete="off" maxlength="512" spellcheck="false">', ui("多项权限用空格分隔。", "Separate scopes with spaces.")) : "";
+    return `<div class="grant-fields">
+      <p class="sm">${hint}</p>${gateway}
+      <div class="tool-pair">
+        ${field(id, '<input id="grantClient" autocomplete="off" spellcheck="false" maxlength="256">')}
+        ${field(secret, '<input id="grantSecret" type="password" autocomplete="new-password" spellcheck="false" maxlength="1024">')}
+      </div>
+      <small>${ui("保存时会向该系统申请访问令牌。凭据仅留在本次服务内存，调用时按需续期，重启后需重新授权。", "Saving requests an access token. Credentials stay in process memory and refresh on demand. Reconnect after restart.")}</small>
+      </div>`;
+  }
+  function grantInput() {
+    const client_id=$("grantClient").value.trim(), client_secret=$("grantSecret").value;
+    if (!client_id || !client_secret || /\s/.test(client_secret))
+      throw Error(ui("请填写应用标识和密钥，密钥不能有空格或换行。", "Enter both app credentials. Avoid spaces and line breaks in the secret."));
+    const grant={client_id,client_secret};
+    if ($("grantURL")) {grant.token_url=$("grantURL").value; grant.scope=$("grantScope").value.trim();}
+    $("grantSecret").value="";
+    return grant;
+  }
+  function authOptions(system, family) {
+    const manual=field(family.grant + ui("（可稍后设置）", " (optional)"),
+      '<input id="presetToken" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096">',
+      family.help + ui(" 请勿在此填写应用密钥。令牌仅留在内存中，失效或重启后需更新。", " Do not enter an app secret here. Tokens stay in memory until restart.")) +
+      `<p class="sm">${ui("只登记操作，不访问业务系统。", "Registers the actions without calling the system.")}</p>`;
+    if (!system.fixed) return manual;
+    return field(ui("如何连接", "Connection method"), select("grantMode", [
+      ["app", ui("企业应用授权 · 自动续期", "Enterprise app · auto-renew")],
+      ["manual", ui("使用已有令牌或稍后授权", "Use a token or set up later")]
+    ],"app")) + `<div id="appFields">${appFields(system.id,system.origin)}</div><div id="manualFields" hidden>${manual}</div>`;
   }
 
   const drafts = new WeakMap();
@@ -522,10 +576,7 @@ const connectorHub = (() => {
           ${id === "wecom" ? field(ui("允许团队查询的部门编号", "Department IDs your team may query"),
             '<input id="presetDepartments" autocomplete="off" maxlength="1100" spellcheck="false" placeholder="8, 12">',
             ui("最多 64 个正整数，以逗号或空格分隔。此列表对设计者和使用该字段的申请人可见，保存后不能扩大范围。", "Up to 64 positive integers, separated by commas or spaces. Designers and applicants who use this field can see the list. The scope is fixed once saved.")) : ""}
-          ${field(family.grant + ui("（可稍后设置）", " (optional)"),
-            '<input id="presetToken" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096">',
-            family.help + ui(" 请勿填写应用密钥。令牌只保存在运行内存中，过期或重启后需更新。", " Do not enter app secrets. In memory only. Renew after expiry or restart."))}
-          <p class="sm">${ui("保存后团队可使用这些操作。本次不访问外部系统，也不验证令牌。", "Saving makes these actions available to the team. No external calls or token verification yet.")}</p>
+          ${authOptions(system, family)}
         </div>
       </section>`,
       cancel() + btn(ui("查看已接入操作", "Show existing"), "", "presetExisting", "border")
@@ -562,10 +613,19 @@ const connectorHub = (() => {
     q('#dialog [data-do="presetSave"]').hidden = !available.length;
     q('#dialog [data-do="presetExisting"]').hidden = available.length === boxes.length;
   }
+  document.addEventListener("close", (event)=>{
+    if(event.target.id==="dialog" && !event.target.open)
+      for(const input of event.target.querySelectorAll('input[type="password"]')) input.value="";
+  }, true);
   document.addEventListener("input", (event) => {
     const el = event.target;
     if (!el.closest("#presetSetup")) return;
     q("#dialog .dialogError")?.remove();
+    if (el.id === "grantMode") {
+      $("appFields").hidden=el.value!=="app";
+      $("manualFields").hidden=el.value==="app";
+      $("presetToken").value=$("grantSecret").value="";
+    }
     if (el.id === "presetOrigin") $("presetToken").value = "";
     if (el.id === "presetOrigin" || el.name === "presetPick") refreshPreset();
   });
@@ -589,13 +649,14 @@ const connectorHub = (() => {
     if (system.id === "wecom" && (!department_ids.length || department_ids.length > 64 ||
       new Set(department_ids).size !== department_ids.length || department_ids.some((v) => !/^[1-9][0-9]{0,14}$/.test(v))))
       throw Error(ui("请填写 1 至 64 个不同的正整数部门编号，每个最多 15 位，不能以 0 开头。", "Enter 1–64 distinct department IDs, each 1–15 digits with no leading zero."));
-    const token = $("presetToken").value.trim();
+    const application = $("grantMode")?.value === "app" ? grantInput() : undefined;
+    const token = application ? "" : $("presetToken").value.trim();
     $("presetToken").value = "";
-    const controls = all("#dialog button:enabled,#dialog input:enabled");
+    const controls = all("#dialog button:enabled,#dialog input:enabled,#dialog select:enabled");
     controls.forEach((el) => { el.disabled = true; });
     let result;
     try {
-      result = await api("/tools/presets", "POST", { system: system.id, actions, origin: url, assignee, token, department_ids });
+      result = await api("/tools/presets", "POST", { system: system.id, actions, origin: url, assignee, token, department_ids, application });
     } finally {
       controls.forEach((el) => { el.disabled = false; });
     }
@@ -605,7 +666,7 @@ const connectorHub = (() => {
     await navigate(6);
     const installed = result.tools.map((op) => registeredTool(op.id)).filter(Boolean);
     if (!installed.length) return;
-    if (!token) {
+    if (!token && !application) {
       term = $("hubSearch").value = url;
       refreshRows();
       return notify(ui("已登记。设置令牌后即可验证查询和设计流程。", "Registered. Add a token before checking or designing."));
@@ -642,8 +703,10 @@ const connectorHub = (() => {
       resetFilter();
     }
     for (const t of [...selection]) if (!registeredTool(t)) selection.delete(t);
-    // A refresh may have changed the token even when has_token stayed true.
+    // The server clears these process-local checks when the binding changes.
     checks.clear();
+    for (const t of tools) if (t.last_probe)
+      checks.set(t.id, { ...t.last_probe, time:date(t.last_probe.checked_at) });
     const choices = [
       ["", ui("全部操作", "All actions")], ["read", ui("查询", "Lookups")],
       ["write", ui("审批后写入", "Reviewed writes")],
@@ -651,7 +714,6 @@ const connectorHub = (() => {
       ["failed", ui("验证未通过", "Check failed")],
       ["chosen", ui("已勾选", "Selected")], ["demo", ui("本地模拟", "Simulations")],
     ];
-    if (filter === "failed") filter = "";
     const placeholder = ui("搜索系统、操作或用途", "Search systems and actions");
     return `<section id="connectionCatalog">
       ${admin() ? presetCards() : ""}
@@ -696,7 +758,7 @@ const connectorHub = (() => {
       case "read": return read(t);
       case "write": return !read(t);
       case "missing": return !available(t);
-      case "failed": return checks.get(t.id)?.ok === false;
+      case "failed": return t.connection?.state === "error" || checks.get(t.id)?.ok === false;
       case "chosen": return selection.has(t.id);
       case "demo": return demo(t);
       default: return true;
@@ -722,7 +784,7 @@ const connectorHub = (() => {
           </div>
           ${editable ? `<div class="hub-actions">
             ${btn(ui("系统名称", "Name system"), "", "hubName:" + t.id)}
-            ${tokens.length > 1 ? btn(ui("批量授权", "Manage access"), "", "hubGrant:" + t.id, "blue") : ""}
+            ${tokens.length > 1 ? btn(ui("批量设置令牌", "Batch tokens"), "", "hubGrant:" + t.id) : ""}
           </div>` : ""}
         </header>
         ${rows.sort((a,b) => Number(read(b)) - Number(read(a))).map(row).join("")}
@@ -752,7 +814,7 @@ const connectorHub = (() => {
     const granted = available(t);
     const check = checks.get(t.id);
     const badge = read(t) ? ui("查询", "Lookup") : ui("审批后写入", "Reviewed write");
-    const auth = !granted ? ui("待授权", "Token needed") : t.requires_token ? ui("已设令牌", "Token set")
+    const auth = t.connection ? toolAuth(t) : !granted ? ui("待授权", "Token needed") : t.requires_token ? ui("已设令牌", "Token set")
       : dshTool(t)?.appId ? ui("按申请人授权", "Requester access") : "";
     return `<article class="hub-row">
       <div class="hub-data">
@@ -765,13 +827,17 @@ const connectorHub = (() => {
         ${check ? probeSummary(check) : ""}
       </div>
       <div class="hub-actions">
-        ${admin() && t.requires_token ? btn(t.has_token ? "更新令牌" : "设置令牌", "", "toolToken:" + t.id, "blue") : ""}
+        ${admin() && t.requires_token ? grantSystem(t)
+          ? btn(t.connection ? ui("管理授权", "Manage access") : ui("连接授权", "Authorize"), "", "hubConnect:" + t.id, "blue")
+          : btn(t.has_token ? "更新令牌" : "设置令牌", "", "toolToken:" + t.id, "blue") : ""}
         ${admin() && canProbe(t) && granted ? btn(ui("验证查询", "Check lookup"), "activity", "hubProbe:" + t.id, "border") : ""}
         ${!admin() && !granted ? `<small>${ui("请联系管理员授权", "Ask an admin for access")}</small>` : ""}
       </div>
       <div class="hub-more">
         ${t.description ? `<p class="muted" translate="no">${esc(t.description)}</p>` : ""}
         ${t.preset === "create_task" ? `<small>${ui("指派给", "Assign to")} <code>${esc(t.request_schema.body.properties.assignee.const)}</code></small>` : ""}
+        ${t.connection ? grantInfo(t) : ""}
+        ${check && !check.ok ? `<small class="error">${esc(diagnosis(check))}</small>` : ""}
         ${fieldHint(t)}
         <details><summary>${ui("操作详情", "Action details")}</summary>
           ${toolInfo(t)}<small>工具 ID　<code>${esc(t.id)}</code></small>
@@ -830,6 +896,59 @@ const connectorHub = (() => {
       cancel() + btn(ui("保存名称", "Save"), "check", "hubSaveName:" + t.id, "primary"),
     );
   }
+  function grantInfo(t) {
+    const c=t.connection;
+    const check=c.checked_at ? ui("上次授权检查 ", "Last authorization check ")+date(c.checked_at) : "";
+    const shares=ui(`${c.shared_actions} 项操作共用`, `${c.shared_actions} actions share access`);
+    return `<small>${esc([check,shares].filter(Boolean).join(" · "))}</small>`;
+  }
+  function connectDialog(t) {
+    const system=grantSystem(t);
+    if(!system) throw Error(ui("此操作不支持应用授权", "This action does not support app credentials."));
+    const list=tools.filter((op)=>grantSystem(op)===system && origin(op)===origin(t));
+    const choose = list.map((op)=>`<label class="tool-check">
+        <input type="checkbox" name="managedPick" value="${op.id}" ${t.id===op.id?"checked":""}>
+        <span translate="no">${esc(op.name)} · ${esc(toolAuth(op))}
+          <code>${esc(op.method+" "+op.url)}</code></span></label>`).join("");
+    const active=t.connection ? `<div class="managed-active">
+      <b translate="no">${esc(t.name)} · ${esc(toolAuth(t))}</b>
+      ${grantInfo(t)}
+      <p>${ui("检查会向授权服务申请令牌，影响所有共用此授权的操作。不会发起查询或写入。", "Check access requests a token for every action on this grant. It does not query or write business data.")}</p>
+      ${btn(ui("检查并续期", "Check access"),"activity","hubRefreshConnection:"+t.id,"border")}
+      </div>` : "";
+    showDialog(ui("管理授权","Manage access")+" · "+esc(systemName(t)),
+      `<section id="managedSetup" class="hub-grant">
+        <code class="hub-origin">${esc(origin(t))}</code>${active}
+        <b>${ui("使用企业应用连接","Connect with an enterprise app")}</b>
+        <p>${ui("勾选共用此授权的操作。验证成功后，仅替换勾选项的原授权。", "Select which actions should share this grant. Only those are replaced on successful authorization.")}</p>
+        <div>${choose}</div>${appFields(system,origin(t))}
+      </section>`,
+      btn(t.has_token ? ui("手动令牌或撤销本项", "Token or disconnect") : ui("使用现有令牌", "Use a token"), "", "toolToken:"+t.id) +
+      cancel()+btn(ui("授权所选操作", "Authorize selected"),"check","hubSaveConnection:"+t.id,"primary"));
+  }
+  async function manageConnection(t, force) {
+    const root=$("managedSetup");
+    const tool_ids=all('#managedSetup input[name="managedPick"]:checked').map(el=>el.value);
+    if(!force && (tool_ids.length<1 || tool_ids.length>64)) throw Error(ui("请勾选 1 至 64 个操作。","Select 1–64 actions."));
+    const system=grantSystem(t);
+    const body=force ? undefined : {system,tool_ids,application:grantInput()};
+    const controls=all("#dialog button:enabled,#dialog input:enabled,#dialog select:enabled");
+    controls.forEach((el)=>{el.disabled=true;});
+    q("#dialog .dialogError")?.remove();
+    let result;
+    try {
+      result=await api(force?"/tools/"+t.id+"/refresh":"/tools/connection",force?"POST":"PUT",body);
+    } finally {
+      controls.forEach((el)=>{el.disabled=false;});
+    }
+    if(!root?.isConnected || !$("dialog").open) return;
+    $("dialog").close();
+    resetFilter();
+    await navigate(6);
+    notify(ui(`已确认 ${result.connection.shared_actions} 项操作的应用授权。数据权限请单独验证。`,
+      `Confirmed app credentials for ${result.connection.shared_actions} actions. Check data access separately.`));
+  }
+
   function grantDialog(t) {
     const targets = tools.filter((op) => key(op) === key(t) && op.requires_token);
     showDialog(
@@ -909,6 +1028,7 @@ const connectorHub = (() => {
     if (status >= 300 && status < 400) return ui("系统要求跳转。请改用最终地址并重新登记。", "Redirect blocked. Register the final endpoint.");
     if (status >= 500) return ui("业务系统暂时异常，请联系维护人员。", "The system reported an error. Contact its operator.");
     return ({
+      authorization: ui("访问令牌已失效，请检查应用授权。", "Access token expired. Check application credentials."),
       transport: ui("请求失败或超时，请检查地址、证书和服务状态。", "Connection failed or timed out. Check the address, certificate and service."),
       pending: ui("系统已受理，尚未确认查询结果。", "The system accepted the request. The result is pending."),
       business: ui("业务系统返回失败，请核对测试数据和权限。", "The system reported a business error. Check the record and permissions."),
@@ -949,7 +1069,7 @@ const connectorHub = (() => {
       output.textContent = "";
     }
     if (!output.isConnected || !$("dialog").open || !$("hubResults")) return;
-    const check = { ...result, time: new Date().toLocaleTimeString(fmLang === "en" ? "en-GB" : "zh-CN", { hour12: false }) };
+    const check = { ...result, time: date(result.checked_at) };
     checks.set(t.id, check);
     refreshRows();
     const fields = check.declared_fields && check.http_status === 200
@@ -957,7 +1077,16 @@ const connectorHub = (() => {
     output.innerHTML = probeSummary(check) + `<small> · ${check.ms} ms${fields}</small><p>${diagnosis(check)}</p>`;
   }
   async function action(action, id) {
-    if (admin() && action === "presetOpen") {
+    if (admin() && action === "erpGateway") {
+      showDialog(ui("接入企业网关", "Connect a gateway"),
+        `<p class="story">${ui("适用于金蝶、用友或其他已有企业网关的系统。请让管理员提供本企业的 OpenAPI 文档和沙箱授权，产品版本与企业配置由网关处理。", "For Kingdee, Yonyou or another system behind your gateway. Ask your admin for its OpenAPI document and sandbox credentials. The gateway handles product-specific details.")}</p>
+        <ol class="managed-steps">
+        <li>${ui("导入网关文档，先选择查询，确认返回字段与可访问数据。", "Import the gateway definition, starting with a read operation. Confirm fields and scope.")}</li>
+        <li>${ui("勾选需要令牌，导入后点「连接授权」。可用服务令牌或同源 OAuth 2.0 客户端凭据。", "Enable token authentication, then choose Authorize. Use a service token or same-origin OAuth 2.0 client credentials.")}</li>
+        <li>${ui("用沙箱编号验证查询，再用所选操作设计流程。需要写入时单独开通权限并配置审批。", "Check a sandbox record, then design with the selected actions. Enable writes separately and require approval.")}</li>
+        </ol>`,
+        cancel() + btn("导入 OpenAPI","import","openApi","primary"));
+    } else if (admin() && action === "presetOpen") {
       await openPreset(id);
     } else if (admin() && action === "presetSave") {
       await installPreset();
@@ -984,6 +1113,9 @@ const connectorHub = (() => {
       if (!t || !admin() || reserved(t)) throw Error(ui("操作不可用。", "Action unavailable."));
       switch (action) {
         case "hubName": nameDialog(t); break;
+        case "hubConnect": connectDialog(t); break;
+        case "hubSaveConnection": await manageConnection(t,false); break;
+        case "hubRefreshConnection": await manageConnection(t,true); break;
         case "hubSaveName":
           await api("/tools/system", "PUT", { tool_id: id, origin: origin(t), name: $("hubName").value.trim() });
           $("dialog").close();

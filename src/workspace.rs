@@ -15,7 +15,7 @@ pub struct StateFilter {
     scope: Option<String>,
 }
 
-fn workflows(db: &Connection) -> Result<Vec<Value>> {
+fn workflows(db: &Connection, admin: bool, who: &str) -> Result<Vec<Value>> {
     let tools = crate::tools::catalog(db)?;
     let mut stmt = db.prepare(
         "SELECT id, version, flow, json_extract(published,'$.version'),
@@ -29,6 +29,7 @@ fn workflows(db: &Connection) -> Result<Vec<Value>> {
     while let Some(row) = rows.next()? {
         let flow: Flow = serde_json::from_str(&row.get::<_, String>(2)?)?;
         let mut entry = json!({
+            "release":crate::release::describe(db,row.get(0)?,row.get(1)?,admin,who)?,
             "id": row.get::<_, i64>(0)?,
             "version": row.get::<_, i64>(1)?,
             "yaml": serde_yaml_ng::to_string(&flow)?,
@@ -119,11 +120,11 @@ pub async fn state(State(app): State<App>, Query(filter): Query<StateFilter>) ->
                 let waiting: i64 = tx.query_row(
                     "SELECT count(*) FROM runs WHERE json_extract(data,'$.status')='waiting'
                      AND (?1 IS NULL OR owner=?1)",
-                    [owner],
+                    [owner.as_deref()],
                     |r| r.get(0),
                 )?;
                 snapshot["waiting"] = json!(waiting);
-                snapshot["flows"] = Value::Array(workflows(&tx)?);
+                snapshot["flows"] = Value::Array(workflows(&tx,admin,owner.as_deref().unwrap_or("admin"))?);
                 if admin && team {snapshot["groups"]=json!(crate::directory::groups(&tx)?);}
                 let mut reviewers = Vec::new();
                 if team {

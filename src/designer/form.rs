@@ -7,7 +7,7 @@ use crate::{
     practice,
     tools::parameters,
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -15,6 +15,10 @@ use std::collections::{HashMap, HashSet};
 #[derive(Serialize)]
 pub(super) struct Field {
     pub name: String,
+    // Independent systems may both ask for "id". Give the caller distinct
+    // input names without changing either connector's parameter name.
+    #[serde(skip)]
+    pub parameter: Option<String>,
     #[serde(rename = "type")]
     kind: String,
     pub tool_id: String,
@@ -47,6 +51,7 @@ fn text_field(t: &Tool) -> Field {
     };
     Field {
         name: name.to_owned(),
+        parameter: None,
         kind: "string".into(),
         tool_id: t.id.clone(),
         required: true,
@@ -55,7 +60,7 @@ fn text_field(t: &Tool) -> Field {
     }
 }
 
-// A grouped request with duplicate field names or an array at its root
+// A single grouped request with duplicate field names or an array at its root
 // cannot be represented by a flat form. Keep its original JSON editor.
 fn fields(t: &Tool) -> Option<Vec<Field>> {
     let Some(schema) = &t.request_schema else {
@@ -84,6 +89,7 @@ fn fields(t: &Tool) -> Option<Vec<Field>> {
             }
             fields.push(Field {
                 name: name.clone(),
+                parameter: None,
                 kind: child["type"].as_str()?.into(),
                 tool_id: t.id.clone(),
                 required: group == "path"
@@ -96,6 +102,26 @@ fn fields(t: &Tool) -> Option<Vec<Field>> {
         }
     }
     Some(fields)
+}
+
+fn separate_inputs(fields: &mut [Field]) -> Result<()> {
+    let reserved: HashSet<_> = fields.iter().map(|f| f.name.clone()).collect();
+    let mut seen = HashSet::new();
+    for f in fields {
+        if !seen.insert(f.name.clone()) {
+            let mut number = 2;
+            loop {
+                let alias = format!("{}_{number}", f.name);
+                if !reserved.contains(&alias) && seen.insert(alias.clone()) {
+                    f.parameter = Some(std::mem::replace(&mut f.name, alias));
+                    break;
+                }
+                number += 1;
+            }
+        }
+        parameters::field_name(&f.name)?;
+    }
+    Ok(())
 }
 
 impl Form {
@@ -148,15 +174,7 @@ impl Form {
 
     pub fn prepare_mapping(&mut self) -> Result<()> {
         self.fields.retain(|f| f.required);
-        let mut seen = HashSet::new();
-        for f in &self.fields {
-            parameters::field_name(&f.name)?;
-            ensure!(
-                seen.insert(&f.name),
-                "多个步骤需要参数 {}，请在画布指定来源 / Multiple inputs share a name",
-                f.name
-            );
-        }
+        separate_inputs(&mut self.fields)?;
         self.flatten();
         Ok(())
     }
@@ -238,21 +256,16 @@ pub(crate) fn input_form(flow: &Flow, tools: &[Tool]) -> Option<Value> {
     let mut result = Vec::new();
     for (i, input) in inputs.iter().enumerate() {
         let field = fields_by_var.remove(&variable(&input.name))?;
-        if input.name != format!("input_{}", i + 1)
-            || input.pointer != format!("/{}", field.name.replace('~', "~0").replace('/', "~1"))
-            || !field.required
-        {
+        if input.name != format!("input_{}", i + 1) || !field.required {
             return None;
         }
         result.push(field);
     }
+    separate_inputs(&mut result).ok()?;
     if !fields_by_var.is_empty()
-        || result
-            .iter()
-            .map(|field| &field.name)
-            .collect::<HashSet<_>>()
-            .len()
-            != result.len()
+        || inputs.iter().zip(&result).any(|(input, field)| {
+            input.pointer != format!("/{}", field.name.replace('~', "~0").replace('/', "~1"))
+        })
     {
         return None;
     }

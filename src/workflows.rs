@@ -157,6 +157,8 @@ async fn remove_flow(State(app): State<App>, Path(id): Path<i64>, Json(r): Json<
 
 #[derive(Deserialize)]
 struct Publish {
+    review_id: Option<i64>,
+    expected_pending: Option<(i64, i64)>,
     audience: Option<crate::directory::Audience>,
     handoff_only: Option<bool>,
     handoff: Option<crate::directory::Handoff>,
@@ -169,11 +171,15 @@ struct Publish {
 }
 
 async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<Publish>) -> Reply {
+    let reviewer = crate::auth::principal();
     let default = app.provider.read().await.clone();
     let keys = app.tool_keys.clone().read_owned().await;
     let n = app
         .db(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(seen)=input.expected_pending {
+                ensure!(seen==crate::release::pending_work(&tx,id)?, "在途申请已变化，请刷新后核对再发布 / Open requests changed. Refresh before publishing.");
+            }
             let provider = if input.enabled {
                 let Some((raw,route)) = tx.query_row(
                     "SELECT flow,provider_route FROM workflows WHERE id=? AND version=?",
@@ -195,6 +201,7 @@ async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<
                 if input.expected_provider.is_some_and(|current| current != selected.provider) {
                     return Ok(0);
                 }
+                crate::release::approve(&tx,id,input.review_id,&reviewer)?;
                 Some(selected.provider)
             } else { None };
             let sql = "UPDATE workflows SET published = CASE WHEN ?1
@@ -215,7 +222,8 @@ async fn publish(State(app): State<App>, Path(id): Path<i64>, Json(input): Json<
                     input.expected_revision,input.handoff_only
                 ],
             )?;
-            if n==1 && input.enabled {
+            if n==0 {return Ok(0)}
+            if input.enabled {
                 if let Some(p)=&input.audience {crate::directory::save_audience(&tx,id,p)?;}
                 if let Some(h)=input.handoff {
                     tx.execute("UPDATE workflows SET published=json_set(published,'$.handoff',json(?)) WHERE id=?", params![serde_json::to_string(&h)?,id])?;

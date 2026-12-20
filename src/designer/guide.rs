@@ -19,6 +19,8 @@ pub(super) struct Answers {
     pub filter: Option<Filter>,
     pub bindings: Option<Vec<Binding>>,
     pub review_confirmed: bool,
+    pub advised: bool,
+    pub all_requests: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
@@ -42,6 +44,8 @@ pub(super) struct Rule {
     pub source: Source,
     pub op: Op,
     pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare: Option<Source>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -78,7 +82,9 @@ pub(super) fn before_matching(q: &Request, candidates: &[Tool]) -> Result<Option
             q.answers.operations.is_none()
                 && q.answers.filter.is_none()
                 && q.answers.bindings.is_none()
-                && !q.answers.review_confirmed,
+                && !q.answers.review_confirmed
+                && !q.answers.advised
+                && !q.answers.all_requests,
             "请开启引导后再提交选择 / Enable guided mode before submitting answers"
         );
         return Ok(None);
@@ -107,6 +113,8 @@ pub(super) fn before_matching(q: &Request, candidates: &[Tool]) -> Result<Option
             "读取",
             "获取",
             "查订单",
+            "只需要主管审批",
+            "仅需主管审批",
             "仅审批",
             "只审批",
             "仅审核",
@@ -129,9 +137,19 @@ pub(super) fn before_matching(q: &Request, candidates: &[Tool]) -> Result<Option
         || candidates.is_empty()
             && !has(&s, intent::KB)
             && !has(&s, intent::GENERATE)
-            && !has(&s, &["仅审批", "只审批", "仅审核", "review only"])
+            && !has(
+                &s,
+                &[
+                    "只需要主管审批",
+                    "仅需主管审批",
+                    "仅审批",
+                    "只审批",
+                    "仅审核",
+                    "review only",
+                ],
+            )
         || write && candidates.iter().all(|t| t.method == "GET")
-        || candidates.iter().filter(|t| t.method != "GET").count() > 1
+        || write && candidates.iter().filter(|t| t.method != "GET").count() > 1
     {
         return Ok(Some(operations(q, candidates, "")));
     }
@@ -212,7 +230,11 @@ pub(super) fn options(q: &Request, plan: &Plan<'_>) -> Result<Options> {
                     source,
                 });
             }
+            if !any && t.method == "GET" && q.answers.bindings.is_none() {
+                result.ambiguous = true;
+            }
             if !any
+                && t.method != "GET"
                 && !(i + 1 == plan.tools.len()
                     && (q.answers.filter.is_some() || plan.condition.is_some()))
                 && !outputs(previous).iter().any(|p| key(leaf(p)) == "found")
@@ -241,7 +263,25 @@ pub(super) fn options(q: &Request, plan: &Plan<'_>) -> Result<Options> {
             result.can_filter && (1..=4).contains(&filter.rules.len()),
             "请选择查询及后续动作，最多 4 个条件 / Add a query and an action, with 1–4 conditions"
         );
+        let declared = |s: &Source| {
+            plan.tools.iter().any(|t| {
+                t.id == s.tool_id && t.method == "GET" && outputs(t).contains(&s.pointer.as_str())
+            })
+        };
         for rule in &filter.rules {
+            if matches!(rule.op, Op::MatchesField) {
+                ensure!(
+                    !filter.any
+                        && rule.value.is_empty()
+                        && declared(&rule.source)
+                        && rule.compare.as_ref().is_some_and(|other| other.tool_id
+                            != rule.source.tool_id
+                            && declared(other)),
+                    "关联核对须选两个不同查询的返回字段，并要求全部条件满足 / Compare fields from two reads and require all rules"
+                );
+                continue;
+            }
+            ensure!(rule.compare.is_none(), "普通条件请填写比较值");
             ensure!(
                 result.sources.contains(&rule.source)
                     && matches!(
@@ -326,7 +366,8 @@ pub(super) fn after_matching(
     };
     if plan.approval
         && !q.answers.review_confirmed
-        && ((writing && q.stages.is_empty() && !has(&s, intent::REVIEW))
+        && ((writing && q.answers.advised)
+            || (writing && q.stages.is_empty() && !has(&s, intent::REVIEW))
             || (levels > 1 && q.stages.len() < levels)
             || (manager
                 && !q
@@ -357,6 +398,7 @@ pub(super) fn after_matching(
                 .rfind(|t| t.method == "GET")
                 .is_none_or(|t| compare_path(q, t, &outputs(t)).is_err());
         if unclear
+            || (q.answers.advised && condition)
             || external_approval
             || intent::threshold(&s).is_err()
             || !condition && intent::needs_threshold(&s)
@@ -372,7 +414,15 @@ pub(super) fn after_matching(
                     "才提交",
                     "时才",
                     "含有",
+                    "同一项目",
+                    "同一客户",
+                    "编号一致",
+                    "属于同一",
                     "符合要求",
+                    "只给",
+                    "只有",
+                    "还有剩余",
+                    "符合时",
                     "满足要求",
                     "达标时",
                     "不为空",
@@ -401,6 +451,11 @@ pub(super) fn after_matching(
             )
         {
             return Ok(question("conditions"));
+        }
+        if q.answers.advised && options.can_filter && !q.answers.all_requests {
+            let mut step = question("conditions").unwrap();
+            step["clarification"]["optional"] = json!(true);
+            return Ok(Some(step));
         }
     }
     if q.answers.bindings.is_none()

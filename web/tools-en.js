@@ -1,6 +1,18 @@
 "use strict";
 
 Object.assign(window.fmEnglish, {
+  "请检查应用标识和应用密钥，不能包含空格或换行": "Check the app ID and secret. Use visible characters without spaces or line breaks.",
+  "授权未通过，请核对应用标识、密钥、授权范围和企业网络限制": "Check the app ID, secret, scopes and enterprise network restrictions.",
+  "续期失败，请稍后重试或重新连接企业应用": "Renewal failed. Try again later or reconnect the app.",
+  "授权回执缺少有效期或时效过短": "The token is missing its lifetime or expires too soon.",
+  "连接授权服务失败，请检查网络、证书和授权地址": "Check the network, TLS certificate and authorization endpoint.",
+  "工具未配置令牌，请在连接器中心授权": "Authorize this operation in Connectors.",
+  "授权已变更，请重新核对": "Access changed. Review the connection again.",
+  "授权地址须与业务操作同源，路径为 /oauth/token、/oauth2/token 或 /connect/token": "Use the action origin with /oauth/token, /oauth2/token or /connect/token.",
+  "授权范围应为以单个空格分隔的权限名称": "Use single spaces between scopes.",
+  "授权服务未返回有效凭据": "The authorization service did not return valid credentials.",
+  "授权回执缺少有效的访问令牌": "The grant did not include a valid access token.",
+  "授权过于频繁，请稍后重试": "Authorization rate limit reached. Please try later.",
   "查询飞书审批": "Look up a Feishu approval",
   "查询飞书任务": "Look up a Feishu task",
   "创建飞书任务": "Create a Feishu task",

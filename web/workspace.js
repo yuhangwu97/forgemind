@@ -172,12 +172,151 @@ function membersPage() {
       ],
     ) +
       `<div class="line"></div><p class="desc">${ui("编辑可查看文档与工具、编辑和试运行草稿。审批人查看指定给自己的审批链和开放审批。应用运行成员只能使用分发给自己的应用。发布、凭据及自动化由管理员维护。", "Editors read workspace documents and tools, edit drafts and test them. Reviewers see assigned and open requests. Runners use apps shared with them. Administrators publish workflows, manage credentials and configure automations.")}</p>`,
-    btn(ui("添加成员", "Add member"), "plus", "newMember", "primary"),
+    '<div class="flex org-toolbar">' +
+      btn(ui("变更记录","Change log"), "", "orgLog", "blue") +
+      btn(ui("批量调整","Bulk edit"), "", "orgBatch", "border") +
+      btn(ui("添加成员", "Add member"), "plus", "newMember", "primary") + '</div>',
   );
+}
+// Keep every cell on a single line. Prefix spreadsheet formulas, literal
+// apostrophes and quoted fields so exported names are interpreted as text.
+function downloadTable(filename, rows) {
+  const cell = value => {
+    if (typeof value === "number") return String(value);
+    const s = String(value ?? "").replace(/[\u0000-\u001f\u007f]/g," ");
+    return /^\s*[='+"\-@＝＋－＠]/u.test(s) ? "'" + s : s;
+  };
+  const tsv = rows.map(row => row.map(cell).join("\t")).join("\r\n");
+  const url = URL.createObjectURL(new Blob(["\ufeff",tsv],{type:"text/tab-separated-values;charset=utf-8"}));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename + ".tsv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+const orgHeader = () => ui("成员\t部门\t岗位\t直属主管","Member\tDepartment\tPosition\tManager");
+const orgSummary = p => p ? [p.department,p.position,p.manager].map(v => esc(v || "—")).join(" / ") : "—";
+function editRoster() {
+  showDialog(ui("批量调整组织","Bulk edit team"),
+    '<div class="org-batch"><p class="desc">'+ui(
+      "下载在职名单，在表格中修改部门、岗位和主管，再粘贴四列或导入制表符文本。只更新已有账号，未列出的成员保持不变。",
+      "Edit the active member list in a spreadsheet. Paste four columns or import tab-separated text. Only listed existing accounts are updated."
+    )+'</p>'+btn(ui("下载在职名单","Download active members"),"download","orgExport","border")+
+    field(ui("导入 UTF-8 表格","Import UTF-8 table"),'<input id="org-file" type="file" accept=".tsv,.txt">')+
+    field(ui("成员 · 部门 · 岗位 · 直属主管","Member · Department · Position · Manager"),
+      '<textarea id="org-data" rows="6" spellcheck="false" placeholder="'+esc(orgHeader())+'"></textarea>',
+      ui("每次最多 200 人。空白格会清空对应资料。主管填写审批账号，调岗可能改变应用权限。",
+         "Up to 200 rows. Blank cells clear fields. Use reviewer accounts for managers. Changes may affect app access."))+
+    '<div id="org-preview" aria-live="polite"></div></div>',
+    btn(ui("预览调整","Preview changes"),"","orgPreview","border")+
+    '<button id="org-apply" class="primary" data-do="orgApply" disabled>'+ui("确认调整","Apply")+'</button>');
+  const source=$("org-data"), file=$("org-file"), apply=$("org-apply");
+  const clearPreview = () => {
+    q("#dialog .dialogError")?.remove();
+    $("org-preview").replaceChildren();
+    delete apply.dataset.proof;
+    apply.disabled=true;
+  };
+  source.oninput = () => { file.value=""; clearPreview(); };
+  file.onchange = async () => {
+    const doc=file.files[0];
+    if (!doc) return;
+    clearPreview();
+    source.value="";
+    try {
+      if (doc.size>262144) throw Error(ui("请拆分为 256 KiB 以内的表格。","Select a table up to 256 KiB."));
+      const value = new TextDecoder("utf-8",{fatal:true}).decode(await doc.arrayBuffer());
+      if (source.isConnected && doc===file.files[0]) source.value=value;
+    } catch (error) {
+      if (source.isConnected && doc===file.files[0]) {
+        file.value="";
+        failure(error instanceof TypeError?Error(ui("请另存为 UTF-8 制表符文本，或直接粘贴四列。","Use UTF-8 tab-separated text or paste four columns.")):error);
+      }
+    }
+  };
+}
+function rosterRows(source) {
+  const lines=source.replace(/^\ufeff/,"").split(/\r\n?|\n/).filter(line=>line.trim());
+  if (["成员\t部门\t岗位\t直属主管","Member\tDepartment\tPosition\tManager"].includes(lines[0])) lines.shift();
+  if (!lines.length || lines.length>200) throw Error(ui("请提供 1 至 200 行成员资料","Provide 1–200 rows."));
+  return lines.map((line,i)=>{
+    const cells=line.split("\t").map(cell=>cell.replace(/^'(?=[='+"\-@＝＋－＠])/u,""));
+    if (cells.length!==4) throw Error(ui("第 "+(i+1)+" 行应为四列，请从表格中复制完整四列。","Row "+(i+1)+" needs four columns copied from a spreadsheet."));
+    const [name,department,position,manager]=cells;
+    return {name,department,position,manager};
+  });
+}
+async function previewRoster() {
+  const source=$("org-data"), raw=source.value, apply=$("org-apply");
+  const rows=rosterRows(raw);
+  apply.disabled=true;
+  const result=await api("/directory/profiles","POST",{rows});
+  if (!source.isConnected || source.value!==raw) return;
+  q("#dialog .dialogError")?.remove();
+  const host=$("org-preview");
+  const changes=result.changes.map(c=>'<li><b>'+esc(c.name)+'</b>'+
+    '<p>'+orgSummary(c.before)+' → '+orgSummary(c.after)+'</p>'+
+    (c.gained.length?'<p class="blue">'+ui("新增使用权限　","Gains access to ")+esc(c.gained.join(" · "))+'</p>':"")+
+    (c.lost.length?'<p class="error">'+ui("失去使用权限　","Loses access to ")+esc(c.lost.join(" · "))+'</p>':"")+'</li>');
+  host.innerHTML='<b>'+ui("共 "+rows.length+" 人，调整 "+changes.length+" 人",rows.length+" rows, "+changes.length+" changes")+'</b>'+
+    '<ul>'+result.errors.map(e=>'<li class="error">'+ui("第 "+e.row+" 行 ","Row "+e.row+" ")+esc(e.name)+" · "+esc(e.reason)+'</li>').join("")+
+    changes.join("")+'</ul>';
+  apply.disabled=!result.confirmation;
+  if (result.confirmation) apply.dataset.proof=result.confirmation;
+  host.scrollIntoView({block:"start"});
+}
+async function showOrgLog() {
+  const rows=await api("/directory/audit");
+  const actions={edit:ui("调整","Edit"),set:ui("登记","Set"),revoke:ui("停用","Revoke")};
+  showDialog(ui("组织变更记录","Team change log"),
+    '<div class="org-batch"><p class="desc">'+ui("管理员最近 100 条变更。资料依次为部门、岗位、主管。","Latest 100 admin changes. Department, position, manager.")+'</p>'+
+    (rows.length?'<ul>'+rows.map(r=>'<li><b>'+esc(r.name)+' · '+actions[r.action]+'</b>　<small>'+date(r.created)+'</small>'+
+      (r.after?'<p>'+orgSummary(r.before)+' → '+orgSummary(r.after)+'</p>':"")+'</li>').join("")+'</ul>':
+      ui("暂无变更","No changes yet"))+'</div>',
+    rows.length?'<button class="border" id="org-download">'+ui("导出当前记录","Export changes")+'</button>':"");
+  if (rows.length) $("org-download").onclick=()=>{
+    const columns=p=>[p?.department,p?.position,p?.manager];
+    const headers=ui("变更时间,成员,操作,原部门,原岗位,原主管,新部门,新岗位,新主管",
+      "Changed,Username,Action,Old department,Old position,Old manager,Department,Position,Manager").split(",");
+    downloadTable("forgemind-team-changes",[headers,...rows.map(r=>[
+      new Date(r.created*1000).toISOString(),r.name,actions[r.action],...columns(r.before),...columns(r.after)
+    ])]);
+  };
+}
+async function reviewRevocation(name) {
+  const {reports,apps,pending}=await api("/directory/impact/"+encodeURIComponent(name));
+  const group=(title,list)=>'<li><b>'+title+" · "+list.length+'</b><p>'+esc(list.join(" · ")||"—")+'</p></li>';
+  showDialog(ui("停用前检查","Review before revoking")+" · "+esc(name),
+    '<div class="org-batch"><ul>'+group(ui("直属下属","Direct reports"),reports)+
+    group(ui("指定该成员审批的应用","Apps assigning this reviewer"),apps)+
+    group(ui("关联在途申请","Linked open requests"),pending.map(v=>"#"+v))+'</ul>'+
+    '<p class="desc">'+ui("请先交接主管、调整应用或办结申请。在途主管不会自动更换。检查未覆盖开放审批人数是否充足及外部系统岗位。",
+      "Reassign reports, update apps and settle pending requests first. Existing managers are fixed on submission. Check unassigned seats and external roles separately.")+'</p>'+
+    '<p class="error">'+ui("停用永久生效，所有会话立即失效。历史记录保留。","Permanent revocation ends all sessions. History is retained.")+'</p></div>',
+    btn(ui("返回","Back"),"","close","border")+btn(ui("确认永久停用","Revoke permanently"),"","confirmRevoke:"+name,"error"));
 }
 async function workspaceAction(a) {
   const [key, id] = a.split(":");
   switch (key) {
+    case "orgBatch": editRoster(); break;
+    case "orgExport": {
+      const roster=await api("/members");
+      if ($("org-data")) downloadTable("forgemind-team",[orgHeader().split("\t"),...roster.filter(m=>m.active).map(m=>[m.name,m.department,m.position,m.manager])]);
+      break;
+    }
+    case "orgPreview": await previewRoster(); break;
+    case "orgLog": await showOrgLog(); break;
+    case "orgApply": {
+      const apply=$("org-apply");
+      if (apply.disabled || !apply.dataset.proof) break;
+      apply.disabled=true;
+      const result=await api("/directory/profiles","PUT",{rows:rosterRows($("org-data").value),confirmation:apply.dataset.proof});
+      $("dialog").close();
+      await refresh();
+      await navigate(9);
+      notify(ui("已调整 "+result.updated+" 名成员",result.updated+" members updated"));
+      break;
+    }
     case "logout":
       if (!confirmReload()) return true;
       await api("/auth/logout", "POST");
@@ -241,18 +380,13 @@ async function workspaceAction(a) {
       await copy($("memberToken").value);
       break;
     case "revoke":
-      if (
-        confirm(
-          ui(
-            "永久停用此账号？历史记录将保留。",
-            "Permanently revoke this account? Its history will remain.",
-          ),
-        )
-      ) {
-        await api("/members/" + encodeURIComponent(id), "DELETE");
-        await refresh();
-        await navigate(9);
-      }
+      await reviewRevocation(id);
+      break;
+    case "confirmRevoke":
+      await api("/members/" + encodeURIComponent(id), "DELETE");
+      $("dialog").close();
+      await refresh();
+      await navigate(9);
       break;
     case "chats":
       await chats();

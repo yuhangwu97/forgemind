@@ -500,7 +500,19 @@ pub(super) fn resolve<'a>(
         !tools.is_empty()
             || retrieve
             || generate
-            || review && !wants_write && has(&s, &["仅审批", "只审批", "仅审核", "review only"]),
+            || review
+                && !wants_write
+                && has(
+                    &s,
+                    &[
+                        "仅审批",
+                        "只审批",
+                        "仅审核",
+                        "只需要主管审批",
+                        "仅需主管审批",
+                        "review only"
+                    ]
+                ),
         "没有匹配的接口。请先接入工具，或试试「检索知识库并总结」 / No matching tools. Connect an API or try a knowledge base summary."
     );
     ensure!(

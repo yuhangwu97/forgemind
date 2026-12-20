@@ -308,6 +308,16 @@ impl Operation {
 
 pub(super) fn apply(flow: &Flow, operations: &[Operation], tools: &[Tool]) -> Result<Flow> {
     let before = graph_of(flow)?;
+    ensure!(
+        !before.nodes.iter().any(|n| matches!(
+            n.action,
+            Action::Branch {
+                op: Op::MatchesField,
+                ..
+            }
+        )),
+        "此流程含跨系统字段核对，请在设计器核对字段和办理条件，不能自动修改连线 / Review cross-system checks in the designer before changing routes"
+    );
     let mut graph = before.clone();
     for operation in operations {
         operation.apply(&mut graph, tools)?;

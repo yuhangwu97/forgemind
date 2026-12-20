@@ -1,5 +1,6 @@
 //! Pre-registered HTTP and MCP tools. Workflow text can supply one value
 //! or a typed JSON input. Registrations have immutable IDs.
+mod connection;
 mod hub;
 pub(crate) mod parameters;
 mod presets;
@@ -10,6 +11,7 @@ use axum::{
     Json,
     extract::{Path, State},
 };
+pub use connection::{Keyring, connect, refresh};
 pub use hub::{name_system, probe, set_tokens};
 pub use presets::{install_preset, presets};
 use reqwest::{Client, Method, Url, redirect::Policy};
@@ -190,6 +192,12 @@ pub async fn list(State(app): State<App>) -> Reply {
     for mut tool in tools {
         tool.has_token = keys.contains_key(&tool.id);
         let mut item = json!(&tool);
+        if let Some(info) = keys.info(&tool.id) {
+            item["connection"] = info;
+        }
+        if let Some(check) = keys.checks.get(&tool.id) {
+            item["last_probe"] = check.clone();
+        }
         if !names.is_empty()
             && let Some(name) = hub::origin(&tool).ok().and_then(|key| names.get(&key))
         {
@@ -615,6 +623,17 @@ pub async fn set_token(
 }
 
 async fn resolved(app: &App, id: &str, method: &str) -> Result<(Tool, Option<String>)> {
+    let tool = resolve(app, id, method).await?;
+    let token = if tool.requires_token {
+        Some(connection::access(app, &tool, false).await?)
+    } else {
+        None
+    };
+    Ok((tool, token))
+}
+
+// Preview and preflight check bindings without calling an identity provider.
+pub async fn resolve(app: &App, id: &str, method: &str) -> Result<Tool> {
     let keys = app.tool_keys.read().await;
     let id = id.to_owned();
     let mut tool = app.db(move |db| lookup(db, &id)).await?;
@@ -622,21 +641,14 @@ async fn resolved(app: &App, id: &str, method: &str) -> Result<(Tool, Option<Str
         tool.method == method,
         "工具请求方法与节点不匹配，请重新配置"
     );
-    let token = if tool.requires_token {
+    if tool.requires_token {
+        ensure!(
+            keys.contains_key(&tool.id),
+            "工具未配置令牌，请在连接器中心授权"
+        );
         tool.has_token = true;
-        Some(
-            keys.get(&tool.id)
-                .cloned()
-                .ok_or_else(|| anyhow!("工具未配置令牌，请在工具页填写"))?,
-        )
-    } else {
-        None
-    };
-    Ok((tool, token))
-}
-
-pub async fn resolve(app: &App, id: &str, method: &str) -> Result<Tool> {
-    Ok(resolved(app, id, method).await?.0)
+    }
+    Ok(tool)
 }
 
 struct Request {
@@ -896,6 +908,28 @@ async fn send(
     send_http(tool, req, token, receipt.as_mut()).await
 }
 
+#[derive(Debug)]
+struct TransientRead(String);
+impl std::fmt::Display for TransientRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for TransientRead {}
+
+pub(crate) fn retryable_read(err: &anyhow::Error) -> bool {
+    err.is::<TransientRead>()
+}
+
+#[derive(Debug)]
+struct AccessRejected(String);
+impl std::fmt::Display for AccessRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for AccessRejected {}
+
 // Probes and actual tool calls must use the same redirect, retry, timeout
 // and authentication policies.
 async fn http_response(
@@ -959,6 +993,8 @@ async fn http_response(
         };
         if write {
             anyhow!("{reason}，请核对外部状态，勿重复提交")
+        } else if err.is_timeout() || err.is_connect() {
+            anyhow!(TransientRead(reason.into()))
         } else {
             anyhow!(reason)
         }
@@ -987,6 +1023,14 @@ async fn send_http(
         !status.is_redirection(),
         "工具拒绝重定向，请使用最终地址{caution}"
     );
+    if !write && matches!(code, 408 | 502 | 503 | 504) {
+        return Err(anyhow!(TransientRead(format!("工具返回 HTTP {code}"))));
+    }
+    if code == 401 {
+        return Err(anyhow!(AccessRejected(format!(
+            "工具返回 HTTP {code}{caution}"
+        ))));
+    }
     ensure!(status.is_success(), "工具返回 HTTP {code}{caution}");
     ensure!(
         tool.preset.is_empty() || status != reqwest::StatusCode::ACCEPTED,
@@ -996,8 +1040,10 @@ async fn send_http(
     let Some(receipt) = receipt else {
         return body;
     };
-    let text =
-        body.map_err(|e| anyhow!("请求已发出（HTTP {code}），{e}。请核对外部状态，勿重复提交"))?;
+    let text = body.map_err(|e| {
+        let message = format!("请求已发出（HTTP {code}），{e}。请核对外部状态，勿重复提交");
+        e.context(message)
+    })?;
     if text.trim().is_empty() {
         return Ok(format!("请求已被接受（HTTP {code}）"));
     }
@@ -1021,27 +1067,30 @@ pub async fn invoke(
             anyhow!("未查到可用部门，请核对企业微信应用令牌、部门可见范围、名称权限和服务状态")
         });
     }
-    if let Some(receipt) = receipt {
+    let result = if let Some(receipt) = receipt {
         let expected = run_id.and_then(|id| WriteReceipt::pending(&tool, id));
         ensure!(
             expected.is_some_and(|r| r.idempotency_key == receipt.idempotency_key),
             "写入工具与审批请求不匹配"
         );
-        return send_http(
+        send_http(
             &tool,
             prepare(&tool, input)?,
             token.as_deref(),
             Some(receipt),
         )
-        .await;
-    }
-    if crate::dsh::matches(&tool) {
+        .await
+    } else if crate::dsh::matches(&tool) {
         return crate::dsh::tool(app, &tool, input, run_id).await;
-    }
-    if let Some(result) = crate::practice::invoke(&tool, input, run_id) {
+    } else if let Some(result) = crate::practice::invoke(&tool, input, run_id) {
         return result;
+    } else {
+        send(&tool, input, run_id, token.as_deref()).await
+    };
+    if result.as_ref().is_err_and(|e| e.is::<AccessRejected>()) {
+        connection::expire(app, id, token.as_deref()).await;
     }
-    send(&tool, input, run_id, token.as_deref()).await
+    result
 }
 
 #[cfg(test)]

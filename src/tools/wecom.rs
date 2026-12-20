@@ -137,6 +137,11 @@ async fn fetch(id: &str, token: &str) -> Lookup {
     let Ok(body) = read_bytes(response).await else {
         return failure(status, "response");
     };
+    if let Ok(data) = serde_json::from_slice::<Value>(&body)
+        && matches!(data["errcode"].as_i64(), Some(40014 | 42001))
+    {
+        return failure(status, "authorization");
+    }
     match project(&body, id, token) {
         Some(department) => Lookup {
             status,
@@ -171,15 +176,12 @@ pub(super) async fn lookup(
         .filter(|s| !s.is_empty())
         .context("请设置企业微信应用令牌")?;
     validate_token(token)?;
-    let active = || async {
-        app.tool_keys
-            .read()
-            .await
-            .get(&tool.id)
-            .is_some_and(|v| v == token)
-    };
+    let active = || super::connection::active(app, &tool.id, token);
     ensure!(active().await, "企业微信授权已变更");
     let result = fetch(id, token).await;
     ensure!(active().await, "企业微信授权已变更，已丢弃返回结果");
+    if result.kind == "authorization" || result.status == Some(401) {
+        super::connection::expire(app, &tool.id, Some(token)).await;
+    }
     Ok(result)
 }

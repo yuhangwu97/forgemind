@@ -591,20 +591,19 @@ function services() {
         ? list
             .map(
               (w) =>
-                `<details ${w.id === entry.id || list.length === 1 ? "open" : ""}><summary>${I("chevron-right", "chev")} ${esc(w.published_name)}　${tag("已发布 v" + w.published, true)}　<code>flow_${w.id}</code></summary><div class="app-links"><a href="/app/${w.id}" target="_blank" rel="noopener">${I("arrow-up-right")} 打开应用</a>${btn("复制本机链接", "copy", "appUrl:" + w.id, "border")}</div><pre>${esc(endpoint(w.id))}</pre>${btn("复制请求", "copy", "curl:" + w.id, "border")} ${btn("撤回发布", "", "off:" + w.id)}</details>`,
+                `<details ${w.id === entry.id || list.length === 1 ? "open" : ""}><summary>${I("chevron-right", "chev")} ${esc(w.published_name)}　${tag("已发布 v" + w.published, true)}　<code>flow_${w.id}</code></summary><div class="app-links"><a href="/app/${w.id}" target="_blank" rel="noopener">${I("arrow-up-right")} 打开应用</a>${btn("复制本机链接", "copy", "appUrl:" + w.id, "border")}</div><pre>${esc(endpoint(w.id))}</pre>${btn("复制请求", "copy", "curl:" + w.id, "border")} ${state.me.role==="admin"?btn("撤回发布", "", "off:" + w.id):""}</details>`,
             )
             .join("")
         : `<p class="empty">还没有已发布的工作流。</p>`) +
-      `<br>${btn("发布当前工作流", "upload", "publish", "border")}<div class="line"></div>
+      `<br>${state.me.role==="admin"?btn("发布当前工作流", "upload", "publish", "border"):btn(ui("申请发布","Request release"),"upload","release-submit","border")}<div class="line"></div>
  <h3>MCP · 标准输入输出</h3>${!["127.0.0.1", "localhost"].includes(location.hostname) ? ui("请在运行 Studio 的主机配置本地 stdio 客户端或使用上方 HTTPS API。", "Configure stdio on the Studio host or use the HTTPS API above.") : `<p>保持工作台运行，将以下配置中的服务器添加到本机 MCP 客户端。客户端可调用所有已发布的工具，回答可能包含资料原文。工作流暂停时会返回待审批的运行编号，请到人工审批查看。</p><pre id="mcp">${esc(JSON.stringify({ mcpServers: { forgemind: { command: state.me.team ? "forgemind" : state.executable, args: ["mcp"], env: { FORGEMIND_PORT: location.port, ...(state.me.team ? { FORGEMIND_ACCESS_TOKEN: "<personal-access-token>" } : {}) } } } }, null, 2))}</pre>${btn("复制配置", "copy", "copyMcp", "border")}`}`,
   );
 }
 function publication() {
   showDialog(
     ui("发布业务应用", "Publish app"),
-    `<h2>${esc(f.name)} · v${entry.version}</h2><p class="desc">${entry.published ? ui("重新发布将使上一发布中的待审申请和关联入口失效。","Publishing again invalidates prior pending requests and handoffs.") : ui("确认分发范围和审批后的操作，再交给团队使用。","Check who can use the app and what approval will trigger.")}</p>${flowUses(f, "retrieve") ? `<p class="story">${retrievalLabel(f)} · Top ${f.top_k}。使用范围内文档的最新内容。</p>` : ""}${entry.published ? tag("将替换已发布的 v" + entry.published) : ""}${publicationSettings()}${toolNotice(f)}<details><summary>${ui("查看 API 调用示例","API example")}</summary><pre>${esc(endpoint(entry.id))}</pre></details>`,
-    btn("取消", "", "close", "border") +
-      btn("确认发布", "upload", "on", "primary"),
+    `<h2>${esc(f.name)} · v${entry.version}</h2><p class="desc">${entry.published ? ui("重新发布将使上一发布中的待审申请和关联入口失效。","Publishing again invalidates prior pending requests and handoffs.") : ui("确认分发范围和审批后的操作，再交给团队使用。","Check who can use the app and what approval will trigger.")}</p>${flowUses(f, "retrieve") ? `<p class="story">${retrievalLabel(f)} · Top ${f.top_k}。使用范围内文档的最新内容。</p>` : ""}${entry.published ? tag("将替换已发布的 v" + entry.published) : ""}${releaseDesk.checklist(entry)}${publicationSettings()}${toolNotice(f)}<details><summary>${ui("查看 API 调用示例","API example")}</summary><pre>${esc(endpoint(entry.id))}</pre></details>`,
+    btn("取消", "", "close", "border") + releaseDesk.footer(entry),
   );
   bindPublication();
 }
@@ -784,6 +783,7 @@ async function action(a) {
   if (await diagnostics.action(a)) return;
   if (await quickStart.action(a)) return;
   if (await workflowVersions.action(a)) return;
+  if (await releaseDesk.action(a)) return;
   if (await dashboard.action(a)) return;
   if (await workflowEdits.action(a)) return;
   if (await designerAction(a)) return;
@@ -1021,6 +1021,7 @@ async function action(a) {
       break;
     }
     case "publish":
+      if(state.me.role!=="admin") return releaseDesk.action("release-submit");
       publication();
       break;
     case "on":
@@ -1033,7 +1034,8 @@ async function action(a) {
         return;
       await api("/flows/" + w.id + "/publish", "PUT", {
         enabled: key === "on",
-        ...(key === "on" ? publishOptions() : {}),
+        expected_pending:w.release?.pending_version,
+        ...(key === "on" ? {...publishOptions(),review_id:releaseDesk.pending(w)?.id} : {}),
         expected_provider: w.provider || state.provider,
         expected_published: w.published ?? 0,
         expected_revision: w.published_revision || "",
@@ -1041,8 +1043,8 @@ async function action(a) {
       });
       $("dialog").close();
       await refresh();
-      await navigate(3);
-      notify(key === "on" ? "已发布至本机" : "已撤回");
+      if (key==="on") {await navigate(13); releaseDesk.success(w);}
+      else { await navigate(3); notify("已撤回"); }
       break;
     }
     case "appUrl":
