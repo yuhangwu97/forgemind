@@ -53,6 +53,7 @@ struct App {
     provider: Arc<RwLock<(Provider, String)>>,
     slots: Arc<Semaphore>,
     tool_keys: Arc<RwLock<tools::Keyring>>,
+    departments: Option<Arc<designer::scenarios::Sandbox>>,
     embedder: Option<embedding::Embedder>,
     index: Arc<retrieval::Index>,
 }
@@ -148,11 +149,14 @@ fn init() -> Result<App> {
     } else {
         String::new()
     };
+    let mut keys = tools::Keyring::default();
+    let departments = designer::scenarios::init(&mut db, &mut keys)?.map(Arc::new);
     Ok(App {
         path: Arc::new(path),
         provider: Arc::new(RwLock::new((provider, key))),
         slots: Arc::new(Semaphore::new(3)),
-        tool_keys: Default::default(),
+        tool_keys: Arc::new(RwLock::new(keys)),
+        departments,
         embedder,
         index: Arc::new(retrieval::Index::default()),
     })
@@ -263,6 +267,7 @@ fn router(app: App, port: u16, origin: Option<String>, access: auth::Access) -> 
         .merge(providers::routes())
         .merge(dsh::routes())
         .merge(market::routes())
+        .merge(designer::scenarios::routes())
         .merge(documents::routes())
         .merge(workflows::routes())
         .merge(execution::routes())

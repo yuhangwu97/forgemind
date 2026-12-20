@@ -15,6 +15,7 @@ BIN = ROOT / "target/release/forgemind"
 BASE = ["README.md", "README.en.md", "docs/forgemind.svg", "docs/*.png", "docs/*.md", "安装本地模型.command",
         "启动 ForgeMind.command", "启动库存补货.command", "examples/*.yaml", "examples/business-api.py",
         "examples/request-register.mjs", "examples/customer-followup.mjs", "examples/service-coverage.mjs",
+        "启动三场景演练.command", "examples/department-services.mjs",
         "scripts/start-dsh.sh", "dsh/*.mjs", "dsh/package*.json", "dsh/DSH-LICENSE",
         "scripts/setup-models-macos.sh", "scripts/macos/*/run.sh", "scripts/macos/*/SOURCES.md"]
 SOURCE = BASE + [".gitignore", ".dockerignore", "Dockerfile", "compose.yaml",

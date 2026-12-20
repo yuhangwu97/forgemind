@@ -139,7 +139,8 @@ window.GraphCanvas = (() => {
   function fieldCheck(flow, node) {
     const list = flow.graph.nodes;
     const branch = node.kind === "template" ? list.find((n) => n.id === node.next) : node;
-    if (branch?.op !== "matches_field") return;
+    if (!["matches_field", "at_most_field"].includes(branch?.op)) return;
+    const amount = branch.op === "at_most_field";
     const left = list.find((n) => n.next === branch.id && n.kind === "template");
     const leftVar = /^\{\{\s*vars\.([\w]+)\s*\}\}$/.exec(left?.text || "")?.[1];
     function source(name) {
@@ -149,18 +150,23 @@ window.GraphCanvas = (() => {
       const tool = read && registeredTool(read.tool_id);
       return {
         title: tool?.name || ui("查询步骤", "Lookup") + " " + (read?.id || "—"),
-        label: pointer ? inputFields.label({name: pointer.split("/").at(-1)}) : name || "—",
+        label: amount && pointer === "/available" ? ui("可用额度", "Available funds")
+          : pointer ? inputFields.label({name: pointer.split("/").at(-1)}) : name || "—",
         pointer: pointer || "",
       };
     }
     const message = list.find((n) => n.id === branch.otherwise)?.text;
-    return { first: source(leftVar), second: source(branch.value), message };
+    return { first: source(leftVar), second: source(branch.value), message, amount };
   }
-  function comparisonPanel({first, second, message}) {
-    return panelHead(ui("跨系统字段核对", "Cross-system check")) +
+  function comparisonPanel({first, second, message, amount}) {
+    const explanation = amount
+      ? ui("第一项金额不能超过第二项额度。两边须为非负整数元或最多两位小数的文本，格式无效时停止。",
+        "The first amount must not exceed the second. Use non-negative whole units or decimal text with at most two decimal places. Invalid amounts stop the workflow.")
+      : ui("两项查询的字段都有值且一致时才能继续。", "Both lookups must return the same non-empty identifier.");
+    return panelHead(amount ? ui("跨系统金额核对", "Cross-system amount check") : ui("跨系统字段核对", "Cross-system check")) +
       `<section class="scroll g-comparison">
-        <p>${ui("两项查询的字段都有值且一致时才能继续。", "Both lookups must return the same non-empty identifier.")}</p>
-        ${[first, second].map((item) => `<div><b>${esc(item.title)}</b>
+        <p>${explanation}</p>
+        ${[first, second].map((item, i) => `<div><b>${amount ? (i ? ui("额度 · ", "Limit · ") : ui("金额 · ", "Amount · ")) : ""}${esc(item.title)}</b>
           <span>${esc(item.label)} <code>${esc(item.pointer)}</code></span></div>`).join("")}
         <b>${ui("核对未通过时停止办理", "Stop when the check fails")}</b>
         <p>${esc(message || "—")}</p>
@@ -171,6 +177,7 @@ window.GraphCanvas = (() => {
     const check = fieldCheck(flow, n);
     if (check) return n.kind === "template"
       ? ui("核对字段 · ", "Check field · ") + check.first.label
+      : check.amount ? check.first.label + " ≤ " + check.second.label
       : ui("一致才办理 · ", "Must match · ") + check.first.label + " = " + check.second.label;
     switch (n.kind) {
       case "input":

@@ -81,6 +81,8 @@ const workflowVersions = (() => {
     if (key === "kind") return typeName(value);
     if (key === "op" && value === "matches_field")
       return ui("与另一项查询的字段一致", "Matches another lookup field");
+    if (key === "op" && value === "at_most_field")
+      return ui("金额不超过另一项查询的额度", "Amount does not exceed another lookup field");
     if (key === "tool_ids")
       return value.map((id) => describe("tool_id", id)).join("\n");
     if (key === "tool_id") {

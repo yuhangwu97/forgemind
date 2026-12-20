@@ -74,6 +74,7 @@ const workflowEdits = (() => {
         contains: ui("包含", "Contains"),
         equals: "=",
         matches_field: ui("与查询字段一致", "Matches lookup field"),
+        at_most_field: ui("金额不超过查询额度", "Amount ≤ lookup limit"),
         has_hits: ui("检索有结果", "Has matches"),
         not_empty: ui("非空", "Not empty"),
       }[n.op],

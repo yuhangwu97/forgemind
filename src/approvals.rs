@@ -197,6 +197,9 @@ pub async fn status(State(app): State<App>, Path((flow, id)): Path<(i64, i64)>) 
     result["id"] = json!(id);
     result["version"] = json!(version);
     let mut view = receipt(&result);
+    if let Some(desk) = app.departments.as_deref() {
+        desk.progress(&result, &mut view).await;
+    }
     if let Some(h) = &upstream {
         view["upstream"] = json!({"app": h["source"], "run": h["previous"]});
     }

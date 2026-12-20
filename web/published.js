@@ -198,6 +198,14 @@ function requestStatus(item) {
   if(item.return_note) return item.revision_id?textFor("已修改重提","Resubmitted"):textFor("待我修改","Needs edits");
   if (item.external_reference) return textFor("已核对原单", "Verified externally");
   if (item.accepted) return textFor("已受理，待确认结果", "Accepted, awaiting confirmation");
+  if (app?.business_scenario && item.status === "succeeded" && item.answer && !item.stage_count)
+    return textFor("未送审", "Stopped before review");
+  if (app?.sandbox_guide && item.status === "succeeded") {
+    if (item.fulfillment?.status === "done") return textFor("后续事项已办结", "All tasks complete");
+    if (item.fulfillment?.status === "open") return textFor("已建单，后续事项办理中", "Created · tasks in progress");
+    if (item.answer && !item.stage_count) return textFor("未送审", "Stopped before review");
+    return textFor("已建单", "Record created");
+  }
   return ({
     waiting: item.stage_label || textFor("待审批", "Pending review"),
     processing: textFor("执行中", "Processing"),
@@ -339,6 +347,16 @@ async function load() {
         textFor("按表单填写本次业务信息，提交后在这里查看进度。", "Fill in the form and check progress here after submitting.");
       input.placeholder = textFor("也可以直接输入 JSON…", "Or enter JSON directly…");
     }
+    if (app.sandbox_guide) {
+      const hints = {
+        service: textFor("填写订单号、服务合同号和处理方案，提交后跟进服务与回访。","Check coverage and track service and follow-up."),
+        expense: textFor("填写发票号和成本中心，系统自动查金额、核对预算。审批后可查看财务入账进度。","Check an invoice against the budget and track accounting."),
+        onboarding: textFor("填写录用和岗位编号，安排导师与日期。审批后跟进账号、设备和培训。","Match an offer to a position and track the account, equipment and training."),
+      };
+      document.querySelector("#intro p").textContent = hints[app.sandbox_guide.id];
+      $("fill").textContent = textFor("填写申请 · 可选演练样例", "Fill in a request or choose an example");
+      app.notice = textFor("此处仅使用演练数据。审批通过后会更新本机台账。","Sandbox data only. Approval updates local records.");
+    }
     if(app.handoff_only) {
       document.querySelector("#intro p").textContent=textFor("请打开上一步已完成的申请，点「继续办理」。已有申请可在这里查看进度。","Continue from the previous completed request. Use My requests to review submissions.");
     }
@@ -441,7 +459,7 @@ function actions(article, question, host, result) {
 function showReceipt(article, question, host, result) {
   const pending = ["waiting", "processing"].includes(result.status);
   const followUp = !result.external_reference && (result.accepted || (result.error && result.stage_count));
-  const refreshable = pending || followUp;
+  const refreshable = pending || followUp || !!(result.fulfillment && result.fulfillment.status !== "done");
   host.className = "answer";
   host.replaceChildren();
   if(result.return_note) {
@@ -483,6 +501,19 @@ function showReceipt(article, question, host, result) {
     host.prepend(links);
   }
   if (app?.review_steps?.length && result.stage_count) host.prepend(reviewSteps(result));
+  if (result.fulfillment) {
+    const progress = result.fulfillment;
+    if (progress.status === "unknown") host.append(element("p", textFor("暂时查不到后续进度，请稍后刷新，无需再次提交。","Updates unavailable. Refresh later without resubmitting.")));
+    if (progress.tasks?.length) {
+      const list = element("ol", "", "review-steps fulfillment");
+      const first = progress.tasks.findIndex(t => !t.done);
+      for (const [i, task] of progress.tasks.entries()) {
+        const state = task.done ? textFor("已完成","Done") : first === i ? textFor("待处理","Next") : textFor("未开始","Later");
+        list.append(element("li", task.label + " · " + state, task.done ? "done" : first === i ? "active" : ""));
+      }
+      host.append(list);
+    }
+  }
   if(result.status==="succeeded" && result.id && app?.has_handoff && !result.accepted)
     displayNext(host,result.id);
   if (!refreshable) {
@@ -644,9 +675,42 @@ function showFields(relation={},values={},note="",locked="") {
   $("fieldTitle").textContent = app.name + " · v" + app.version;
   $("fieldNote").textContent = [note,app.notice].filter(Boolean).join(" · ");
   $("fieldError").textContent = "";
+  const samples = $("practiceFields");
+  samples.replaceChildren();
+  samples.hidden = true;
+  let clearPicker;
+  if (app.sandbox_guide && app.input_form && !relation.revision_of && !relation.previous_run && !locked) {
+    samples.hidden = false;
+    samples.append(element("small", textFor("带入一组演练数据。原单已办过时，请将第一个编号换为 104 至 120 中未用的编号。","Try an example. For used records, change the first ID to an unused one from 104–120.")));
+    const row = element("div","","practice-options");
+    for (const sample of app.sandbox_guide.samples) {
+      const b = button(sample.label, () => {
+        clearPicker?.();
+        inputFields.populate(app.input_form,sample.question);
+        $("fieldError").textContent = "";
+        for (const option of row.children) option.setAttribute("aria-pressed",String(option === b));
+      },"continue-action");
+      b.setAttribute("aria-pressed","false");
+      row.append(b);
+    }
+    samples.append(row);
+  }
   if(app.input_form) {
     $("parameters").innerHTML = app.input_form.input_fields.map(inputFields.control).join("");
     inputFields.populate(app.input_form,values,locked);
+    if (!samples.hidden && app.sandbox_guide.can_pick_sample === true) {
+      const choose = element("button", textFor("换个未登记的编号","Find an unused sample ID"), "continue-action");
+      choose.type = "button";
+      const status = element("small");
+      status.setAttribute("role","status");
+      const actions = element("div","","practice-options");
+      actions.append(choose, status);
+      samples.append(actions);
+      clearPicker = inputFields.bindSamplePicker(app.input_form, app.sandbox_guide.id, choose, status, () => {
+        $("fieldError").textContent = "";
+        samples.querySelectorAll("[aria-pressed]").forEach(el => el.setAttribute("aria-pressed", "false"));
+      });
+    }
   } else {
     const edit=element("textarea");
     edit.id="revise-text";edit.value=values;edit.rows=6;edit.maxLength=4000;edit.required=true;

@@ -253,7 +253,7 @@ const designerAction = (() => {
       const w=session?.question;
       if(w?.kind!=="conditions" || !target.id.startsWith("design-rule-"))return;
       const i=Number(target.id.split("-").at(-1));
-      const next=$("design-rule-op-"+i)?.value==="matches_field";
+      const next=comparesFields($("design-rule-op-"+i)?.value);
       if(next || $("design-compare-"+i)){
         const filter=readFilter(w,false);
         if(next)filter.any=false;
@@ -481,23 +481,34 @@ const designerAction = (() => {
   }
   // Questions belong to the unsaved turn. The last complete plan stays
   // untouched until every answer passes the current server-side catalog.
+  const maxRules = 5;
+  const comparesFields = (op) => op === "matches_field" || op === "at_most_field";
+  const amountHelp = () => ui(
+    "金额和额度须用同一币种。接口可返回整数元或最多两位小数的文本（如 120.50），整数部分最多 12 位，不可为负。",
+    "Use a single currency. Return whole units or decimal text such as 120.50, with up to 12 integer and 2 decimal digits. No negative amounts.",
+  );
   const comparisons = () => [
     ["matches_field",ui("与另一字段相同","matches field")],
+    ["at_most_field",ui("金额不超过另一字段","amount ≤ other field")],
     ["equals", ui("等于", "equals")], ["contains", ui("包含", "contains")],
     ["greater_than", ui("高于", "above")], ["less_than", ui("低于", "below")],
   ];
-  const fieldName = (name) => {
-    const labels = {available:"可用库存", decision:"审批结论", found:"是否找到", sku:"商品编号"};
+  const fieldName = (name, tool) => {
+    if (name === "available" && tool) {
+      if (/预算|成本中心|budget|cost.center/i.test(operation(tool) + " " + input(tool))) return ui("可用预算", "Available budget");
+      return /库存|stock|inventory|sku/i.test(operation(tool) + " " + input(tool)) ? ui("可用库存", "Available stock") : ui("可用量", "Available");
+    }
+    const labels = {decision:"审批结论", found:"是否找到", sku:"商品编号"};
     return Object.hasOwn(labels,name) ? ui(labels[name],name) : runForm.label({name});
   };
   const sourceLabel = (s) => {
     const tool = pick(s.tool_id);
     const path = s.pointer.split("/").slice(1).map((name) =>
-      fieldName(name.replaceAll("~1", "/").replaceAll("~0", "~")));
+      fieldName(name.replaceAll("~1", "/").replaceAll("~0", "~"), tool));
     return (tool ? name(tool) : ui("原查询", "Original query")) + " · " + path.join(" / ");
   };
   const conditionText = (filter) => filter.rules.map((r) =>
-    r.compare
+    r.op === "at_most_field" ? sourceLabel(r.source) + " ≤ " + sourceLabel(r.compare) : r.compare
       ? ui(sourceLabel(r.source) + " 与 " + sourceLabel(r.compare) + " 一致",
            sourceLabel(r.source) + " matches " + sourceLabel(r.compare))
       : [sourceLabel(r.source), comparisons().find(([op]) => op === r.op)?.[1], r.value].join(" ")
@@ -590,8 +601,10 @@ const designerAction = (() => {
     if(!filter?.rules.length) return "";
     const sources=[];
     for (const rule of filter.rules) for(const source of [rule.source,rule.compare]) if (source && sourceIndex(sources,source)<0) sources.push(source);
+    const amount = filter.rules.some(r => r.op === "at_most_field");
     return '<details id="advisor-try"><summary>'+ui("试算办理条件","Try the conditions")+'</summary><small>'+
       ui("假设查询返回以下内容。不会访问外部系统、创建申请或写入。","Use hypothetical values. No external calls, requests or writes.")+
+      (amount ? " " + amountHelp() : "")+
       '</small>'+sources.map((s,i)=>'<label>'+esc(sourceLabel(s))+'<input maxlength="256" id="try-'+i+'"></label>').join("")+
       btn(ui("查看会走哪条路","See outcome"),"play","design-try","border")+'<div aria-live="polite" id="try-outcome"></div></details>';
   }
@@ -604,7 +617,9 @@ const designerAction = (() => {
     result.innerHTML=check.matches.map((ok,i)=>{
       const rule = filter.rules[i];
       const title = ok ? ui("符合", "Pass") : ui("未满足", "Fail");
-      const explanation = rule.compare
+      const explanation = rule.op === "at_most_field"
+        ? conditionText({rules:[rule]}) + (ok ? "" : ui(" · 请核对金额格式与可用额度", " · Check both formats and the available balance"))
+        : rule.compare
         ? sourceLabel(rule.source) + ui(" 与 ", " and ") + sourceLabel(rule.compare)
           + (ok ? ui(" 一致", " match") : ui(" 不一致", " differ"))
         : conditionText({rules:[rule]});
@@ -654,6 +669,19 @@ const designerAction = (() => {
     for (const part of text.split(/[，,；;。\n]|并且|且|或者|或|\band\b|\bor\b/i)) {
       // Never prefill just one half of a compound business rule.
       const clause = part.trim().replace(/(?:时)?才(?:继续)?(?:办理|执行|提交|审批)$/, "").trim();
+      if (/^(?:发票(?:与|和)预算(?:的)?)?部门(?:一致|相同)$|^same department$/i.test(clause)) {
+        const departments = sources.filter(s=>s.pointer==="/department");
+        const match = commonId(departments);
+        if (any || departments.length !== 2 || !match) return;
+        rules.push(match);
+        continue;
+      }
+      if (/^(?:(?:发票|报销)?金额\s*(?:不超过|≤|<=)\s*(?:可用)?(?:预算|额度)|(?:invoice )?amount\s*(?:at most|does not exceed|≤|<=)\s*(?:available )?budget)$/i.test(clause)) {
+        const limit = amountPair(sources);
+        if (any || !limit) return;
+        rules.push(limit);
+        continue;
+      }
       const comparisons = clause.match(/等于|包含|低于|小于|高于|大于|超过|至少|至多|不小于|不大于|[<>=≥≤]|equals|contains|below|above/gi);
       if (comparisons && (comparisons.length !== 1 || /不(?:包含|等于|超过|大于|小于|低于|高于)/.test(clause))) return;
       const m = clause.match(/^(.+?)\s*(等于|包含|低于|小于|高于|大于|超过|equals|contains|below|above)\s*(?:[「『“"']([^」』”"']+)[」』”"']|([\w.\-]+|[\u4e00-\u9fff]+?)(?:\s*时)?$)/i);
@@ -662,12 +690,12 @@ const designerAction = (() => {
       const field = m[1].trim().toLowerCase();
       const matches = sources.filter((s) => {
         const name = s.pointer.split("/").at(-1);
-        return name && [fieldName(name),name].some((label) => field.endsWith(label.toLowerCase()));
+        return name && [fieldName(name, pick(s.tool_id)),name].some((label) => field.endsWith(label.toLowerCase()));
       });
       if (matches.length !== 1) return;
       rules.push({source:matches[0], op:ops[m[2].toLowerCase()], value:m[3] || m[4]});
     }
-    if (rules.length && rules.length <= 4) return {any,rules};
+    if (rules.length && rules.length <= maxRules) return {any,rules};
   }
   function filterQuestion(w) {
     const {sources, can_filter} = w.guide;
@@ -681,41 +709,54 @@ const designerAction = (() => {
     const rules = filter?.rules || [{op:"equals", value:""}];
     const matchable=new Set(sources.map(s=>s.tool_id)).size>1;
     const pair=matchable && commonId(sources);
-    const matching=rules.some(r=>r.op==="matches_field");
+    const limit=matchable && amountPair(sources);
+    const matching=rules.some(r=>comparesFields(r.op));
+    const canAdd = (suggestion) => suggestion && rules.length < maxRules && !rules.some(r =>
+      r.op === suggestion.op && sourceIndex(sources, r.source) === sourceIndex(sources, suggestion.source)
+      && sourceIndex(sources, r.compare) === sourceIndex(sources, suggestion.compare));
     return `<b>${ui("什么情况下才继续？", "When should the workflow continue?")}</b>
-      <small>${ui("确认所有条件。未满足时提前结束，不提交审批，也不写入。", "Confirm all conditions. Otherwise the flow stops before review and writing.")}</small>
+      <small>${ui("最多设置 5 个条件。未满足时提前结束，不提交审批，也不写入。", "Set up to 5 conditions. If they fail, the flow stops before review and writing.")}</small>
       ${w.optional && !matching ? btn(ui("不设筛选，所有申请都继续","Continue all requests"),"","design-all","border") : ""}
       ${!filter && !w.answers.filter ? `<small>${ui("未自动填入条件。请对照需求添加每一项，再选择全部或任一满足。","Add each rule from the request, then choose all or any.")}</small>` : ""}
       ${filter && !w.answers.filter ? `<small>${ui("已按原文预填部分内容，请逐项核对并补全。", "Some details were filled from your request. Review and complete every condition.")}</small>` : ""}
       ${w.external_approval ? `<p class="design-warn">${ui("请按原系统返回的状态或审批结论判断，填写准确的原值。满足后仍要完成本流程的人工审批。", "Use the exact status or decision from the original system. This workflow still requires human approval.")}</p>` : ""}
       <label>${ui("继续办理的条件", "Continue when")}
         ${select("design-condition-join", [["all",ui("全部满足","All match")],...matching?[]:[["any",ui("任一满足","Any match")]]],!matching && filter?.any ? "any" : "all")}</label>
-      ${matching ? '<small>'+ui("跨系统核对要求两边的值相同，且其他条件都满足。","Field matches require identical values and all other conditions to pass.")+'</small>' : pair && rules.length<4 ? btn(ui("增加核对 · ","Verify ")+esc(fieldName(pair.source.pointer.slice(1)))+ui("必须一致"," across both systems"),"plus","design-match","blue") : ""}
+      ${matching ? '<small>'+ui("跨系统核对时，每个条件都必须满足。","Cross-system checks require all conditions to pass.")+'</small>' : ""}
+      ${rules.some(r=>r.op==="at_most_field") ? '<small>'+amountHelp()+'</small>' : ""}
+      ${canAdd(pair) ? btn(ui("增加核对 · ","Verify ")+esc(fieldName(pair.source.pointer.slice(1)))+ui("必须一致"," across both systems"),"plus","design-match","blue") : ""}
+      ${canAdd(limit) ? btn(ui("增加核对 · 金额不超过可用额度","Check amount against available funds"),"plus","design-match:amount","blue") : ""}
       ${rules.map((rule,i) => `<div class="design-rule">
         <label>${ui("判断字段 ", "Field ")}${i + 1}${select("design-rule-source-" + i,
           [[-1,ui("选择查询结果中的字段", "Choose a query field")], ...fieldOptions(sources)],sourceIndex(sources,rule.source))}</label>
-        <label><span class="design-reader">${ui("比较方式", "Comparison")}</span>${select("design-rule-op-" + i,comparisons().filter(([op])=>matchable||op!=="matches_field"),rule.op)}</label>
-        ${rule.op==="matches_field"? '<label><span class="design-reader">'+ui("另一系统的字段","Other field")+'</span>'+select("design-compare-"+i,[[-1,ui("选择另一查询的字段","Select another field")],...fieldOptions(sources).filter(([j])=>sources[j].tool_id!==rule.source?.tool_id)],sourceIndex(sources,rule.compare))+'</label>':
+        <label><span class="design-reader">${ui("比较方式", "Comparison")}</span>${select("design-rule-op-" + i,comparisons().filter(([op])=>matchable||!comparesFields(op)),rule.op)}</label>
+        ${comparesFields(rule.op)? '<label><span class="design-reader">'+ui("另一系统的字段","Other field")+'</span>'+select("design-compare-"+i,[[-1,ui("选择另一查询的字段","Select another field")],...fieldOptions(sources).filter(([j])=>sources[j].tool_id!==rule.source?.tool_id)],sourceIndex(sources,rule.compare))+'</label>':
           '<input aria-label="'+ui("条件值","Value")+'" id="design-rule-value-'+i+'" maxlength="128" value="'+esc(rule.value)+'" placeholder="'+ui("填写条件值","Enter a value")+'">'}
         ${rules.length > 1 ? ib("x","design-drop-rule:"+i,ui("移除条件","Remove condition")) : ""}
       </div>`).join("")}
-      ${rules.length < 4 ? btn(ui("增加条件", "Add condition"),"plus","design-more-rule","blue") : ""}
+      ${rules.length < maxRules ? btn(ui("增加条件", "Add condition"),"plus","design-more-rule","blue") : ""}
       <label>${ui("未满足时给申请人的提示", "Message if conditions fail")}
         <input id="design-otherwise" maxlength="200" value="${esc(filter?.otherwise ?? ui("未满足办理条件，本次未提交。","Conditions not met. Nothing was submitted."))}">
       </label>`;
   }
   function commonId(sources) {
     for (const source of sources) {
-      if(!/^\/(?:project|customer|order|account|contract|client|supplier|member|employee)_?id$/i.test(source.pointer))continue;
+      if(!/^\/(?:(?:project|customer|order|account|contract|client|supplier|member|employee)_?id|department)$/i.test(source.pointer))continue;
       const compare=sources.find(s=>s.tool_id!==source.tool_id && s.pointer===source.pointer);
       if(compare) return {op:"matches_field",source,compare,value:""};
     }
+  }
+  function amountPair(sources) {
+    const amounts = sources.filter(s=>s.pointer==="/amount");
+    const limits = sources.filter(s=>s.pointer==="/available");
+    if(amounts.length===1 && limits.length===1 && amounts[0].tool_id!==limits[0].tool_id)
+      return {op:"at_most_field",source:amounts[0],compare:limits[0],value:""};
   }
   function readFilter(w, validate) {
     const rules = all(".design-rule").map((el,i) => {
       const source = w.guide.sources[$("design-rule-source-" + i).value];
       const op = $("design-rule-op-" + i).value;
-      if (op==="matches_field") {
+      if (comparesFields(op)) {
         const compare=w.guide.sources[$("design-compare-"+i)?.value];
         if(validate && (!source||!compare||compare.tool_id===source.tool_id)) throw Error(ui("请选择两个不同查询的字段。","Choose fields from different reads."));
         return {source,op,compare,value:""};
@@ -826,8 +867,8 @@ const designerAction = (() => {
     const w = session.question;
     const [cmd, arg] = action.split(":");
     if (cmd==="design-match") {
-      const match=commonId(w.guide.sources), filter=readFilter(w,false);
-      if(!match||filter.rules.length>=4)return;
+      const match=(arg==="amount"?amountPair:commonId)(w.guide.sources), filter=readFilter(w,false);
+      if(!match||filter.rules.length>=maxRules)return;
       if(filter.rules.length===1 && !filter.rules[0].source && !filter.rules[0].value)filter.rules.length=0;
       filter.rules.push(match); filter.any=false; w.answers.filter=filter;
     } else if (cmd === "design-back") {
@@ -840,7 +881,10 @@ const designerAction = (() => {
       w.answers.operations = [...reads, ...($("design-write")?.value ? [$("design-write").value] : [])];
     } else {
       const filter = readFilter(w,false);
-      if (cmd === "design-more-rule") filter.rules.push({op:"equals",value:""});
+      if (cmd === "design-more-rule") {
+        if(filter.rules.length>=maxRules)return;
+        filter.rules.push({op:"equals",value:""});
+      }
       else filter.rules.splice(Number(arg),1);
       w.answers.filter = filter;
     }
@@ -858,7 +902,7 @@ const designerAction = (() => {
       retrieve: ui("检索知识库", "Knowledge search"),
       branch: ui("条件分支", "Condition"),
     };
-    const ops = { equals: "=", contains: ui("包含","contains"), less_than: "<", greater_than: ">", matches_field: "=" };
+    const ops = { equals: "=", contains: ui("包含","contains"), less_than: "<", greater_than: ">", matches_field: "=", at_most_field:"≤" };
     let shownFilter = false;
     const list = plan.flow.graph.nodes,
       lookup = new Map(list.map((n) => [n.id, n]));

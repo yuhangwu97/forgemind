@@ -7,6 +7,7 @@ mod dialogue;
 mod form;
 mod guide;
 mod intent;
+pub(crate) mod scenarios;
 
 pub(crate) use form::{input_form, published_form};
 

@@ -426,7 +426,7 @@ pub(super) fn build(
         for rule in &filter.rules {
             let left = bind_source(&rule.source)?;
             let right = match rule.op {
-                Op::MatchesField => {
+                Op::MatchesField | Op::AtMostField => {
                     let other = rule.compare.as_ref().context("请选择另一项查询的字段")?;
                     ensure!(
                         !filter.any

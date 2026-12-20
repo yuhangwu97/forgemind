@@ -652,9 +652,10 @@ impl Run {
                     value,
                     otherwise,
                 } => {
-                    let cross_check = matches!(op, graph::Op::MatchesField);
+                    let cross_check = op.compares_fields();
                     let yes = if cross_check {
-                        graph.matches_field(
+                        graph.compare_field(
+                            *op,
                             &node.id,
                             value.as_deref().context("缺少核对字段")?,
                             &frame.vars,
@@ -667,7 +668,11 @@ impl Run {
                     }
                     format!(
                         "{} → {current}",
-                        if cross_check && yes {
+                        if matches!(op, graph::Op::AtMostField) && yes {
+                            "条件成立 · 金额未超过可用额度"
+                        } else if matches!(op, graph::Op::AtMostField) {
+                            "条件不成立 · 金额超出额度或格式无效，停止办理"
+                        } else if cross_check && yes {
                             "条件成立 · 两项查询的字段一致"
                         } else if cross_check {
                             "条件不成立 · 两项查询的字段为空或不一致，停止办理"

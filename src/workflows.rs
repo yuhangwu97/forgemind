@@ -278,6 +278,8 @@ async fn my_requests(State(app): State<App>, Path(id): Path<i64>) -> Reply {
 }
 
 async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
+    let desk = app.departments.clone();
+    let personal = !crate::auth::current().team;
     let info = app
         .db(move |db| {
             let sql = "SELECT json_extract(published,'$.flow.name'),
@@ -286,7 +288,8 @@ async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
                                       WHERE json_extract(n.value,'$.kind') IN ('tool','agent_tool','agent')),
                               EXISTS (SELECT 1 FROM json_each(published,'$.flow.graph.nodes') n
                                       WHERE json_extract(n.value,'$.kind')='approval'),
-                              json_extract(published,'$.flow')
+                              json_extract(published,'$.flow'),
+                              EXISTS (SELECT 1 FROM scenario_apps a WHERE a.workflow=workflows.id)
                        FROM workflows WHERE id=? AND published IS NOT NULL";
             let Some((mut info, raw)) = db.query_row(sql, [id], |r| {
                 let mut info = json!({
@@ -303,10 +306,17 @@ async fn published_app(State(app): State<App>, Path(id): Path<i64>) -> Reply {
                 if !notice.is_empty() {
                     info["notice"] = json!(notice);
                 }
+                if r.get::<_, bool>(5)? && r.get::<_, bool>(3)? {
+                    info["business_scenario"] = json!(true);
+                }
                 Ok((info, r.get::<_, String>(4)?))
             }).optional()? else { return Ok(None) };
             // Use the published snapshot, even while someone edits a draft.
             let flow: Flow = serde_json::from_str(&raw)?;
+            if let Some(mut guide) = desk.as_deref().and_then(|d| d.guide(&flow)) {
+                guide["can_pick_sample"] = json!(personal);
+                info["sandbox_guide"] = guide;
+            }
             if let Some(stages) = flow.graph.as_ref().and_then(|graph| {
                 graph.nodes.iter().find_map(|node| match &node.action {
                     crate::graph::Action::Approval { prompt, .. } => Some(&prompt.stages),

@@ -312,7 +312,7 @@ pub(super) fn apply(flow: &Flow, operations: &[Operation], tools: &[Tool]) -> Re
         !before.nodes.iter().any(|n| matches!(
             n.action,
             Action::Branch {
-                op: Op::MatchesField,
+                op: Op::MatchesField | Op::AtMostField,
                 ..
             }
         )),

@@ -133,6 +133,20 @@ pub async fn advise(State(app): State<App>, Json(q): Json<Request>) -> Reply {
     }
     let has_write = picks.iter().any(|t| t.method != "GET");
     let has_remaining = picks.iter().any(|t| outputs(t).contains(&"/remaining"));
+    let has_budget = intent::has(&text, &["预算", "报销", "budget", "reimburse"])
+        && picks.iter().any(|invoice| {
+            let fields = outputs(invoice);
+            invoice.method == "GET"
+                && fields.contains(&"/amount")
+                && fields.contains(&"/department")
+                && picks.iter().any(|budget| {
+                    let fields = outputs(budget);
+                    budget.method == "GET"
+                        && budget.id != invoice.id
+                        && fields.contains(&"/available")
+                        && fields.contains(&"/department")
+                })
+        });
     let question = if has_remaining
         && intent::has(&text, &["剩余", "还有次数"])
         && intent::threshold(&text).ok().flatten().is_none()
@@ -147,6 +161,17 @@ pub async fn advise(State(app): State<App>, Json(q): Json<Request>) -> Reply {
             "Which record should be created first?"
         } else {
             "先在哪个系统建单，哪些动作留到拿到回执后再做？"
+        }
+    } else if has_budget
+        && !intent::has(
+            &text,
+            &["部门一致", "部门相同", "同一部门", "same department"],
+        )
+    {
+        if q.en() {
+            "Should both departments match and the invoice amount stay within the available budget?"
+        } else {
+            "是否要求发票与预算的部门一致，且发票金额不超过可用预算？"
         }
     } else if has_write && !intent::has(&text, intent::REVIEW) {
         if q.en() {
@@ -171,7 +196,10 @@ pub async fn advise(State(app): State<App>, Json(q): Json<Request>) -> Reply {
         ("confirm_write", has_write && !explicit),
         (
             "condition",
-            intent::needs_threshold(&text) || text.contains("条件") || text.contains("符合"),
+            has_budget
+                || intent::needs_threshold(&text)
+                || text.contains("条件")
+                || text.contains("符合"),
         ),
         ("approval", has_write && !intent::has(&text, intent::REVIEW)),
         ("readonly", no_write),
@@ -222,8 +250,8 @@ fn simulate(s: Scenario) -> anyhow::Result<serde_json::Value> {
     let mut results = Vec::new();
     let f = s.filter;
     ensure!(
-        (1..=4).contains(&f.rules.len())
-            && s.values.len() <= 8
+        (1..=5).contains(&f.rules.len())
+            && s.values.len() <= 10
             && s.values.iter().all(|v| v.chars().count() <= 256)
             && f.otherwise.chars().count() <= 200,
         "请核对条件"
@@ -238,10 +266,7 @@ fn simulate(s: Scenario) -> anyhow::Result<serde_json::Value> {
         use crate::graph::Op;
         if let Some(rhs) = r.compare {
             ensure!(
-                !f.any
-                    && matches!(r.op, Op::MatchesField)
-                    && rhs.tool_id != key.0
-                    && r.value.is_empty(),
+                !f.any && r.op.compares_fields() && rhs.tool_id != key.0 && r.value.is_empty(),
                 "请选两个不同查询的返回字段，要求全部条件满足"
             );
             let other = (rhs.tool_id, rhs.pointer);

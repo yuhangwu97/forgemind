@@ -26,10 +26,13 @@ const appMarket = (() => {
   const name = (item) => ui(item.name, names[item.id] || item.name);
   let stockSource, connected, published = [], releases = [];
   const ready = (item) => item.id === "stock" ? !!stockSource : !!item.workflowId;
-  let items = [], query = "", category = "", installed = false, form;
+  let items = [], query = "", category = "", installed = false, expanded = false, form;
 
   async function load() {
-    const [catalog, service, apps, updated] = await Promise.all([api("/market"), api("/dsh/state").catch(() => null), api("/apps"), state.me.team ? api("/state") : null]);
+    const [catalog, service, apps, updated] = await Promise.all([
+      api("/market"), api("/dsh/state").catch(() => null), api("/apps"),
+      state.me.team ? api("/state") : null, scenarioStudio.load(),
+    ]);
     releases = updated?.flows || state.flows;
     published = apps;
     dshStudio.rememberCatalog(service);
@@ -87,25 +90,15 @@ const appMarket = (() => {
   function launchpad() {
     const first = quickStart.firstVisit();
     const order = state.me.role === "admin" || orderPractice.select(tools);
-    const shortcut = (action, icon, title, detail) =>
-      `<button class="market-shortcut" data-do="${action}">${I(icon, "blue")}<b>${title}</b>
-        <span class="trunc">${detail}</span>${I("chevron-right")}</button>`;
     return `<header class="market-launch">
-      <div>
-        <h2>${ui("创建工作流", "Create a workflow")}</h2>
-        <p>${ui("先说想办的事，缺少的信息可以逐步补充。也可以按提示选择系统、条件和审批人。",
-          "Describe the source, reviewers and action. Refine the plan together before sharing it.")}</p>
-        <div class="flex">
-          ${btn(ui("对话创建", "Design in chat"), "spark", "designer", "primary")}
-          ${btn(ui("从模板开始", "Use a template"), "layers", "templates", "border")}
-        </div>
-      </div>
+      ${scenarioStudio.home()}
       <div class="market-shortcuts">
-        ${shortcut("nav:6", "plug", ui("连接器中心", "Connectors"), ui("选择系统与操作", "Choose actions"))}
-        ${first ? "" : shortcut("nav:1", "workflow", ui("继续编辑", "Resume"), esc(entry.flow.name))}
-        ${shortcut("nav:11", "play", order ? ui("试跑订单", "Try an order") : ui("查看示例", "View example"),
-          ui("本地示例，无需模型", "No model required"))}
-        ${shortcut("nav:7", "circle-check", ui("查看待办", "Open inbox"), ui("审批与申请进度", "Review requests"))}
+        ${btn(ui("对话创建", "Design in chat"), "spark", "designer", "blue")}
+        ${first ? "" : btn(ui("继续编辑", "Resume editing"), "workflow", "nav:1", "", esc(entry.flow.name))}
+        ${btn(ui("从模板开始", "Templates"), "layers", "templates")}
+        ${btn(ui("连接器中心", "Connectors"), "plug", "nav:6")}
+        ${btn(ui("查看待办", "Open inbox"), "circle-check", "nav:7")}
+        ${btn(order ? ui("试跑订单", "Try an order") : ui("查看示例", "View example"), "play", "nav:11")}
       </div>
     </header>`;
   }
@@ -120,6 +113,9 @@ const appMarket = (() => {
       ${launchpad()}
       ${releaseDesk.shelf(releases)}
       ${publishedApps()}
+      <details id="market-templates" ${expanded ? "open" : ""}>
+      <summary>${I("chevron-right","chev")}${ui("更多模板与库存应用","More templates & inventory")}
+        <small>${ui("请假、采购、折扣等","Leave, purchasing, discounts and more")}</small></summary>
       <div class="market-filter">
         <h2>${ui("业务模板", "Templates")}</h2>
         <div class="market-switch">${[false, true].map((enabled) =>
@@ -135,9 +131,12 @@ const appMarket = (() => {
         </select>
       </div>
       <div id="market-list" aria-live="polite">${cards()}</div>
+      </details>
     </div>`;
   }
   function bind() {
+    scenarioStudio.bind(published);
+    $("market-templates").ontoggle = (event) => { expanded = event.currentTarget.open; };
     appLibrary.mount($("published-apps"),published,(path,method,body)=>api("/"+path,method,body));
     $("market-query").oninput = (e) => {
       query = e.target.value;
@@ -251,11 +250,13 @@ const appMarket = (() => {
     const [, verb, id] = a.split(":");
     const item = items.find((it) => it.id === id);
     if (["all", "available", "reset"].includes(verb)) {
+      expanded = true;
       installed = verb === "available";
       if (verb === "reset") category = query = "";
       $("app-market").outerHTML = render();
       bind();
     } else if (verb === "install" && item && state.me.role === "admin") {
+      expanded = true;
       await api("/market/" + encodeURIComponent(id), "POST", {});
       await refresh();
       await navigate(13);

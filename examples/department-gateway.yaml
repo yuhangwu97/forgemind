@@ -1,0 +1,216 @@
+openapi: 3.0.3
+info:
+  title: 三场景业务网关
+  version: 1.0.0
+  description: 使用独立的本机台账演练企业接口导入。建单须带 Idempotency-Key，由 ForgeMind 在审批后发送。
+servers:
+  - url: http://127.0.0.1:18907
+security:
+  - businessGateway: []
+components:
+  securitySchemes:
+    businessGateway:
+      type: http
+      scheme: bearer
+  responses:
+    Registered:
+      description: 已登记业务单和后续待办
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id, status]
+            properties:
+              id: {type: string}
+              status: {type: string, enum: [open]}
+paths:
+  /orders/{order_id}:
+    get:
+      summary: 查询客户订单
+      description: 按订单号查询服务项目、客户编号及可申请服务的状态。
+      parameters:
+        - name: order_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 订单和所属客户
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [order_id, customer_id, item, status]
+                properties:
+                  order_id: {type: string}
+                  customer_id: {type: string}
+                  item: {type: string}
+                  status: {type: string, enum: [eligible, closed, submitted]}
+  /plans/{plan_id}:
+    get:
+      summary: 核对服务合同
+      description: 查询合同对应的客户和剩余服务次数。
+      parameters:
+        - name: plan_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 服务合同
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plan_id, customer_id, remaining]
+                properties:
+                  plan_id: {type: string}
+                  customer_id: {type: string}
+                  remaining: {type: integer, minimum: 0}
+  /tickets:
+    post:
+      summary: 创建服务工单
+      description: 审批后核对订单与合同归属，扣减一次服务并登记处理和回访待办。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_id, plan_id, customer_id, issue, resolution]
+              properties:
+                order_id: {type: string, minLength: 5, maxLength: 5}
+                plan_id: {type: string, minLength: 5, maxLength: 5}
+                customer_id: {type: string, minLength: 1, maxLength: 64}
+                issue: {type: string, minLength: 1, maxLength: 500}
+                resolution: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '201':
+          $ref: '#/components/responses/Registered'
+  /invoices/{invoice_id}:
+    get:
+      summary: 核验报销发票
+      description: 按发票号读取归属部门、整数元金额和使用状态。
+      parameters:
+        - name: invoice_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 发票信息
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [invoice_id, department, amount, status]
+                properties:
+                  invoice_id: {type: string}
+                  department: {type: string}
+                  amount: {type: integer, minimum: 1}
+                  status: {type: string, enum: [valid, used]}
+  /budgets/{cost_center}:
+    get:
+      summary: 查询部门预算
+      description: 按成本中心查询部门和可用预算，金额单位为整数元。
+      parameters:
+        - name: cost_center
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 成本中心预算
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cost_center, department, available]
+                properties:
+                  cost_center: {type: string}
+                  department: {type: string}
+                  available: {type: integer, minimum: 0}
+  /claims:
+    post:
+      summary: 登记报销单
+      description: 审批后复核发票及部门，登记报销、占用预算，不执行付款。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invoice_id, cost_center, department, amount, purpose]
+              properties:
+                invoice_id: {type: string, minLength: 5, maxLength: 5}
+                cost_center: {type: string, minLength: 5, maxLength: 5}
+                department: {type: string, minLength: 1, maxLength: 64}
+                amount: {type: integer, minimum: 1}
+                purpose: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '201':
+          $ref: '#/components/responses/Registered'
+  /offers/{offer_id}:
+    get:
+      summary: 查询录用结果
+      description: 按录用编号读取入职人、部门和接受录用的状态。
+      parameters:
+        - name: offer_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 录用信息
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [offer_id, department, employee, status]
+                properties:
+                  offer_id: {type: string}
+                  department: {type: string}
+                  employee: {type: string}
+                  status: {type: string, enum: [accepted, pending, submitted]}
+  /positions/{position_id}:
+    get:
+      summary: 核对岗位编制
+      description: 按岗位编号查询岗位所属部门和可用名额。
+      parameters:
+        - name: position_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 岗位空缺情况
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [position_id, department, vacancies]
+                properties:
+                  position_id: {type: string}
+                  department: {type: string}
+                  vacancies: {type: integer, minimum: 0}
+  /onboardings:
+    post:
+      summary: 登记员工入职
+      description: 审批后复核录用结果、员工和部门，占用一个名额，生成账号、设备和培训待办。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [offer_id, position_id, department, employee, mentor, start_date]
+              properties:
+                offer_id: {type: string, minLength: 5, maxLength: 5}
+                position_id: {type: string, minLength: 5, maxLength: 5}
+                department: {type: string, minLength: 1, maxLength: 64}
+                employee: {type: string, minLength: 1, maxLength: 64}
+                mentor: {type: string, minLength: 1, maxLength: 64}
+                start_date: {type: string, format: date, minLength: 10, maxLength: 10}
+      responses:
+        '201':
+          $ref: '#/components/responses/Registered'

@@ -226,7 +226,7 @@ impl Action {
                     Op::LessThan | Op::GreaterThan => {
                         number(value)?;
                     }
-                    Op::MatchesField => check_variable(value)?,
+                    Op::MatchesField | Op::AtMostField => check_variable(value)?,
                     Op::HasHits | Op::NotEmpty => {
                         ensure!(value.is_empty(), "has_hits 和 not_empty 不接受比较值")
                     }
@@ -323,6 +323,7 @@ pub enum Op {
     Contains,
     Equals,
     MatchesField,
+    AtMostField,
     LessThan,
     GreaterThan,
     HasHits,
@@ -337,7 +338,28 @@ fn number(text: &str) -> Result<f64> {
         .context("数值比较需要有效的有限数字 / Expected a finite number")
 }
 
+// Parse the full decimal representation without rounding, including in
+// rehearsal. Reject signs, spaces, exponents and sub-cent precision.
+fn amount_cents(text: &str) -> Option<u64> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, "00"));
+    if !(1..=12).contains(&whole.len())
+        || !(1..=2).contains(&fraction.len())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let cents = fraction.parse::<u64>().ok()? * if fraction.len() == 1 { 10 } else { 1 };
+    Some(whole.parse::<u64>().ok()? * 100 + cents)
+}
+
 impl Op {
+    pub(crate) fn compares_fields(self) -> bool {
+        matches!(self, Self::MatchesField | Self::AtMostField)
+    }
+
     pub fn matches(self, text: &str, has_hits: bool, value: Option<&str>) -> Result<bool> {
         Ok(match self {
             Self::Contains => value.is_some_and(|v| text.contains(v)),
@@ -345,6 +367,10 @@ impl Op {
             // The designer's rehearsal supplies two literal values. A live
             // graph must resolve the two named variables first.
             Self::MatchesField => !text.trim().is_empty() && value == Some(text),
+            Self::AtMostField => matches!(
+                (amount_cents(text), value.and_then(amount_cents)),
+                (Some(amount), Some(limit)) if amount <= limit
+            ),
             Self::LessThan => number(text)? < number(value.unwrap_or_default())?,
             Self::GreaterThan => number(text)? > number(value.unwrap_or_default())?,
             Self::HasHits => has_hits,
@@ -417,18 +443,23 @@ impl Graph {
         Ok(tool_id)
     }
 
-    pub(crate) fn matches_field(&self, id: &str, right: &str, vars: &Variables) -> Result<bool> {
-        // Do not coerce null/false or a JSON object into an identifier.
-        // Numeric IDs can match the same decimal string, preserving zeroes
-        // in textual IDs. Whitespace and case are significant.
-        let identifier = |name: &str| match vars.get(name) {
+    pub(crate) fn compare_field(
+        &self,
+        op: Op,
+        id: &str,
+        right: &str,
+        vars: &Variables,
+    ) -> Result<bool> {
+        // Only strings and JSON integers preserve their exact decimal digits.
+        // A JSON float may have rounded before we receive the mapped value.
+        let exact_value = |name: &str| match vars.get(name) {
             Some(Value::String(s)) => Some(s.clone()),
             Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(n.to_string()),
             _ => None,
         };
         let left = self.comparison_left(id)?;
-        match (identifier(left), identifier(right)) {
-            (Some(a), Some(b)) => Op::MatchesField.matches(&a, false, Some(&b)),
+        match (exact_value(left), exact_value(right)) {
+            (Some(a), Some(b)) => op.matches(&a, false, Some(&b)),
             _ => Ok(false),
         }
     }
@@ -567,7 +598,7 @@ impl Graph {
                 node.id
             );
             if let Action::Branch {
-                op: Op::MatchesField,
+                op: Op::MatchesField | Op::AtMostField,
                 value,
                 otherwise,
             } = &node.action
@@ -581,7 +612,7 @@ impl Graph {
                 );
                 ensure!(nodes.get(otherwise.as_str()).is_some_and(|n| n.next == "output"
                     && matches!(&n.action, Action::Template { text } if !text.contains("{{"))),
-                    "字段不一致时必须结束办理并返回固定提示");
+                    "字段核对未通过时必须结束办理并返回固定提示");
                 ensure!(
                     approval.is_none_or(|target| !self.bypasses(&node.id, target)),
                     "所有审批路径必须先通过字段核对"

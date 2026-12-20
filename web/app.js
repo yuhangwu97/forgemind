@@ -727,6 +727,8 @@ async function action(a) {
   }
   if (dirty && ["run", "send", "rerun", "publish", "download"].includes(key))
     throw Error("请先保存当前配置");
+  if (key === "scenario") return await scenarioStudio.action(a);
+  if (key === "case-board") return await caseBoard.action(a);
   if (key === "pick") {
     if (n === entry.id && tab === 1) {
       $("dialog").close();

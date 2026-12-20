@@ -260,8 +260,8 @@ pub(super) fn options(q: &Request, plan: &Plan<'_>) -> Result<Options> {
     result.can_filter = !result.sources.is_empty() && (plan.approval || plan.generate);
     if let Some(filter) = &q.answers.filter {
         ensure!(
-            result.can_filter && (1..=4).contains(&filter.rules.len()),
-            "请选择查询及后续动作，最多 4 个条件 / Add a query and an action, with 1–4 conditions"
+            result.can_filter && (1..=5).contains(&filter.rules.len()),
+            "请选择查询及后续动作，最多 5 个条件 / Add a query and an action, with 1–5 conditions"
         );
         let declared = |s: &Source| {
             plan.tools.iter().any(|t| {
@@ -269,7 +269,7 @@ pub(super) fn options(q: &Request, plan: &Plan<'_>) -> Result<Options> {
             })
         };
         for rule in &filter.rules {
-            if matches!(rule.op, Op::MatchesField) {
+            if rule.op.compares_fields() {
                 ensure!(
                     !filter.any
                         && rule.value.is_empty()
@@ -417,6 +417,12 @@ pub(super) fn after_matching(
                     "同一项目",
                     "同一客户",
                     "编号一致",
+                    "部门一致",
+                    "部门相同",
+                    "同一部门",
+                    "预算足够",
+                    "预算充足",
+                    "预算内",
                     "属于同一",
                     "符合要求",
                     "只给",
@@ -440,6 +446,9 @@ pub(super) fn after_matching(
                     "equals ",
                     "at least ",
                     "at most ",
+                    "within budget",
+                    "same department",
+                    "does not exceed ",
                     "且",
                     "并且",
                     "或是",

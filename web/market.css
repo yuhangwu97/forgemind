@@ -3,47 +3,27 @@
   overflow-wrap: anywhere;
 }
 .market-launch {
-  display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(280px, 1fr);
-  align-items: center;
-  gap: clamp(18px, 4cqw, 44px);
-  padding: clamp(20px, 3cqw, 34px);
-  margin-bottom: 32px;
-  background: linear-gradient(110deg, var(--wash), var(--rail) 65%);
-  border: 1px solid var(--line);
-  border-radius: 16px;
+  margin-bottom: 28px;
 }
-.market-launch p {
-  color: var(--text);
-  margin: 8px 0 20px;
-  line-height: 1.7;
-}
-.market-launch .flex button {
-  height: 40px;
-  padding-inline: 16px;
-}
-.market-launch .border { background: var(--bg); }
 .market-shortcuts {
-  border-left: 1px solid var(--stroke);
-  padding-left: clamp(12px, 2cqw, 24px);
-}
-.market-shortcut {
   display: flex;
-  width: 100%;
-  min-height: 44px;
-  height: auto;
-  padding: 8px;
-  gap: 10px;
+  align-items: center;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
 }
-.market-shortcut b { font-weight: 600; }
-.market-shortcut span {
-  margin-left: auto;
-  min-width: 0;
-  font-size: 13px;
-  color: var(--muted);
+.market-shortcuts button { font-size: 13px; padding-inline: 6px; }
+#market-templates { margin-top: 22px; border-top: 1px solid var(--line); }
+#market-templates > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-weight: 600;
+  font-size: 15px;
 }
-.market-shortcut:hover { background: var(--bg); }
-.market-shortcut .i:last-child { color: var(--muted); }
+#market-templates > summary small { font-weight: 400; }
+#market-templates[open] > summary { margin-bottom: 16px; }
 #app-market .spread,
 #app-market .flex,
 .market-filter {
@@ -212,10 +192,6 @@
   #market-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container (max-width: 725px) {
-  .market-launch { grid-template-columns: minmax(0, 1fr); margin-bottom: 22px; }
-  .market-shortcuts { padding: 8px 0 0; border-left: 0; border-top: 1px solid var(--stroke); }
-  .market-shortcut { padding-inline: 0; }
-  .market-launch .flex button { padding-inline: 10px; }
   #app-market .market-filter h2 { align-self: center; }
   .market-filter {
     display: grid;
